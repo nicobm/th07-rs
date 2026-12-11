@@ -29,5 +29,13 @@ fn main() {
                 .map(|t| format!("{}x{}", t.width, t.height))
                 .unwrap_or_else(|| "none".to_owned())
         );
+        if std::env::args().any(|a| a == "--sprites") {
+            for sp in &e.sprites {
+                println!(
+                    "      sp {:3}: ({:5.1}, {:5.1}) {:4.1}x{:4.1}",
+                    sp.id, sp.x, sp.y, sp.width, sp.height
+                );
+            }
+        }
     }
 }

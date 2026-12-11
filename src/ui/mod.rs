@@ -1,6 +1,7 @@
 //! Touhou 07 HUD, dialogue (`MSG`), and bitmap text (`AsciiManager`).
 
 pub mod ascii_manager;
+pub mod dialogue;
 pub mod msg_parser;
 
 use crate::anm::draw_solid_rect;

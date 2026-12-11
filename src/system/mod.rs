@@ -7,9 +7,11 @@ use crate::combat::CombatWorld;
 use crate::core::button;
 use crate::game::{Difficulty, GameState, ShotType};
 use crate::player::{Player, Stage};
-use crate::screens::{MainMenu, MenuAction};
+use crate::replay::Th07Config;
+use crate::screens::{EndingScreen, MainMenu, MenuAction, ScoreData};
 use crate::sound::{global_sound, sfx};
 use crate::ui::ascii_manager::draw_text_centered;
+use crate::ui::dialogue::DialogueVm;
 use crate::ui::draw_hud;
 
 /// Official Japanese window title (rendered natively via pure-Rust `ab_glyph`
@@ -21,6 +23,7 @@ pub enum SupervisorState {
     MainMenu,
     InGame,
     Paused,
+    Ending,
     GameOver,
     Exit,
 }
@@ -28,10 +31,14 @@ pub enum SupervisorState {
 pub struct Supervisor {
     pub state: SupervisorState,
     pub menu: MainMenu,
+    pub ending: EndingScreen,
+    pub scores: ScoreData,
     pub game: GameState,
     pub player: Player,
     pub stage: Option<Stage>,
     pub combat: Option<CombatWorld>,
+    pub dialogue: Option<DialogueVm>,
+    pub config: Th07Config,
     pub prev_input: u16,
     pub pause_cursor: usize,
     pub frame: i32,
@@ -50,10 +57,14 @@ impl Supervisor {
         Self {
             state: SupervisorState::MainMenu,
             menu: MainMenu::new(),
+            ending: EndingScreen::new(),
+            scores: ScoreData::default(),
             game: GameState::default(),
-            player: Player::new(),
+            player: Player::new(ShotType::ReimuA),
             stage: None,
             combat: None,
+            dialogue: None,
+            config: Th07Config::default(),
             prev_input: 0,
             pause_cursor: 0,
             frame: 0,
@@ -62,31 +73,81 @@ impl Supervisor {
     }
 
     pub fn init(&mut self) {
+        // Load persistent `Th07.cfg` (56 bytes) if present
+        if let Some(cfg_path) = crate::assets::resolve_path("Th07.cfg") {
+            if let Ok(bytes) = std::fs::read(&cfg_path) {
+                if let Ok(cfg) = Th07Config::from_bytes(&bytes) {
+                    self.config = cfg;
+                }
+            }
+        }
+        if let Some(score_path) = crate::assets::resolve_path("score.dat") {
+            self.scores = ScoreData::load_from_path(&score_path);
+        }
         if let Ok(mut snd) = global_sound().lock() {
+            snd.bgm_enabled = self.config.music_mode != 0;
+            snd.sfx_enabled = self.config.play_sounds != 0;
             snd.init();
         }
         self.menu.enter();
     }
 
+    fn save_config(&mut self) {
+        if let Ok(snd) = global_sound().lock() {
+            self.config.music_mode = u8::from(snd.bgm_enabled);
+            self.config.play_sounds = u8::from(snd.sfx_enabled);
+        }
+        #[cfg(feature = "vulkan")]
+        {
+            self.config.windowed = u8::from(!crate::platform::is_fullscreen());
+        }
+        if let Some(cfg_path) = crate::assets::resolve_path("Th07.cfg") {
+            let _ = std::fs::write(cfg_path, self.config.to_bytes());
+        }
+    }
+
+    fn record_and_save_score(&mut self) {
+        if !self.game.practice && self.game.score > 0 {
+            self.scores.record_score(
+                self.game.score,
+                self.game.shot_type,
+                self.game.difficulty,
+                self.game.stage,
+                "PLAYER",
+            );
+            if let Some(score_path) = crate::assets::resolve_path("score.dat") {
+                let _ = self.scores.save_to_path(&score_path);
+            }
+        }
+    }
+
     fn start_stage(&mut self, difficulty: Difficulty, shot_type: ShotType, stage_num: i32, practice: bool) {
         self.game = GameState::new(difficulty, shot_type, stage_num, practice);
-        self.player = Player::new();
+        self.player = Player::new(shot_type);
         self.stage = Some(Stage::load(stage_num));
         self.combat = Some(CombatWorld::new(stage_num));
+        self.dialogue = Some(DialogueVm::load(stage_num, shot_type));
         self.state = SupervisorState::InGame;
     }
 
     fn advance_next_stage(&mut self) {
         let next = self.game.stage + 1;
-        if self.game.practice || next > 6 || self.game.stage >= 7 {
+        if self.game.practice {
             self.state = SupervisorState::MainMenu;
             self.menu.enter();
+            return;
+        }
+        if next > 6 || self.game.stage >= 7 {
+            self.record_and_save_score();
+            self.ending.enter();
+            self.state = SupervisorState::Ending;
             return;
         }
         self.game.stage = next;
         self.game.stage_frame = 0;
         self.stage = Some(Stage::load(next));
         self.combat = Some(CombatWorld::new(next));
+        self.dialogue = Some(DialogueVm::load(next, self.game.shot_type));
     }
 
     pub fn tick(&mut self, input: u16) {
@@ -105,6 +166,9 @@ impl Supervisor {
                     } => {
                         self.start_stage(difficulty, shot_type, stage, practice);
                     }
+                    MenuAction::SaveConfig => {
+                        self.save_config();
+                    }
                     MenuAction::Quit => {
                         self.state = SupervisorState::Exit;
                     }
@@ -118,24 +182,48 @@ impl Supervisor {
                         snd.play_sfx(sfx::PAUSED);
                     }
                 } else {
-                    let bomb = self.player.update(input, self.prev_input, &mut self.game);
+                    let dialogue_active = self
+                        .dialogue
+                        .as_ref()
+                        .is_some_and(|d| d.is_active());
+                    if let Some(dlg) = &mut self.dialogue {
+                        dlg.update(input, self.prev_input);
+                    }
+                    let bomb = if dialogue_active {
+                        false
+                    } else {
+                        self.player.update(input, self.prev_input, &mut self.game)
+                    };
                     if let Some(st) = &mut self.stage {
                         st.update();
                     }
                     let mut game_over = false;
                     let mut stage_done = false;
                     if let Some(combat) = &mut self.combat {
-                        game_over = combat.update(&mut self.player, &mut self.game, bomb);
+                        game_over = combat.update(&mut self.player, &mut self.game, bomb, dialogue_active);
+                        if let Some(msg_id) = combat.pending_msg.take() {
+                            if let Some(dlg) = &mut self.dialogue {
+                                dlg.start(msg_id);
+                            }
+                        }
                         if combat.stage_cleared && combat.clear_timer == 0 {
                             stage_done = true;
                         }
                     }
                     if game_over {
+                        self.record_and_save_score();
                         self.state = SupervisorState::GameOver;
                         self.pause_cursor = 0;
                     } else if stage_done {
                         self.advance_next_stage();
                     }
+                }
+            }
+            SupervisorState::Ending => {
+                self.ending.update(input, self.prev_input);
+                if self.ending.finished {
+                    self.state = SupervisorState::MainMenu;
+                    self.menu.enter();
                 }
             }
             SupervisorState::Paused => {
@@ -182,7 +270,10 @@ impl Supervisor {
     pub fn draw(&self) {
         match self.state {
             SupervisorState::MainMenu => {
-                self.menu.draw();
+                self.menu.draw(&self.scores);
+            }
+            SupervisorState::Ending => {
+                self.ending.draw(&self.game);
             }
             SupervisorState::InGame | SupervisorState::Paused | SupervisorState::GameOver => {
                 if let Some(st) = &self.stage {
@@ -192,6 +283,9 @@ impl Supervisor {
                     combat.draw();
                 }
                 self.player.draw(&self.game, self.frame);
+                if let Some(dlg) = &self.dialogue {
+                    dlg.draw();
+                }
 
                 let (b_name, b_hp, b_x, sc_name, sc_secs) = match self
                     .combat
@@ -202,7 +296,7 @@ impl Supervisor {
                         Some(boss.name),
                         Some(boss.hp as f32 / boss.max_hp.max(1) as f32),
                         Some(boss.x),
-                        boss.spellcard,
+                        boss.spellcard.as_deref(),
                         Some(((boss.max_timer - boss.timer).max(0)) / 60),
                     ),
                     None => (None, None, None, None, None),

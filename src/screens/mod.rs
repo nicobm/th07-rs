@@ -1,11 +1,17 @@
 //! Touhou 07 screens: Title / MainMenu, Difficulty Select, Character/Shot Select,
-//! Practice Select, Music Room (20 tracks), Options, and Pause overlay.
+//! Practice Select, Replay Browser, Result Screen (`score.dat`), Music Room (20 tracks),
+//! Options (persisted to `Th07.cfg`), and Ending / Staff Roll.
+
+pub mod ending;
+pub mod score_file;
 
 use crate::anm::{draw_solid_rect, global_anm};
 use crate::core::button;
 use crate::game::{Difficulty, ShotType, MUSIC_ROOM_TRACKS};
 use crate::sound::{global_sound, sfx};
 use crate::ui::ascii_manager::{draw_text_centered, draw_text_shadow};
+pub use ending::EndingScreen;
+pub use score_file::ScoreData;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuPage {
@@ -13,6 +19,8 @@ pub enum MenuPage {
     DifficultySelect,
     ShotSelect,
     PracticeStageSelect,
+    Replay,
+    Result,
     MusicRoom,
     Options,
 }
@@ -26,6 +34,7 @@ pub enum MenuAction {
         stage: i32,
         practice: bool,
     },
+    SaveConfig,
     Quit,
 }
 
@@ -35,7 +44,9 @@ pub struct MainMenu {
     pub selected_difficulty: Difficulty,
     pub selected_shot: ShotType,
     pub practice_mode: bool,
+    pub result_diff_idx: usize,
     pub music_cursor: usize,
+    pub replay_files: Vec<String>,
     pub frame: i32,
     pub anm_loaded: bool,
 }
@@ -45,6 +56,8 @@ const TITLE_ITEMS: &[&str] = &[
     "Extra Start",
     "Phantasm Start",
     "Practice Start",
+    "Replay",
+    "Result",
     "Music Room",
     "Option",
     "Quit",
@@ -65,7 +78,9 @@ impl MainMenu {
             selected_difficulty: Difficulty::Normal,
             selected_shot: ShotType::ReimuA,
             practice_mode: false,
+            result_diff_idx: 1,
             music_cursor: 0,
+            replay_files: Vec::new(),
             frame: 0,
             anm_loaded: false,
         }
@@ -81,9 +96,26 @@ impl MainMenu {
             }
             self.anm_loaded = true;
         }
+        self.scan_replays();
         if let Ok(mut snd) = global_sound().lock() {
             snd.play_bgm_by_name("th07_01.wav");
         }
+    }
+
+    fn scan_replays(&mut self) {
+        self.replay_files.clear();
+        if let Some(dir) = crate::assets::resolve_path("replay") {
+            if let Ok(rd) = std::fs::read_dir(dir) {
+                for entry in rd.flatten() {
+                    if let Some(name) = entry.file_name().to_str() {
+                        if name.to_ascii_lowercase().ends_with(".rpy") {
+                            self.replay_files.push(name.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+        self.replay_files.sort();
     }
 
     pub fn update(&mut self, input: u16, prev_input: u16) -> MenuAction {
@@ -93,6 +125,8 @@ impl MainMenu {
         let cancel = pressed(button::TH_BUTTON_BOMB) || pressed(button::TH_BUTTON_MENU);
         let up = pressed(button::TH_BUTTON_UP);
         let down = pressed(button::TH_BUTTON_DOWN);
+        let left = pressed(button::TH_BUTTON_LEFT);
+        let right = pressed(button::TH_BUTTON_RIGHT);
 
         match self.page {
             MenuPage::Title => {
@@ -128,13 +162,21 @@ impl MainMenu {
                             self.cursor = 1;
                         }
                         4 => {
-                            self.page = MenuPage::MusicRoom;
+                            self.scan_replays();
+                            self.page = MenuPage::Replay;
+                            self.cursor = 0;
                         }
                         5 => {
+                            self.page = MenuPage::Result;
+                        }
+                        6 => {
+                            self.page = MenuPage::MusicRoom;
+                        }
+                        7 => {
                             self.page = MenuPage::Options;
                             self.cursor = 0;
                         }
-                        6 => return MenuAction::Quit,
+                        8 => return MenuAction::Quit,
                         _ => {}
                     }
                 }
@@ -217,6 +259,36 @@ impl MainMenu {
                     };
                 }
             }
+            MenuPage::Replay => {
+                if !self.replay_files.is_empty() {
+                    let len = self.replay_files.len();
+                    if up {
+                        self.cursor = (self.cursor + len - 1) % len;
+                        self.play_sfx(sfx::MOVE_MENU);
+                    } else if down {
+                        self.cursor = (self.cursor + 1) % len;
+                        self.play_sfx(sfx::MOVE_MENU);
+                    }
+                }
+                if cancel {
+                    self.play_sfx(sfx::BACK);
+                    self.page = MenuPage::Title;
+                    self.cursor = 4;
+                }
+            }
+            MenuPage::Result => {
+                if left {
+                    self.result_diff_idx = (self.result_diff_idx + 5) % 6;
+                    self.play_sfx(sfx::MOVE_MENU);
+                } else if right {
+                    self.result_diff_idx = (self.result_diff_idx + 1) % 6;
+                    self.play_sfx(sfx::MOVE_MENU);
+                } else if cancel {
+                    self.play_sfx(sfx::BACK);
+                    self.page = MenuPage::Title;
+                    self.cursor = 5;
+                }
+            }
             MenuPage::MusicRoom => {
                 let len = MUSIC_ROOM_TRACKS.len();
                 if up {
@@ -234,15 +306,15 @@ impl MainMenu {
                 } else if cancel {
                     self.play_sfx(sfx::BACK);
                     self.page = MenuPage::Title;
-                    self.cursor = 4;
+                    self.cursor = 6;
                 }
             }
             MenuPage::Options => {
                 if up {
-                    self.cursor = (self.cursor + 2) % 3;
+                    self.cursor = (self.cursor + 3) % 4;
                     self.play_sfx(sfx::MOVE_MENU);
                 } else if down {
-                    self.cursor = (self.cursor + 1) % 3;
+                    self.cursor = (self.cursor + 1) % 4;
                     self.play_sfx(sfx::MOVE_MENU);
                 } else if confirm {
                     self.play_sfx(sfx::SELECT);
@@ -250,6 +322,7 @@ impl MainMenu {
                         0 => {
                             #[cfg(feature = "vulkan")]
                             crate::platform::set_fullscreen(!crate::platform::is_fullscreen());
+                            return MenuAction::SaveConfig;
                         }
                         1 => {
                             if let Ok(mut snd) = global_sound().lock() {
@@ -260,16 +333,23 @@ impl MainMenu {
                                     snd.play_bgm_by_name("th07_01.wav");
                                 }
                             }
+                            return MenuAction::SaveConfig;
+                        }
+                        2 => {
+                            if let Ok(mut snd) = global_sound().lock() {
+                                snd.sfx_enabled = !snd.sfx_enabled;
+                            }
+                            return MenuAction::SaveConfig;
                         }
                         _ => {
                             self.page = MenuPage::Title;
-                            self.cursor = 5;
+                            self.cursor = 7;
                         }
                     }
                 } else if cancel {
                     self.play_sfx(sfx::BACK);
                     self.page = MenuPage::Title;
-                    self.cursor = 5;
+                    self.cursor = 7;
                 }
             }
         }
@@ -282,14 +362,27 @@ impl MainMenu {
         }
     }
 
-    pub fn draw(&self) {
-        // Draw authentic TH07 title background image (`title00.jpg`) if loaded
+    pub fn draw(&self, scores: &ScoreData) {
         draw_solid_rect(0.0, 0.0, 640.0, 480.0, 0xff1c_0e28, false);
+        let mut drew_logo = false;
         if let Ok(anm) = global_anm().lock() {
             anm.draw_full_texture("title00.jpg", 0, 0xffff_ffff);
+            if self.page == MenuPage::Title {
+                drew_logo = anm.draw_entry_sprite(
+                    "title01.anm",
+                    0,
+                    0,
+                    320.0,
+                    82.0,
+                    0.92,
+                    0.92,
+                    0.0,
+                    0xffff_ffff,
+                    false,
+                );
+            }
         }
 
-        // Animated falling cherry blossom petals
         for i in 0..28 {
             let fi = i as f32;
             let x = (fi * 47.0 + self.frame as f32 * (0.7 + (i % 3) as f32 * 0.25)) % 640.0;
@@ -297,21 +390,20 @@ impl MainMenu {
             draw_solid_rect(x, y, 4.0, 4.0, 0xbbff_bbee, true);
         }
 
-        // Semi-transparent panel for crisp readability
-        draw_solid_rect(60.0, 24.0, 520.0, 432.0, 0x9916_0a24, false);
+        if self.page == MenuPage::Title {
+            draw_solid_rect(170.0, 152.0, 300.0, 268.0, 0x8812_0820, false);
+        } else {
+            draw_solid_rect(60.0, 24.0, 520.0, 432.0, 0xaa16_0a24, false);
+        }
 
         match self.page {
             MenuPage::Title => {
-                draw_text_centered("TOUHOU 07", 320.0, 48.0, 3.0, 0xffff_ccff);
-                draw_text_centered(
-                    "PERFECT CHERRY BLOSSOM",
-                    320.0,
-                    84.0,
-                    2.0,
-                    0xffff_99cc,
-                );
+                if !drew_logo {
+                    draw_text_centered("TOUHOU 07", 320.0, 48.0, 3.0, 0xffff_ccff);
+                    draw_text_centered("PERFECT CHERRY BLOSSOM", 320.0, 84.0, 2.0, 0xffff_99cc);
+                }
                 for (i, label) in TITLE_ITEMS.iter().enumerate() {
-                    let y = 160.0 + i as f32 * 34.0;
+                    let y = 164.0 + i as f32 * 27.0;
                     let selected = i == self.cursor;
                     let col = if selected { 0xffff_ee66 } else { 0xffdd_ccee };
                     let text = if selected {
@@ -319,12 +411,12 @@ impl MainMenu {
                     } else {
                         (*label).to_owned()
                     };
-                    draw_text_centered(&text, 320.0, y, 2.0, col);
+                    draw_text_centered(&text, 320.0, y, 1.8, col);
                 }
                 draw_text_centered(
                     "WASD/ARROWS: MOVE   J/Z: CONFIRM   K/X/ESC: BACK   F11: FULLSCREEN",
                     320.0,
-                    426.0,
+                    430.0,
                     1.0,
                     0xffcc_bbdd,
                 );
@@ -333,11 +425,7 @@ impl MainMenu {
                 draw_text_centered("SELECT DIFFICULTY", 320.0, 64.0, 2.4, 0xffff_ccff);
                 for (i, diff) in Difficulty::ALL[..4].iter().enumerate() {
                     let y = 156.0 + i as f32 * 48.0;
-                    let col = if i == self.cursor {
-                        0xffff_ee66
-                    } else {
-                        0xffdd_ccee
-                    };
+                    let col = if i == self.cursor { 0xffff_ee66 } else { 0xffdd_ccee };
                     draw_text_centered(diff.name(), 320.0, y, 2.2, col);
                 }
             }
@@ -345,11 +433,7 @@ impl MainMenu {
                 draw_text_centered("SELECT CHARACTER & SHOT", 320.0, 64.0, 2.2, 0xffff_ccff);
                 for (i, shot) in ShotType::ALL.iter().enumerate() {
                     let y = 140.0 + i as f32 * 42.0;
-                    let col = if i == self.cursor {
-                        0xffff_ee66
-                    } else {
-                        0xffdd_ccee
-                    };
+                    let col = if i == self.cursor { 0xffff_ee66 } else { 0xffdd_ccee };
                     draw_text_centered(shot.label(), 320.0, y, 1.9, col);
                 }
             }
@@ -357,13 +441,48 @@ impl MainMenu {
                 draw_text_centered("SELECT PRACTICE STAGE", 320.0, 64.0, 2.2, 0xffff_ccff);
                 for i in 0..6 {
                     let y = 140.0 + i as f32 * 42.0;
-                    let col = if i == self.cursor {
-                        0xffff_ee66
-                    } else {
-                        0xffdd_ccee
-                    };
+                    let col = if i == self.cursor { 0xffff_ee66 } else { 0xffdd_ccee };
                     draw_text_centered(&format!("STAGE {}", i + 1), 320.0, y, 2.0, col);
                 }
+            }
+            MenuPage::Replay => {
+                draw_text_centered("REPLAY (T7RP)", 320.0, 50.0, 2.2, 0xffff_ccff);
+                if self.replay_files.is_empty() {
+                    draw_text_centered("NO .RPY FILES IN REPLAY/", 320.0, 210.0, 1.6, 0xffcc_bbdd);
+                } else {
+                    for (i, f) in self.replay_files.iter().take(12).enumerate() {
+                        let col = if i == self.cursor { 0xffff_ee66 } else { 0xffdd_ccee };
+                        draw_text_shadow(f, 100.0, 104.0 + i as f32 * 24.0, 1.4, col);
+                    }
+                }
+                draw_text_centered("K/X/ESC: RETURN", 320.0, 424.0, 1.2, 0xffcc_bbdd);
+            }
+            MenuPage::Result => {
+                let diff = Difficulty::ALL[self.result_diff_idx];
+                draw_text_centered(
+                    &format!("SCORE RESULT < {} >", diff.name().to_ascii_uppercase()),
+                    320.0,
+                    48.0,
+                    2.0,
+                    0xffff_ccff,
+                );
+                let entries = scores.top_for_difficulty(diff);
+                for (i, hs) in entries.iter().enumerate() {
+                    let shot = ShotType::ALL
+                        .get(hs.shot_type as usize)
+                        .map(|s| s.label())
+                        .unwrap_or("Reimu A");
+                    let line = format!(
+                        "{:2}. {:8} {:09}  ST{}  {}",
+                        i + 1,
+                        hs.name,
+                        hs.score,
+                        hs.stage,
+                        shot
+                    );
+                    draw_text_shadow(&line, 86.0, 96.0 + i as f32 * 26.0, 1.25, 0xffee_ddff);
+                }
+                draw_text_centered("LEFT/RIGHT: DIFFICULTY   K/X/ESC: RETURN", 320.0, 424.0, 1.15, 0xffcc_bbdd);
             }
             MenuPage::MusicRoom => {
                 draw_text_centered("MUSIC ROOM (THBGM.DAT)", 320.0, 44.0, 2.0, 0xffff_ccff);
@@ -372,11 +491,7 @@ impl MainMenu {
                 for (row, idx) in (start..end).enumerate() {
                     let (_, title) = MUSIC_ROOM_TRACKS[idx];
                     let y = 92.0 + row as f32 * 24.0;
-                    let col = if idx == self.music_cursor {
-                        0xffff_ee66
-                    } else {
-                        0xffdd_ccee
-                    };
+                    let col = if idx == self.music_cursor { 0xffff_ee66 } else { 0xffdd_ccee };
                     draw_text_shadow(title, 82.0, y, 1.2, col);
                 }
                 draw_text_centered("J/Z: PLAY TRACK    K/X/ESC: RETURN", 320.0, 424.0, 1.2, 0xffcc_bbdd);
@@ -387,19 +502,19 @@ impl MainMenu {
                 let fs = crate::platform::is_fullscreen();
                 #[cfg(not(feature = "vulkan"))]
                 let fs = false;
-                let bgm = global_sound().lock().map(|s| s.bgm_enabled).unwrap_or(true);
+                let (bgm, sfx_on) = global_sound()
+                    .lock()
+                    .map(|s| (s.bgm_enabled, s.sfx_enabled))
+                    .unwrap_or((true, true));
                 let rows = [
                     format!("Fullscreen: {}", if fs { "ON" } else { "OFF" }),
                     format!("BGM Audio:  {}", if bgm { "ON" } else { "OFF" }),
+                    format!("SFX Audio:  {}", if sfx_on { "ON" } else { "OFF" }),
                     "Return to Title".to_owned(),
                 ];
                 for (i, label) in rows.iter().enumerate() {
-                    let y = 164.0 + i as f32 * 48.0;
-                    let col = if i == self.cursor {
-                        0xffff_ee66
-                    } else {
-                        0xffdd_ccee
-                    };
+                    let y = 152.0 + i as f32 * 44.0;
+                    let col = if i == self.cursor { 0xffff_ee66 } else { 0xffdd_ccee };
                     draw_text_centered(label, 320.0, y, 2.0, col);
                 }
             }

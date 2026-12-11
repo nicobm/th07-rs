@@ -1,12 +1,15 @@
-//! Touhou 07 `Player` (Reimu, Marisa, Sakuya) and `Stage` (`.std` background).
+//! Touhou 07 `Player` (Reimu, Marisa, Sakuya with real `player00/01/02.anm`
+//! & `etama.anm` sprites) and 3D `Stage` (`.std` background).
 
+pub mod stage;
 pub mod std_parser;
 
-use crate::anm::draw_solid_rect;
+use crate::anm::{draw_solid_rect, global_anm};
 use crate::core::button;
 use crate::game::{GameState, ShotType};
 use crate::sound::{global_sound, sfx};
 use crate::ui::{PLAYFIELD_H, PLAYFIELD_W, PLAYFIELD_X, PLAYFIELD_Y};
+pub use stage::Stage;
 pub use std_parser::StdFile;
 
 #[derive(Clone, Debug)]
@@ -26,36 +29,55 @@ pub struct Player {
     pub x: f32,
     pub y: f32,
     pub focused: bool,
+    pub move_dir: i8,
+    pub anim_tick: i32,
     pub fire_cooldown: i32,
     pub invuln_timer: i32,
     pub bomb_timer: i32,
     pub deathbomb_timer: i32,
+    pub anm_key: String,
     pub bullets: Vec<PlayerBullet>,
 }
 
 impl Default for Player {
     fn default() -> Self {
-        Self::new()
+        Self::new(ShotType::ReimuA)
     }
 }
 
 impl Player {
     #[must_use]
-    pub fn new() -> Self {
+    pub fn new(shot_type: ShotType) -> Self {
+        let anm_key = match shot_type {
+            ShotType::ReimuA | ShotType::ReimuB => "player00.anm",
+            ShotType::MarisaA | ShotType::MarisaB => "player01.anm",
+            ShotType::SakuyaA | ShotType::SakuyaB => "player02.anm",
+        }
+        .to_owned();
+
+        if let Ok(mut anm) = global_anm().lock() {
+            let _ = anm.load_anm(&anm_key);
+            let _ = anm.load_anm("etama.anm");
+        }
+
         Self {
             x: PLAYFIELD_X + PLAYFIELD_W * 0.5,
             y: PLAYFIELD_Y + PLAYFIELD_H - 64.0,
             focused: false,
+            move_dir: 0,
+            anim_tick: 0,
             fire_cooldown: 0,
             invuln_timer: 120,
             bomb_timer: 0,
             deathbomb_timer: 0,
+            anm_key,
             bullets: Vec::with_capacity(128),
         }
     }
 
     pub fn update(&mut self, input: u16, prev_input: u16, state: &mut GameState) -> bool {
         let mut bomb_just_activated = false;
+        self.anim_tick += 1;
         self.focused = (input & button::TH_BUTTON_FOCUS) != 0;
         let (fast, slow) = state.shot_type.move_speeds();
         let speed = if self.focused { slow } else { fast };
@@ -74,6 +96,13 @@ impl Player {
         if (input & button::TH_BUTTON_DOWN) != 0 {
             dy += 1.0;
         }
+        self.move_dir = if dx < 0.0 {
+            -1
+        } else if dx > 0.0 {
+            1
+        } else {
+            0
+        };
         if dx != 0.0 && dy != 0.0 {
             let inv = std::f32::consts::FRAC_1_SQRT_2;
             dx *= inv;
@@ -134,185 +163,232 @@ impl Player {
     }
 
     fn spawn_shot(&mut self, shot: ShotType, power: i32) {
-        let (main_col, sub_col, homing) = match shot {
-            ShotType::ReimuA => (0xffff_5566, 0xffff_aacc, true),
-            ShotType::ReimuB => (0xffff_5566, 0xffaa_88ff, false),
-            ShotType::MarisaA => (0xffff_dd55, 0xff66_ccff, false),
-            ShotType::MarisaB => (0xffff_dd55, 0xff88_ffff, false),
-            ShotType::SakuyaA => (0xffcc_ddff, 0xff99_eeff, false),
-            ShotType::SakuyaB => (0xffcc_ddff, 0xffdd_bbff, true),
-        };
         let dmg = 14 + (power / 16);
-        self.bullets.push(PlayerBullet {
-            x: self.x - 7.0,
-            y: self.y - 12.0,
-            vx: 0.0,
-            vy: -14.0,
-            damage: dmg,
-            homing: false,
-            color: main_col,
-            active: true,
-        });
-        self.bullets.push(PlayerBullet {
-            x: self.x + 7.0,
-            y: self.y - 12.0,
-            vx: 0.0,
-            vy: -14.0,
-            damage: dmg,
-            homing: false,
-            color: main_col,
-            active: true,
-        });
-
-        if power >= 16 {
-            let spread = if self.focused { 0.8 } else { 2.4 };
-            self.bullets.push(PlayerBullet {
-                x: self.x - 16.0,
-                y: self.y - 6.0,
-                vx: -spread,
-                vy: -12.0,
-                damage: dmg / 2 + 4,
-                homing,
-                color: sub_col,
-                active: true,
-            });
-            self.bullets.push(PlayerBullet {
-                x: self.x + 16.0,
-                y: self.y - 6.0,
-                vx: spread,
-                vy: -12.0,
-                damage: dmg / 2 + 4,
-                homing,
-                color: sub_col,
-                active: true,
-            });
+        let spread = if self.focused { 0.6 } else { 2.4 };
+        match shot {
+            ShotType::ReimuA => {
+                // Spirit: twin ofuda + homing amulets
+                for ox in [-7.0, 7.0] {
+                    self.bullets.push(PlayerBullet {
+                        x: self.x + ox,
+                        y: self.y - 12.0,
+                        vx: 0.0,
+                        vy: -14.0,
+                        damage: dmg,
+                        homing: false,
+                        color: 0xffff_5566,
+                        active: true,
+                    });
+                }
+                if power >= 8 {
+                    for ox in [-18.0, 18.0] {
+                        self.bullets.push(PlayerBullet {
+                            x: self.x + ox,
+                            y: self.y - 4.0,
+                            vx: ox.signum() * spread,
+                            vy: -11.5,
+                            damage: dmg / 2 + 5,
+                            homing: true,
+                            color: 0xffff_aacc,
+                            active: true,
+                        });
+                    }
+                }
+            }
+            ShotType::ReimuB => {
+                // Dream: high-damage focused persuasion needles
+                for ox in [-8.0, 0.0, 8.0] {
+                    self.bullets.push(PlayerBullet {
+                        x: self.x + ox,
+                        y: self.y - 14.0,
+                        vx: ox * (if self.focused { 0.02 } else { 0.12 }),
+                        vy: -16.0,
+                        damage: dmg + 2,
+                        homing: false,
+                        color: 0xffcc_88ff,
+                        active: true,
+                    });
+                }
+            }
+            ShotType::MarisaA => {
+                // Magic: fast stars + magic missiles
+                for ox in [-8.0, 8.0] {
+                    self.bullets.push(PlayerBullet {
+                        x: self.x + ox,
+                        y: self.y - 12.0,
+                        vx: 0.0,
+                        vy: -15.0,
+                        damage: dmg + 3,
+                        homing: false,
+                        color: 0xffff_dd55,
+                        active: true,
+                    });
+                }
+                if power >= 8 {
+                    for ox in [-20.0, 20.0] {
+                        self.bullets.push(PlayerBullet {
+                            x: self.x + ox,
+                            y: self.y - 6.0,
+                            vx: 0.0,
+                            vy: -10.5,
+                            damage: dmg + 6,
+                            homing: false,
+                            color: 0xff66_ccff,
+                            active: true,
+                        });
+                    }
+                }
+            }
+            ShotType::MarisaB => {
+                // Love: focused high-velocity piercing laser streams
+                for ox in [-10.0, -3.0, 3.0, 10.0] {
+                    self.bullets.push(PlayerBullet {
+                        x: self.x + ox,
+                        y: self.y - 14.0,
+                        vx: if self.focused { 0.0 } else { ox * 0.08 },
+                        vy: -17.0,
+                        damage: dmg,
+                        homing: false,
+                        color: 0xff88_ffff,
+                        active: true,
+                    });
+                }
+            }
+            ShotType::SakuyaA => {
+                // Illusion: wide fan of silver knives
+                let fan = if self.focused { 0.05 } else { 0.14 };
+                for i in -2..=2 {
+                    let a = -std::f32::consts::FRAC_PI_2 + i as f32 * fan;
+                    self.bullets.push(PlayerBullet {
+                        x: self.x + i as f32 * 5.0,
+                        y: self.y - 10.0,
+                        vx: a.cos() * 14.5,
+                        vy: a.sin() * 14.5,
+                        damage: dmg - 2,
+                        homing: false,
+                        color: 0xffcc_eeff,
+                        active: true,
+                    });
+                }
+            }
+            ShotType::SakuyaB => {
+                // Time: straight + homing time knives
+                for ox in [-7.0, 7.0] {
+                    self.bullets.push(PlayerBullet {
+                        x: self.x + ox,
+                        y: self.y - 12.0,
+                        vx: 0.0,
+                        vy: -15.0,
+                        damage: dmg,
+                        homing: false,
+                        color: 0xffcc_ddff,
+                        active: true,
+                    });
+                }
+                if power >= 8 {
+                    for ox in [-16.0, 16.0] {
+                        self.bullets.push(PlayerBullet {
+                            x: self.x + ox,
+                            y: self.y - 6.0,
+                            vx: ox.signum() * 1.4,
+                            vy: -13.0,
+                            damage: dmg / 2 + 6,
+                            homing: true,
+                            color: 0xffdd_bbff,
+                            active: true,
+                        });
+                    }
+                }
+            }
         }
     }
 
     pub fn draw(&self, state: &GameState, frame: i32) {
-        // Supernatural Border protective sakura ring
+        let anm_guard = global_anm().lock().ok();
+
+        // Real Supernatural Border ring from `etama.anm` entry 3 (`etama4.png`)
         if state.border_timer > 0 {
-            let r = 34.0 + ((frame as f32 * 0.12).sin() * 3.0);
-            for i in 0..16 {
-                let a = (i as f32 / 16.0) * std::f32::consts::TAU + (frame as f32 * 0.04);
-                let px = self.x + a.cos() * r;
-                let py = self.y + a.sin() * r;
-                draw_solid_rect(px - 3.0, py - 3.0, 6.0, 6.0, 0xccff_99dd, true);
+            let rot = frame as f32 * 0.04;
+            let pulse = 0.52 + (frame as f32 * 0.1).sin() * 0.04;
+            let drew_border = anm_guard.as_ref().is_some_and(|anm| {
+                anm.draw_entry_sprite("etama.anm", 3, 0, self.x, self.y, pulse, pulse, rot, 0xddff_ccff, true)
+            });
+            if !drew_border {
+                let r = 34.0;
+                for i in 0..16 {
+                    let a = (i as f32 / 16.0) * std::f32::consts::TAU + rot;
+                    draw_solid_rect(self.x + a.cos() * r - 3.0, self.y + a.sin() * r - 3.0, 6.0, 6.0, 0xccff_99dd, true);
+                }
             }
         }
 
-        // Bomb flash ring
+        // Bomb spell ring from `etama.anm` entry 2 (`etama3.png`)
         if self.bomb_timer > 0 {
-            let radius = (180 - self.bomb_timer) as f32 * 2.5;
-            for i in 0..24 {
-                let a = (i as f32 / 24.0) * std::f32::consts::TAU - (frame as f32 * 0.08);
-                let px = self.x + a.cos() * radius.min(180.0);
-                let py = self.y + a.sin() * radius.min(180.0);
-                draw_solid_rect(px - 6.0, py - 6.0, 12.0, 12.0, 0xbbff_bbff, true);
+            let t = (180 - self.bomb_timer) as f32 / 180.0;
+            let scale = 0.4 + t * 1.6;
+            let alpha = ((1.0 - t) * 220.0) as u32;
+            let col = (alpha << 24) | 0x00ff_ccff;
+            let _ = anm_guard.as_ref().is_some_and(|anm| {
+                anm.draw_entry_sprite("etama.anm", 2, 0, self.x, self.y, scale, scale, -t * 4.0, col, true)
+            });
+        }
+
+        // Player shots (real sprites from `player00/01/02.anm`: sp 64 main, sp 65 sub)
+        for b in &self.bullets {
+            let sp_id = if b.homing { 65 } else { 64 };
+            let drew = anm_guard.as_ref().is_some_and(|anm| {
+                anm.draw_sprite(&self.anm_key, sp_id, b.x, b.y, 1.0, 1.0, 0.0, 0xccff_ffff, false)
+            });
+            if !drew {
+                draw_solid_rect(b.x - 3.0, b.y - 8.0, 6.0, 16.0, b.color, true);
             }
         }
 
-        // Player shots
-        for b in &self.bullets {
-            draw_solid_rect(b.x - 3.0, b.y - 8.0, 6.0, 16.0, b.color, true);
+        // Player options (Yin-Yang Orbs / Mini-Hakkero / Knives) when power >= 8
+        if state.power >= 8 {
+            let opt_dx = if self.focused { 16.0 } else { 28.0 };
+            let opt_dy = if self.focused { -18.0 } else { 4.0 };
+            let opt_rot = frame as f32 * 0.08;
+            for sign in [-1.0f32, 1.0] {
+                let ox = self.x + sign * opt_dx;
+                let oy = self.y + opt_dy;
+                let _ = anm_guard.as_ref().is_some_and(|anm| {
+                    anm.draw_sprite(&self.anm_key, 128, ox, oy, 1.0, 1.0, opt_rot, 0xffff_ffff, false)
+                });
+            }
         }
 
-        // Player sprite / silhouette (blinks during invulnerability)
+        // Player sprite from `player00/01/02.anm` (0..3 idle, 4..7 left, 11..14 right)
         if self.invuln_timer == 0 || (self.invuln_timer / 4) % 2 == 0 {
-            let body_col = match state.shot_type {
-                ShotType::ReimuA | ShotType::ReimuB => 0xffee_3344,
-                ShotType::MarisaA | ShotType::MarisaB => 0xffff_dd44,
-                ShotType::SakuyaA | ShotType::SakuyaB => 0xff66_88ee,
+            let anim_frame = (self.anim_tick / 5) % 4;
+            let sprite_id = match self.move_dir {
+                -1 => 4 + anim_frame,
+                1 => 11 + anim_frame,
+                _ => anim_frame,
             };
-            draw_solid_rect(self.x - 9.0, self.y - 14.0, 18.0, 28.0, body_col, false);
-            draw_solid_rect(self.x - 6.0, self.y - 11.0, 12.0, 10.0, 0xffff_eeee, false);
+            let drew_player = anm_guard.as_ref().is_some_and(|anm| {
+                anm.draw_sprite(&self.anm_key, sprite_id, self.x, self.y, 1.0, 1.0, 0.0, 0xffff_ffff, false)
+            });
+            if !drew_player {
+                let body_col = match state.shot_type {
+                    ShotType::ReimuA | ShotType::ReimuB => 0xffee_3344,
+                    ShotType::MarisaA | ShotType::MarisaB => 0xffff_dd44,
+                    ShotType::SakuyaA | ShotType::SakuyaB => 0xff66_88ee,
+                };
+                draw_solid_rect(self.x - 9.0, self.y - 14.0, 18.0, 28.0, body_col, false);
+            }
         }
 
         // TH07 signature visible focus hitbox!
         if self.focused {
-            draw_solid_rect(self.x - 4.0, self.y - 4.0, 8.0, 8.0, 0xffff_4466, false);
-            draw_solid_rect(self.x - 2.0, self.y - 2.0, 4.0, 4.0, 0xffff_ffff, false);
-        }
-    }
-}
-
-/// Stage metadata and parsed `.std` file for Stages 1-6, Extra (7), Phantasm (8).
-pub struct Stage {
-    pub stage_num: i32,
-    pub std_file: Option<StdFile>,
-    pub scroll: f32,
-}
-
-impl Stage {
-    pub fn load(stage_num: i32) -> Self {
-        let std_name = format!("stage{stage_num}.std");
-        let std_file = crate::assets::read_game_file(&std_name)
-            .ok()
-            .and_then(|bytes| StdFile::parse(&bytes).ok());
-
-        // Start stage BGM from Thbgm.dat
-        let bgm_name = match stage_num {
-            1 => "th07_02.wav",
-            2 => "th07_04.wav",
-            3 => "th07_06.wav",
-            4 => "th07_08.wav",
-            5 => "th07_10.wav",
-            6 => "th07_12.wav",
-            7 => "th07_15.wav",
-            8 => "th07_17.wav",
-            _ => "th07_02.wav",
-        };
-        if let Ok(mut snd) = global_sound().lock() {
-            snd.play_bgm_by_name(bgm_name);
-        }
-
-        Self {
-            stage_num,
-            std_file,
-            scroll: 0.0,
-        }
-    }
-
-    pub fn update(&mut self) {
-        self.scroll = (self.scroll + 1.2) % 64.0;
-    }
-
-    pub fn draw(&self, frame: i32) {
-        // Stage-themed winter / cherry blossom backdrop inside playfield
-        let (bg_top, grid_col) = match self.stage_num {
-            1 => (0xff10_182e, 0x3399_ccff), // Snowy mountain
-            2 => (0xff16_1228, 0x33aa_88dd), // Mayohiga village
-            3 => (0xff1e_122a, 0x33cc_77aa), // Puppeteer's sky
-            4 => (0xff20_1632, 0x33dd_bbff), // Cloud barrier
-            5 => (0xff1c_1026, 0x33ee_99cc), // Hakugyokurou stairs
-            6 => (0xff26_0e24, 0x44ff_88cc), // Saigyou Ayakashi
-            7 => (0xff14_0c2a, 0x44aa_88ff), // Extra
-            _ => (0xff22_082a, 0x44ff_66dd), // Phantasm
-        };
-        draw_solid_rect(PLAYFIELD_X, PLAYFIELD_Y, PLAYFIELD_W, PLAYFIELD_H, bg_top, false);
-
-        // Scrolling perspective grid lines
-        let mut y = PLAYFIELD_Y + self.scroll;
-        while y < PLAYFIELD_Y + PLAYFIELD_H {
-            draw_solid_rect(PLAYFIELD_X, y, PLAYFIELD_W, 1.0, grid_col, false);
-            y += 32.0;
-        }
-        for i in 1..6 {
-            let x = PLAYFIELD_X + (PLAYFIELD_W / 6.0) * i as f32;
-            draw_solid_rect(x, PLAYFIELD_Y, 1.0, PLAYFIELD_H, grid_col, false);
-        }
-
-        // Falling snow / sakura petals
-        for i in 0..24 {
-            let fi = i as f32;
-            let px = PLAYFIELD_X + ((fi * 53.0 + frame as f32 * (0.6 + (i % 3) as f32 * 0.3)) % PLAYFIELD_W);
-            let py = PLAYFIELD_Y + ((fi * 37.0 + frame as f32 * (1.2 + (i % 4) as f32 * 0.4)) % PLAYFIELD_H);
-            let col = if self.stage_num >= 5 || i % 3 == 0 {
-                0x99ff_bbee
-            } else {
-                0x88ee_f6ff
-            };
-            draw_solid_rect(px, py, 3.0, 3.0, col, true);
+            let rot = frame as f32 * 0.06;
+            let drew_hb = anm_guard.as_ref().is_some_and(|anm| {
+                anm.draw_entry_sprite("etama.anm", 1, 22, self.x, self.y, 0.55, 0.55, rot, 0xddff_ffff, true)
+            });
+            if !drew_hb {
+                draw_solid_rect(self.x - 4.0, self.y - 4.0, 8.0, 8.0, 0xffff_4466, false);
+                draw_solid_rect(self.x - 2.0, self.y - 2.0, 4.0, 4.0, 0xffff_ffff, false);
+            }
         }
     }
 }

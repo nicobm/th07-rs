@@ -1,9 +1,11 @@
-//! Touhou 07 combat engine: `.ecl` loader, enemies, bosses, bullets,
-//! items, grazing, and Supernatural Border / bomb bullet cancellation.
+//! Touhou 07 combat engine: complete `.ecl` timeline & subroutine VM (jumps,
+//! conditionals, math/RNG, call stack, callbacks, spellcards, lasers), real
+//! `stg{N}enm.anm` enemy/boss sprites, real `etama.anm` bullet/item sprites,
+//! grazing, and Supernatural Border / bomb bullet cancellation.
 
 pub mod ecl_parser;
 
-use crate::anm::draw_solid_rect;
+use crate::anm::{draw_solid_rect, global_anm, AnmVm};
 use crate::core::Rng;
 use crate::game::{GameState, Item, ItemKind};
 use crate::player::Player;
@@ -17,7 +19,24 @@ pub struct EnemyBullet {
     pub y: f32,
     pub vx: f32,
     pub vy: f32,
+    pub angle: f32,
     pub radius: f32,
+    pub sprite_id: i32,
+    pub color: u32,
+    pub grazed: bool,
+    pub active: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct EnemyLaser {
+    pub x: f32,
+    pub y: f32,
+    pub angle: f32,
+    pub length: f32,
+    pub width: f32,
+    pub timer: i32,
+    pub active_start: i32,
+    pub duration: i32,
     pub color: u32,
     pub grazed: bool,
     pub active: bool,
@@ -29,21 +48,45 @@ pub struct Enemy {
     pub y: f32,
     pub vx: f32,
     pub vy: f32,
+    pub speed: f32,
+    pub angle: f32,
+    pub angular_vel: f32,
+    pub accel: f32,
     pub hp: i32,
     pub max_hp: i32,
+    pub invuln_timer: i32,
+    pub item_drop: i32,
+    pub score_value: u64,
     pub is_boss: bool,
     pub name: &'static str,
-    pub spellcard: Option<&'static str>,
+    pub spellcard: Option<String>,
     pub timer: i32,
     pub max_timer: i32,
-    pub fire_timer: i32,
+    pub sub_id: Option<usize>,
+    pub pc: usize,
+    pub ecl_time: i32,
+    pub call_stack: Vec<(usize, usize, i32)>,
+    pub life_cb_threshold: i32,
+    pub life_cb_sub: Option<usize>,
+    pub timer_cb_threshold: i32,
+    pub timer_cb_sub: Option<usize>,
+    pub death_cb_sub: Option<usize>,
+    pub vars_i: [i32; 8],
+    pub vars_f: [f32; 8],
+    pub vm: AnmVm,
     pub active: bool,
 }
 
 pub struct CombatWorld {
+    pub stage_num: i32,
+    pub enm_anm: String,
     pub ecl: Option<EclFile>,
+    pub timeline_idx: usize,
+    pub timeline_time: i32,
+    pub pending_msg: Option<i32>,
     pub enemies: Vec<Enemy>,
     pub bullets: Vec<EnemyBullet>,
+    pub lasers: Vec<EnemyLaser>,
     pub items: Vec<Item>,
     pub rng: Rng,
     pub boss_spawned: bool,
@@ -51,17 +94,66 @@ pub struct CombatWorld {
     pub clear_timer: i32,
 }
 
+struct EclStepOutputs {
+    new_bullets: Vec<EnemyBullet>,
+    new_lasers: Vec<EnemyLaser>,
+    new_items: Vec<Item>,
+    new_enemies: Vec<(usize, f32, f32, i32, i32, u64)>,
+    clear_bullets: Option<bool>, // Some(true) = spawn items, Some(false) = no items
+    clear_lasers: bool,
+    remove_non_boss_enemies: bool,
+}
+
+impl Default for EclStepOutputs {
+    fn default() -> Self {
+        Self {
+            new_bullets: Vec::new(),
+            new_lasers: Vec::new(),
+            new_items: Vec::new(),
+            new_enemies: Vec::new(),
+            clear_bullets: None,
+            clear_lasers: false,
+            remove_non_boss_enemies: false,
+        }
+    }
+}
+
+/// Shortest squared distance from point `(px, py)` to segment `(x0, y0)-(x1, y1)`.
+fn point_to_segment_dist_sq(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32) -> f32 {
+    let dx = x1 - x0;
+    let dy = y1 - y0;
+    let len_sq = dx * dx + dy * dy;
+    if len_sq < 0.0001 {
+        return (px - x0) * (px - x0) + (py - y0) * (py - y0);
+    }
+    let t = (((px - x0) * dx + (py - y0) * dy) / len_sq).clamp(0.0, 1.0);
+    let cx = x0 + dx * t;
+    let cy = y0 + dy * t;
+    (px - cx) * (px - cx) + (py - cy) * (py - cy)
+}
+
 impl CombatWorld {
     pub fn new(stage: i32) -> Self {
         let ecl_name = format!("ecldata{stage}.ecl");
+        let enm_anm = format!("stg{stage}enm.anm");
+        if let Ok(mut anm) = global_anm().lock() {
+            let _ = anm.load_anm(&enm_anm);
+            let _ = anm.load_anm("etama.anm");
+        }
         let ecl = crate::assets::read_game_file(&ecl_name)
             .ok()
             .and_then(|b| EclFile::parse(&b).ok());
         Self {
+            stage_num: stage,
+            enm_anm,
             ecl,
+            timeline_idx: 0,
+            timeline_time: 0,
+            pending_msg: None,
             enemies: Vec::with_capacity(64),
-            bullets: Vec::with_capacity(512),
-            items: Vec::with_capacity(128),
+            bullets: Vec::with_capacity(1024),
+            lasers: Vec::with_capacity(32),
+            items: Vec::with_capacity(256),
             rng: Rng::new((stage as u16).wrapping_mul(0x1337).wrapping_add(7)),
             boss_spawned: false,
             stage_cleared: false,
@@ -82,6 +174,54 @@ impl CombatWorld {
         }
     }
 
+    fn make_enemy(
+        enm_anm: &str,
+        sub_id: usize,
+        screen_x: f32,
+        screen_y: f32,
+        life: i32,
+        item_drop: i32,
+        score_value: u64,
+    ) -> Enemy {
+        let mut vm = AnmVm::with_script(enm_anm, 0);
+        if let Ok(mgr) = global_anm().lock() {
+            vm.tick(&mgr);
+        }
+        Enemy {
+            x: screen_x,
+            y: screen_y,
+            vx: 0.0,
+            vy: 1.0,
+            speed: 1.0,
+            angle: std::f32::consts::FRAC_PI_2,
+            angular_vel: 0.0,
+            accel: 0.0,
+            hp: life,
+            max_hp: life,
+            invuln_timer: 0,
+            item_drop,
+            score_value,
+            is_boss: false,
+            name: "Fairy",
+            spellcard: None,
+            timer: 0,
+            max_timer: 60 * 60,
+            sub_id: Some(sub_id),
+            pc: 0,
+            ecl_time: 0,
+            call_stack: Vec::new(),
+            life_cb_threshold: 0,
+            life_cb_sub: None,
+            timer_cb_threshold: 0,
+            timer_cb_sub: None,
+            death_cb_sub: None,
+            vars_i: [0; 8],
+            vars_f: [0.0; 8],
+            vm,
+            active: true,
+        }
+    }
+
     /// Cancels all enemy bullets into auto-collecting Star / Cherry items.
     pub fn cancel_all_bullets(&mut self, state: &mut GameState) {
         for b in &mut self.bullets {
@@ -99,29 +239,646 @@ impl CombatWorld {
             }
         }
         self.bullets.clear();
+        self.lasers.clear();
     }
 
-    /// Advances enemies, bullets, items, collisions, and Supernatural Border.
+    fn step_ecl_timeline(&mut self, dialogue_active: bool) {
+        if dialogue_active {
+            return;
+        }
+        let Some(ecl) = self.ecl.clone() else {
+            return;
+        };
+        let Some(tl) = ecl.timelines.first() else {
+            return;
+        };
+
+        while self.timeline_idx < tl.len() {
+            let ins = &tl[self.timeline_idx];
+            if i32::from(ins.time) > self.timeline_time {
+                break;
+            }
+            match ins.opcode {
+                0..=7 => {
+                    let sub_id = ins.arg0.max(0) as usize;
+                    let mut ex = ins.arg_f32(0);
+                    let mut ey = ins.arg_f32(1);
+                    if ex <= -990.0 {
+                        ex = 32.0 + self.rng.get_random_f32_in_range(PLAYFIELD_W - 64.0);
+                    }
+                    if ey <= -990.0 {
+                        ey = 16.0 + self.rng.get_random_f32_in_range(120.0);
+                    }
+                    let (life, item_drop, score) = if ins.opcode % 2 == 0 {
+                        (
+                            ins.arg_i32(3).max(15),
+                            ins.arg_i32(4),
+                            ins.arg_i32(5).max(500) as u64,
+                        )
+                    } else {
+                        (60, 0, 1000)
+                    };
+                    self.enemies.push(Self::make_enemy(
+                        &self.enm_anm,
+                        sub_id,
+                        PLAYFIELD_X + ex,
+                        PLAYFIELD_Y + ey,
+                        life,
+                        item_drop,
+                        score,
+                    ));
+                }
+                10 => {
+                    self.pending_msg = Some(i32::from(ins.arg0));
+                }
+                12 => {
+                    if self.pending_msg.is_some() {
+                        return;
+                    }
+                }
+                _ => {}
+            }
+            self.timeline_idx += 1;
+        }
+        self.timeline_time += 1;
+    }
+
+    fn set_int_var(e: &mut Enemy, var_id: i32, val: i32) {
+        if (10000..=10003).contains(&var_id) {
+            e.vars_i[(var_id - 10000) as usize] = val;
+        } else if (10012..=10015).contains(&var_id) {
+            e.vars_i[(var_id - 10012 + 4) as usize] = val;
+        }
+    }
+
+    fn set_float_var(e: &mut Enemy, var_id: i32, val: f32) {
+        if (10004..=10011).contains(&var_id) {
+            e.vars_f[(var_id - 10004) as usize] = val;
+        }
+    }
+
+    fn jump_by_offset(e: &mut Enemy, instrs: &[ecl_parser::EclInstr], cur_off: usize, rel: i32, new_time: i32) {
+        let target = (cur_off as isize + rel as isize).max(0) as usize;
+        if let Some(idx) = instrs.iter().position(|i| i.byte_offset >= target) {
+            e.pc = idx;
+            e.ecl_time = new_time;
+        } else {
+            e.pc = instrs.len();
+        }
+    }
+
+    /// Executes one frame of an enemy's `.ecl` subroutine instructions.
+    fn run_enemy_ecl(
+        e: &mut Enemy,
+        ecl: &EclFile,
+        enm_anm: &str,
+        player_x: f32,
+        player_y: f32,
+        state: &mut GameState,
+        rng: &mut Rng,
+        out: &mut EclStepOutputs,
+    ) {
+        // Trigger life / timer callbacks
+        if let Some(sub) = e.life_cb_sub {
+            if e.hp <= e.life_cb_threshold {
+                e.life_cb_sub = None;
+                e.sub_id = Some(sub);
+                e.pc = 0;
+                e.ecl_time = 0;
+            }
+        }
+        if let Some(sub) = e.timer_cb_sub {
+            if e.timer >= e.timer_cb_threshold {
+                e.timer_cb_sub = None;
+                e.sub_id = Some(sub);
+                e.pc = 0;
+                e.ecl_time = 0;
+            }
+        }
+
+        let diff_bit = 1u8 << ((state.difficulty as u8).min(3) + 4);
+        let mut steps = 0usize;
+
+        while steps < 48 {
+            let Some(sub_id) = e.sub_id else {
+                break;
+            };
+            let Some(instrs) = ecl.subs.get(sub_id) else {
+                break;
+            };
+            if e.pc >= instrs.len() {
+                if let Some((ret_sub, ret_pc, ret_time)) = e.call_stack.pop() {
+                    e.sub_id = Some(ret_sub);
+                    e.pc = ret_pc;
+                    e.ecl_time = ret_time;
+                    continue;
+                }
+                break;
+            }
+            let ins = &instrs[e.pc];
+            if ins.time as i32 > e.ecl_time {
+                break;
+            }
+            steps += 1;
+
+            if ins.difficulty_mask != 0 && (ins.difficulty_mask & diff_bit) == 0 {
+                e.pc += 1;
+                continue;
+            }
+
+            let resolve_i = |enemy: &Enemy, idx: usize, rng: &mut Rng| -> i32 {
+                let raw = ins.arg_i32(idx);
+                if (ins.param_mask & (1 << idx)) == 0 {
+                    return raw;
+                }
+                match raw {
+                    10000..=10003 => enemy.vars_i[(raw - 10000) as usize],
+                    10012..=10015 => enemy.vars_i[(raw - 10012 + 4) as usize],
+                    10016 => state.difficulty as i32,
+                    10017 => state.rank,
+                    10025 => enemy.ecl_time,
+                    10027 => enemy.hp,
+                    10028 => state.shot_type as i32,
+                    10055 => rng.get_random_u16() as i32,
+                    _ => raw,
+                }
+            };
+            let resolve_f = |enemy: &Enemy, idx: usize, rng: &mut Rng| -> f32 {
+                let raw_i = ins.arg_i32(idx);
+                let raw_f = ins.arg_f32(idx);
+                if (ins.param_mask & (1 << idx)) == 0 {
+                    return raw_f;
+                }
+                match raw_i {
+                    10004..=10011 => enemy.vars_f[(raw_i - 10004) as usize],
+                    10018 => enemy.x - PLAYFIELD_X,
+                    10019 => enemy.y - PLAYFIELD_Y,
+                    10021 => player_x - PLAYFIELD_X,
+                    10022 => player_y - PLAYFIELD_Y,
+                    10024 => (player_y - enemy.y).atan2(player_x - enemy.x),
+                    10026 => ((player_x - enemy.x).powi(2) + (player_y - enemy.y).powi(2)).sqrt(),
+                    10045 => enemy.angle,
+                    10047 => enemy.speed,
+                    10060 => rng.get_random_f32() * std::f32::consts::TAU - std::f32::consts::PI,
+                    _ => raw_f,
+                }
+            };
+
+            let cur_off = ins.byte_offset;
+            match ins.id {
+                1 => {
+                    e.active = false;
+                    return;
+                }
+                2 => {
+                    // ECL_JUMP: arg0 = new_time, arg1 = relative byte offset
+                    let new_time = ins.arg_i32(0);
+                    let rel = ins.arg_i32(1);
+                    Self::jump_by_offset(e, instrs, cur_off, rel, new_time);
+                    continue;
+                }
+                3 => {
+                    // ECL_DEC_JUMP: decrement var at arg2; jump if > 0
+                    let var = ins.arg_i32(2);
+                    let cur = resolve_i(e, 2, rng) - 1;
+                    Self::set_int_var(e, var, cur);
+                    if cur > 0 {
+                        let new_time = ins.arg_i32(0);
+                        let rel = ins.arg_i32(1);
+                        Self::jump_by_offset(e, instrs, cur_off, rel, new_time);
+                        continue;
+                    }
+                }
+                4 => {
+                    let var = ins.arg_i32(0);
+                    let val = resolve_i(e, 1, rng);
+                    Self::set_int_var(e, var, val);
+                }
+                5 => {
+                    let var = ins.arg_i32(0);
+                    let val = resolve_f(e, 1, rng);
+                    Self::set_float_var(e, var, val);
+                }
+                6 => {
+                    // ECL_RAND
+                    let var = ins.arg_i32(0);
+                    let max = resolve_i(e, 1, rng).max(1) as u32;
+                    Self::set_int_var(e, var, (rng.get_random_u32() % max) as i32);
+                }
+                7 => {
+                    // ECL_RAND_ADD
+                    let var = ins.arg_i32(0);
+                    let max = resolve_i(e, 1, rng).max(1) as u32;
+                    let base = resolve_i(e, 2, rng);
+                    Self::set_int_var(e, var, base + (rng.get_random_u32() % max) as i32);
+                }
+                8 => {
+                    // ECL_RAND_FLOAT
+                    let var = ins.arg_i32(0);
+                    let max = resolve_f(e, 1, rng);
+                    Self::set_float_var(e, var, rng.get_random_f32() * max);
+                }
+                9 => {
+                    // ECL_RAND_FLOAT_ADD
+                    let var = ins.arg_i32(0);
+                    let max = resolve_f(e, 1, rng);
+                    let base = resolve_f(e, 2, rng);
+                    Self::set_float_var(e, var, base + rng.get_random_f32() * max);
+                }
+                10 => {
+                    let var = ins.arg_i32(0);
+                    let v = if rng.get_random_u16() % 2 == 0 { 1 } else { -1 };
+                    Self::set_int_var(e, var, v);
+                }
+                11 => {
+                    let var = ins.arg_i32(0);
+                    let v = if rng.get_random_u16() % 2 == 0 { 1.0 } else { -1.0 };
+                    Self::set_float_var(e, var, v);
+                }
+                12..=16 => {
+                    let var = ins.arg_i32(0);
+                    let a = resolve_i(e, 1, rng);
+                    let b = resolve_i(e, 2, rng);
+                    let res = match ins.id {
+                        12 => a.wrapping_add(b),
+                        13 => a.wrapping_sub(b),
+                        14 => a.wrapping_mul(b),
+                        15 => if b != 0 { a / b } else { 0 },
+                        _ => if b != 0 { a % b } else { 0 },
+                    };
+                    Self::set_int_var(e, var, res);
+                }
+                17 => {
+                    let var = ins.arg_i32(0);
+                    let cur = resolve_i(e, 0, rng) + 1;
+                    Self::set_int_var(e, var, cur);
+                }
+                18 => {
+                    let var = ins.arg_i32(0);
+                    let cur = resolve_i(e, 0, rng) - 1;
+                    Self::set_int_var(e, var, cur);
+                }
+                19..=23 => {
+                    let var = ins.arg_i32(0);
+                    let a = resolve_f(e, 1, rng);
+                    let b = resolve_f(e, 2, rng);
+                    let res = match ins.id {
+                        19 => a + b,
+                        20 => a - b,
+                        21 => a * b,
+                        22 => if b.abs() > 1e-6 { a / b } else { 0.0 },
+                        _ => if b.abs() > 1e-6 { a % b } else { 0.0 },
+                    };
+                    Self::set_float_var(e, var, res);
+                }
+                24 => {
+                    let var = ins.arg_i32(0);
+                    Self::set_float_var(e, var, resolve_f(e, 1, rng).sin());
+                }
+                25 => {
+                    let var = ins.arg_i32(0);
+                    Self::set_float_var(e, var, resolve_f(e, 1, rng).cos());
+                }
+                26 => {
+                    let var = ins.arg_i32(0);
+                    let y = resolve_f(e, 1, rng);
+                    let x = resolve_f(e, 2, rng);
+                    Self::set_float_var(e, var, y.atan2(x));
+                }
+                28 | 30 | 32 | 34 | 36 | 38 => {
+                    // Int conditional jumps: arg0=a, arg1=b, arg2=time, arg3=rel
+                    let a = resolve_i(e, 0, rng);
+                    let b = resolve_i(e, 1, rng);
+                    let cond = match ins.id {
+                        28 => a == b,
+                        30 => a != b,
+                        32 => a < b,
+                        34 => a <= b,
+                        36 => a > b,
+                        _ => a >= b,
+                    };
+                    if cond {
+                        let new_time = ins.arg_i32(2);
+                        let rel = ins.arg_i32(3);
+                        Self::jump_by_offset(e, instrs, cur_off, rel, new_time);
+                        continue;
+                    }
+                }
+                29 | 31 | 33 | 35 | 37 | 39 => {
+                    // Float conditional jumps
+                    let a = resolve_f(e, 0, rng);
+                    let b = resolve_f(e, 1, rng);
+                    let cond = match ins.id {
+                        29 => (a - b).abs() < 1e-5,
+                        31 => (a - b).abs() >= 1e-5,
+                        33 => a < b,
+                        35 => a <= b,
+                        37 => a > b,
+                        _ => a >= b,
+                    };
+                    if cond {
+                        let new_time = ins.arg_i32(2);
+                        let rel = ins.arg_i32(3);
+                        Self::jump_by_offset(e, instrs, cur_off, rel, new_time);
+                        continue;
+                    }
+                }
+                40 => {
+                    let var = ins.arg_i32(0);
+                    let mut a = resolve_f(e, 0, rng);
+                    while a > std::f32::consts::PI {
+                        a -= std::f32::consts::TAU;
+                    }
+                    while a < -std::f32::consts::PI {
+                        a += std::f32::consts::TAU;
+                    }
+                    Self::set_float_var(e, var, a);
+                }
+                41 => {
+                    // ECL_SUB_CALL
+                    let target_sub = resolve_i(e, 0, rng).max(0) as usize;
+                    if e.call_stack.len() < 8 && target_sub < ecl.subs.len() {
+                        e.call_stack.push((sub_id, e.pc + 1, e.ecl_time));
+                        e.sub_id = Some(target_sub);
+                        e.pc = 0;
+                        e.ecl_time = 0;
+                        continue;
+                    }
+                }
+                42 => {
+                    // ECL_SUB_RET
+                    if let Some((ret_sub, ret_pc, ret_time)) = e.call_stack.pop() {
+                        e.sub_id = Some(ret_sub);
+                        e.pc = ret_pc;
+                        e.ecl_time = ret_time;
+                        continue;
+                    }
+                }
+                46 => {
+                    e.x = PLAYFIELD_X + resolve_f(e, 0, rng);
+                    e.y = PLAYFIELD_Y + resolve_f(e, 1, rng);
+                }
+                47 => {
+                    e.vx = resolve_f(e, 0, rng);
+                    e.vy = resolve_f(e, 1, rng);
+                }
+                48 => {
+                    e.angular_vel = resolve_f(e, 0, rng);
+                }
+                49 => {
+                    e.speed = resolve_f(e, 0, rng);
+                    e.vx = e.angle.cos() * e.speed;
+                    e.vy = e.angle.sin() * e.speed;
+                }
+                50 => {
+                    e.accel = resolve_f(e, 0, rng);
+                }
+                53 => {
+                    e.angle = (player_y - e.y).atan2(player_x - e.x) + resolve_f(e, 0, rng);
+                    e.speed = resolve_f(e, 1, rng);
+                    e.vx = e.angle.cos() * e.speed;
+                    e.vy = e.angle.sin() * e.speed;
+                }
+                54 => {
+                    e.angle = resolve_f(e, 0, rng);
+                    e.speed = resolve_f(e, 1, rng);
+                    e.vx = e.angle.cos() * e.speed;
+                    e.vy = e.angle.sin() * e.speed;
+                }
+                55 => {
+                    let tx = PLAYFIELD_X + resolve_f(e, 0, rng);
+                    let ty = PLAYFIELD_Y + resolve_f(e, 1, rng);
+                    let dur = resolve_i(e, 3, rng).max(1) as f32;
+                    e.vx = (tx - e.x) / dur;
+                    e.vy = (ty - e.y) / dur;
+                }
+                64..=72 => {
+                    let sprite_type = ins.arg_i32(0).clamp(0, 15);
+                    let color_idx = ins.arg_i32(1).clamp(0, 15);
+                    let count1 = resolve_i(e, 2, rng).clamp(1, 32);
+                    let count2 = resolve_i(e, 3, rng).clamp(1, 6);
+                    let spd1 = resolve_f(e, 4, rng).clamp(0.6, 8.0);
+                    let spd2 = resolve_f(e, 5, rng).clamp(0.4, 8.0);
+                    let ang1 = resolve_f(e, 6, rng);
+                    let ang2 = resolve_f(e, 7, rng);
+
+                    let aimed = matches!(ins.id, 64 | 66 | 68);
+                    let ring = matches!(ins.id, 66 | 67 | 68 | 69 | 71);
+                    let base = if aimed {
+                        (player_y - e.y).atan2(player_x - e.x) + ang1
+                    } else {
+                        ang1
+                    };
+                    let sprite_id = (sprite_type * 16 + color_idx).clamp(0, 167);
+                    let col = match color_idx % 4 {
+                        0 => 0xffff_6688,
+                        1 => 0xff66_bbff,
+                        2 => 0xff88_ffaa,
+                        _ => 0xffff_ee77,
+                    };
+
+                    for layer in 0..count2 {
+                        let t = if count2 > 1 {
+                            layer as f32 / (count2 - 1) as f32
+                        } else {
+                            0.0
+                        };
+                        let spd = spd1 + (spd2 - spd1) * t;
+                        for k in 0..count1 {
+                            let a = if ring {
+                                base + (k as f32 / count1 as f32) * std::f32::consts::TAU
+                                    + if matches!(ins.id, 68 | 69) {
+                                        std::f32::consts::PI / count1 as f32
+                                    } else {
+                                        0.0
+                                    }
+                            } else if ins.id == 70 || ins.id == 72 {
+                                base + (rng.get_random_f32() - 0.5) * ang2.max(0.6)
+                            } else {
+                                base + (k as f32 - (count1 - 1) as f32 * 0.5) * ang2
+                            };
+                            out.new_bullets.push(EnemyBullet {
+                                x: e.x,
+                                y: e.y,
+                                vx: a.cos() * spd,
+                                vy: a.sin() * spd,
+                                angle: a,
+                                radius: 4.0,
+                                sprite_id,
+                                color: col,
+                                grazed: false,
+                                active: true,
+                            });
+                        }
+                    }
+                }
+                80 => out.clear_bullets = Some(true),
+                82 | 83 => {
+                    // ECL_SPAWN_LASER_PATTERN_FIXED / MOVING
+                    let angle = resolve_f(e, 2, rng);
+                    let length = resolve_f(e, 4, rng).clamp(80.0, 520.0);
+                    let width = resolve_f(e, 5, rng).clamp(6.0, 28.0);
+                    let dur = resolve_i(e, 7, rng).clamp(45, 240);
+                    out.new_lasers.push(EnemyLaser {
+                        x: e.x,
+                        y: e.y,
+                        angle,
+                        length,
+                        width,
+                        timer: 0,
+                        active_start: 30,
+                        duration: dur,
+                        color: 0xffff_77dd,
+                        grazed: false,
+                        active: true,
+                    });
+                }
+                90 => {
+                    // ECL_BEGIN_SPELLCARD
+                    let (_, default_spell, _) = Self::stage_boss_info(state.stage);
+                    let name = if ins.args.len() > 16 {
+                        let raw = &ins.args[16..];
+                        let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+                        let decoded = crate::compat::shift_jis::decode_shift_jis(&raw[..end]);
+                        if decoded.is_empty() {
+                            default_spell.to_owned()
+                        } else {
+                            decoded
+                        }
+                    } else {
+                        default_spell.to_owned()
+                    };
+                    e.spellcard = Some(name);
+                    out.clear_bullets = Some(true);
+                }
+                91 => {
+                    // ECL_END_SPELLCARD
+                    e.spellcard = None;
+                    state.add_score(100_000);
+                    out.clear_bullets = Some(true);
+                    if let Ok(snd) = global_sound().lock() {
+                        snd.play_sfx(sfx::ENEMY_SPELLCARD_END);
+                    }
+                }
+                92 | 93 => {
+                    // ECL_SPAWN_ENEMY_ABS / REL
+                    let child_sub = resolve_i(e, 0, rng).max(0) as usize;
+                    let cx = resolve_f(e, 1, rng);
+                    let cy = resolve_f(e, 2, rng);
+                    let (sx, sy) = if ins.id == 92 {
+                        (PLAYFIELD_X + cx, PLAYFIELD_Y + cy)
+                    } else {
+                        (e.x + cx, e.y + cy)
+                    };
+                    let life = resolve_i(e, 4, rng).max(15);
+                    out.new_enemies.push((child_sub, sx, sy, life, 0, 1000));
+                }
+                94 => out.remove_non_boss_enemies = true,
+                95 => {
+                    let script_id = resolve_i(e, 0, rng).max(0) as u32;
+                    e.vm = AnmVm::with_script(enm_anm, script_id);
+                    if let Ok(mgr) = global_anm().lock() {
+                        e.vm.tick(&mgr);
+                    }
+                }
+                99 => {
+                    e.is_boss = resolve_i(e, 0, rng) >= 0;
+                    if e.is_boss {
+                        let (name, spell, bgm) = Self::stage_boss_info(state.stage);
+                        e.name = name;
+                        e.spellcard = Some(spell.to_owned());
+                        if let Ok(mut snd) = global_sound().lock() {
+                            snd.play_bgm_by_name(bgm);
+                        }
+                    }
+                }
+                105 => {
+                    let sfx_id = resolve_i(e, 0, rng).max(0) as usize;
+                    if let Ok(snd) = global_sound().lock() {
+                        snd.play_sfx(sfx_id);
+                    }
+                }
+                107 => {
+                    e.death_cb_sub = Some(resolve_i(e, 0, rng).max(0) as usize);
+                }
+                110 | 139 => {
+                    let life = resolve_i(e, 0, rng).max(10);
+                    e.hp = life;
+                    e.max_hp = life;
+                }
+                112 => e.life_cb_threshold = resolve_i(e, 0, rng),
+                113 => e.life_cb_sub = Some(resolve_i(e, 0, rng).max(0) as usize),
+                114 => e.timer_cb_threshold = resolve_i(e, 0, rng),
+                115 => e.timer_cb_sub = Some(resolve_i(e, 0, rng).max(0) as usize),
+                119 | 124 | 154 => {
+                    let kind = if ins.id == 154 {
+                        ItemKind::Point
+                    } else if ins.id == 124 {
+                        match resolve_i(e, 0, rng) {
+                            0 => ItemKind::Power,
+                            1 => ItemKind::Point,
+                            2 => ItemKind::BigPower,
+                            3 => ItemKind::Bomb,
+                            4 => ItemKind::FullPower,
+                            5 => ItemKind::Life,
+                            _ => ItemKind::Cherry,
+                        }
+                    } else if state.power < 128 {
+                        ItemKind::Power
+                    } else {
+                        ItemKind::Point
+                    };
+                    out.new_items.push(Item {
+                        kind,
+                        x: e.x,
+                        y: e.y,
+                        vy: -2.0,
+                        auto_collect: false,
+                        active: true,
+                    });
+                }
+                134 => out.clear_lasers = true,
+                142 => e.invuln_timer = resolve_i(e, 0, rng).max(0),
+                146 => out.clear_bullets = Some(false),
+                148 => {
+                    e.life_cb_threshold = resolve_i(e, 0, rng);
+                    e.life_cb_sub = Some(resolve_i(e, 1, rng).max(0) as usize);
+                }
+                160 => {
+                    let amt = resolve_i(e, 0, rng);
+                    if state.add_cherry_plus(amt) {
+                        if let Ok(snd) = global_sound().lock() {
+                            snd.play_sfx(sfx::BORDER_ACTIVATE);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            e.pc += 1;
+        }
+        e.ecl_time += 1;
+    }
+
+    /// Advances enemies, bullets, lasers, items, collisions, and Supernatural Border.
     /// Returns `true` if the player ran out of lives (Game Over).
     pub fn update(
         &mut self,
         player: &mut Player,
         state: &mut GameState,
         bomb_activated: bool,
+        dialogue_active: bool,
     ) -> bool {
         state.stage_frame += 1;
-        let frame = state.stage_frame;
 
         if bomb_activated {
             self.cancel_all_bullets(state);
             for e in &mut self.enemies {
-                if e.active {
-                    e.hp -= 180;
+                if e.active && e.invuln_timer == 0 {
+                    e.hp -= 240;
                 }
             }
         }
 
-        // Tick Supernatural Border
         if state.tick_border() {
             self.cancel_all_bullets(state);
             if let Ok(snd) = global_sound().lock() {
@@ -129,126 +886,77 @@ impl CombatWorld {
             }
         }
 
-        // Spawn fairy waves during stage portion (frames 60..720)
-        if !self.boss_spawned && frame >= 60 && frame < 720 && frame % 55 == 0 {
-            let side = if (frame / 55) % 2 == 0 { 0.25 } else { 0.75 };
-            for i in 0..3 {
-                let x = PLAYFIELD_X + PLAYFIELD_W * side + (i as f32 - 1.0) * 34.0;
-                self.enemies.push(Enemy {
-                    x,
-                    y: PLAYFIELD_Y - 12.0 - i as f32 * 14.0,
-                    vx: if side < 0.5 { 0.45 } else { -0.45 },
-                    vy: 1.35,
-                    hp: 45 + state.difficulty as i32 * 15,
-                    max_hp: 45 + state.difficulty as i32 * 15,
-                    is_boss: false,
-                    name: "Fairy",
-                    spellcard: None,
-                    timer: 0,
-                    max_timer: 360,
-                    fire_timer: 30 + i * 12,
-                    active: true,
-                });
-            }
-        }
+        self.step_ecl_timeline(dialogue_active);
 
-        // Spawn stage boss at frame 760
-        if !self.boss_spawned && frame >= 760 {
-            self.boss_spawned = true;
-            let (name, spell, bgm) = Self::stage_boss_info(state.stage);
-            let hp = 1400 + state.stage * 350 + state.difficulty as i32 * 300;
-            self.enemies.push(Enemy {
-                x: PLAYFIELD_X + PLAYFIELD_W * 0.5,
-                y: PLAYFIELD_Y + 96.0,
-                vx: 0.0,
-                vy: 0.0,
-                hp,
-                max_hp: hp,
-                is_boss: true,
-                name,
-                spellcard: Some(spell),
-                timer: 0,
-                max_timer: 60 * 45,
-                fire_timer: 45,
-                active: true,
-            });
-            if let Ok(mut snd) = global_sound().lock() {
-                snd.play_bgm_by_name(bgm);
-            }
-        }
+        let ecl_opt = self.ecl.clone();
+        let enm_anm = self.enm_anm.clone();
+        let mut out = EclStepOutputs::default();
+        let anm_guard = global_anm().lock().ok();
 
-        // Update enemies & fire patterns
-        let diff_mult = 1 + state.difficulty as usize;
-        let mut new_bullets = Vec::new();
         for e in &mut self.enemies {
             if !e.active {
                 continue;
             }
             e.timer += 1;
-            if e.is_boss {
-                let target_x = PLAYFIELD_X
-                    + PLAYFIELD_W * 0.5
-                    + (e.timer as f32 * 0.018).sin() * 110.0;
-                let target_y = PLAYFIELD_Y + 96.0 + (e.timer as f32 * 0.03).cos() * 24.0;
-                e.x += (target_x - e.x) * 0.06;
-                e.y += (target_y - e.y) * 0.06;
+            if e.invuln_timer > 0 {
+                e.invuln_timer -= 1;
+            }
+            if let Some(ref ecl) = ecl_opt {
+                Self::run_enemy_ecl(
+                    e,
+                    ecl,
+                    &enm_anm,
+                    player.x,
+                    player.y,
+                    state,
+                    &mut self.rng,
+                    &mut out,
+                );
+            }
+            if let Some(ref mgr) = anm_guard {
+                e.vm.tick(mgr);
+            }
 
-                e.fire_timer -= 1;
-                if e.fire_timer <= 0 {
-                    e.fire_timer = (32 - (state.difficulty as i32 * 4)).max(12);
-                    let ways = 10 + diff_mult * 3;
-                    let base_angle = (e.timer as f32) * 0.07;
-                    for k in 0..ways {
-                        let a = base_angle + (k as f32 / ways as f32) * std::f32::consts::TAU;
-                        let spd = 2.0 + ((state.difficulty as i32) as f32 * 0.35);
-                        new_bullets.push(EnemyBullet {
-                            x: e.x,
-                            y: e.y,
-                            vx: a.cos() * spd,
-                            vy: a.sin() * spd,
-                            radius: 4.5,
-                            color: if k % 2 == 0 { 0xffff_66bb } else { 0xff88_ccff },
-                            grazed: false,
-                            active: true,
-                        });
-                    }
-                }
-                if e.timer >= e.max_timer {
-                    e.hp = 0;
-                }
-            } else {
-                e.x += e.vx;
-                e.y += e.vy;
-                e.fire_timer -= 1;
-                if e.fire_timer <= 0 {
-                    e.fire_timer = 55;
-                    let ang = (player.y - e.y).atan2(player.x - e.x);
-                    let count = (1 + state.difficulty as i32).min(5);
-                    for i in 0..count {
-                        let spread = (i as f32 - (count - 1) as f32 * 0.5) * 0.16;
-                        let a = ang + spread;
-                        let spd = 2.4 + (state.difficulty as i32) as f32 * 0.25;
-                        new_bullets.push(EnemyBullet {
-                            x: e.x,
-                            y: e.y,
-                            vx: a.cos() * spd,
-                            vy: a.sin() * spd,
-                            radius: 4.0,
-                            color: 0xff99_eeff,
-                            grazed: false,
-                            active: true,
-                        });
-                    }
-                }
-                if e.y > PLAYFIELD_Y + PLAYFIELD_H + 24.0
-                    || e.x < PLAYFIELD_X - 32.0
-                    || e.x > PLAYFIELD_X + PLAYFIELD_W + 32.0
-                {
-                    e.active = false;
-                }
+            if e.angular_vel != 0.0 || e.accel != 0.0 {
+                e.angle += e.angular_vel;
+                e.speed = (e.speed + e.accel).clamp(-10.0, 10.0);
+                e.vx = e.angle.cos() * e.speed;
+                e.vy = e.angle.sin() * e.speed;
+            }
+            e.x += e.vx;
+            e.y += e.vy;
+
+            if !e.is_boss
+                && (e.y > PLAYFIELD_Y + PLAYFIELD_H + 40.0
+                    || e.y < PLAYFIELD_Y - 80.0
+                    || e.x < PLAYFIELD_X - 64.0
+                    || e.x > PLAYFIELD_X + PLAYFIELD_W + 64.0)
+            {
+                e.active = false;
             }
         }
-        self.bullets.extend(new_bullets);
+        drop(anm_guard);
+
+        if let Some(spawn_items) = out.clear_bullets {
+            if spawn_items {
+                self.cancel_all_bullets(state);
+            } else {
+                self.bullets.clear();
+            }
+        }
+        if out.clear_lasers {
+            self.lasers.clear();
+        }
+        if out.remove_non_boss_enemies {
+            self.enemies.retain(|e| e.is_boss);
+        }
+        for (sub, sx, sy, life, drop_id, sc) in out.new_enemies {
+            self.enemies
+                .push(Self::make_enemy(&self.enm_anm, sub, sx, sy, life, drop_id, sc));
+        }
+        self.bullets.extend(out.new_bullets);
+        self.lasers.extend(out.new_lasers);
+        self.items.extend(out.new_items);
 
         // Homing & player bullet hits
         for pb in &mut player.bullets {
@@ -263,10 +971,10 @@ impl CombatWorld {
                 }
             }
             for e in &mut self.enemies {
-                if !e.active {
+                if !e.active || e.invuln_timer > 0 {
                     continue;
                 }
-                let hit_r = if e.is_boss { 26.0 } else { 15.0 };
+                let hit_r = if e.is_boss { 28.0 } else { 16.0 };
                 let dx = pb.x - e.x;
                 let dy = pb.y - e.y;
                 if dx * dx + dy * dy <= hit_r * hit_r {
@@ -284,10 +992,17 @@ impl CombatWorld {
             }
         }
 
-        // Handle defeated enemies & item drops
+        // Defeated enemies & item drops
         let mut boss_defeated = false;
         for e in &mut self.enemies {
             if e.active && e.hp <= 0 {
+                if let Some(cb) = e.death_cb_sub.take() {
+                    e.hp = 1;
+                    e.sub_id = Some(cb);
+                    e.pc = 0;
+                    e.ecl_time = 0;
+                    continue;
+                }
                 e.active = false;
                 if e.is_boss {
                     boss_defeated = true;
@@ -307,12 +1022,20 @@ impl CombatWorld {
                         snd.play_sfx(sfx::ENEMY_SPELLCARD_END);
                     }
                 } else {
-                    state.add_score(2_500);
-                    let r = self.rng.get_random_u16() % 3;
-                    let kind = match r {
+                    state.add_score(e.score_value);
+                    let kind = match e.item_drop {
                         0 => ItemKind::Power,
                         1 => ItemKind::Point,
-                        _ => ItemKind::Cherry,
+                        2 => ItemKind::BigPower,
+                        3 => ItemKind::Bomb,
+                        4 => ItemKind::FullPower,
+                        5 => ItemKind::Life,
+                        6 => ItemKind::Cherry,
+                        _ => match self.rng.get_random_u16() % 3 {
+                            0 => ItemKind::Power,
+                            1 => ItemKind::Point,
+                            _ => ItemKind::Cherry,
+                        },
                     };
                     self.items.push(Item {
                         kind,
@@ -335,7 +1058,7 @@ impl CombatWorld {
             self.clear_timer = 150;
         }
 
-        // Update bullets, graze, and player hit detection
+        // Update bullets, lasers, graze, and player hit detection
         let mut hit_player = false;
         for b in &mut self.bullets {
             if !b.active {
@@ -376,9 +1099,35 @@ impl CombatWorld {
         }
         self.bullets.retain(|b| b.active);
 
+        for l in &mut self.lasers {
+            if !l.active {
+                continue;
+            }
+            l.timer += 1;
+            if l.timer >= l.duration {
+                l.active = false;
+                continue;
+            }
+            if l.timer >= l.active_start {
+                let x1 = l.x + l.angle.cos() * l.length;
+                let y1 = l.y + l.angle.sin() * l.length;
+                let d_sq = point_to_segment_dist_sq(player.x, player.y, l.x, l.y, x1, y1);
+                let graze_r = l.width * 0.5 + 16.0;
+                if !l.grazed && d_sq < graze_r * graze_r {
+                    l.grazed = true;
+                    state.graze += 1;
+                    state.add_score(500);
+                }
+                let hit_r = (l.width * 0.35).max(2.5);
+                if player.invuln_timer == 0 && d_sq < hit_r * hit_r {
+                    hit_player = true;
+                }
+            }
+        }
+        self.lasers.retain(|l| l.active);
+
         if hit_player {
             if state.border_timer > 0 {
-                // Supernatural Border absorbs the hit (Border Break)!
                 state.border_timer = 0;
                 player.invuln_timer = 120;
                 self.cancel_all_bullets(state);
@@ -442,12 +1191,8 @@ impl CombatWorld {
                             }
                         }
                     }
-                    ItemKind::Bomb => {
-                        state.bombs = (state.bombs + 1).min(8);
-                    }
-                    ItemKind::Life => {
-                        state.lives = (state.lives + 1).min(8);
-                    }
+                    ItemKind::Bomb => state.bombs = (state.bombs + 1).min(8),
+                    ItemKind::Life => state.lives = (state.lives + 1).min(8),
                     ItemKind::Cherry => {
                         state.add_cherry(1_000);
                         if state.add_cherry_plus(1_000) {
@@ -483,32 +1228,92 @@ impl CombatWorld {
     }
 
     pub fn draw(&self) {
+        let anm_guard = global_anm().lock().ok();
+
         for item in &self.items {
-            let col = match item.kind {
-                ItemKind::Power | ItemKind::BigPower | ItemKind::FullPower => 0xffff_4444,
-                ItemKind::Point => 0xff44_88ff,
-                ItemKind::Bomb => 0xff44_ff66,
-                ItemKind::Life => 0xffff_44cc,
-                ItemKind::Cherry => 0xffff_aadd,
-                ItemKind::Star => 0xffff_ee88,
+            let local_sp = match item.kind {
+                ItemKind::Power => 14,
+                ItemKind::Point => 15,
+                ItemKind::BigPower => 16,
+                ItemKind::Bomb => 17,
+                ItemKind::FullPower => 18,
+                ItemKind::Life => 19,
+                ItemKind::Cherry => 20,
+                ItemKind::Star => 21,
             };
-            draw_solid_rect(item.x - 4.0, item.y - 4.0, 8.0, 8.0, col, false);
+            let drew = anm_guard.as_ref().is_some_and(|anm| {
+                anm.draw_entry_sprite("etama.anm", 1, local_sp, item.x, item.y, 1.0, 1.0, 0.0, 0xffff_ffff, false)
+            });
+            if !drew {
+                let col = match item.kind {
+                    ItemKind::Power | ItemKind::BigPower | ItemKind::FullPower => 0xffff_4444,
+                    ItemKind::Point => 0xff44_88ff,
+                    ItemKind::Bomb => 0xff44_ff66,
+                    ItemKind::Life => 0xffff_44cc,
+                    ItemKind::Cherry => 0xffff_aadd,
+                    ItemKind::Star => 0xffff_ee88,
+                };
+                draw_solid_rect(item.x - 4.0, item.y - 4.0, 8.0, 8.0, col, false);
+            }
         }
 
         for e in &self.enemies {
-            if e.is_boss {
-                draw_solid_rect(e.x - 18.0, e.y - 22.0, 36.0, 44.0, 0xffff_77cc, false);
-                draw_solid_rect(e.x - 10.0, e.y - 14.0, 20.0, 20.0, 0xffff_eeff, false);
+            let sp_id = if e.vm.active_sprite_id >= 0 {
+                e.vm.active_sprite_id
+            } else if e.is_boss {
+                32
             } else {
-                draw_solid_rect(e.x - 10.0, e.y - 10.0, 20.0, 20.0, 0xff77_bbff, false);
-                draw_solid_rect(e.x - 5.0, e.y - 5.0, 10.0, 10.0, 0xffff_ffff, false);
+                0
+            };
+            let drew = anm_guard.as_ref().is_some_and(|anm| {
+                anm.draw_sprite(&self.enm_anm, sp_id, e.x, e.y, 1.0, 1.0, 0.0, 0xffff_ffff, false)
+            });
+            if !drew {
+                if e.is_boss {
+                    draw_solid_rect(e.x - 18.0, e.y - 22.0, 36.0, 44.0, 0xffff_77cc, false);
+                } else {
+                    draw_solid_rect(e.x - 10.0, e.y - 10.0, 20.0, 20.0, 0xff77_bbff, false);
+                }
+            }
+        }
+
+        // Lasers (rendered as segmented glowing beams)
+        for l in &self.lasers {
+            let active = l.timer >= l.active_start;
+            let w = if active { l.width } else { 2.0 };
+            let col = if active { l.color } else { 0x88ff_ccff };
+            let steps = (l.length / 10.0).ceil().max(1.0) as usize;
+            for i in 0..steps {
+                let d = i as f32 * 10.0;
+                let px = l.x + l.angle.cos() * d;
+                let py = l.y + l.angle.sin() * d;
+                draw_solid_rect(px - w * 0.5, py - w * 0.5, w, w, col, true);
             }
         }
 
         for b in &self.bullets {
-            let d = b.radius * 2.0;
-            draw_solid_rect(b.x - b.radius, b.y - b.radius, d, d, b.color, true);
-            draw_solid_rect(b.x - 2.0, b.y - 2.0, 4.0, 4.0, 0xffff_ffff, true);
+            let rot = b.angle + std::f32::consts::FRAC_PI_2;
+            let drew = anm_guard.as_ref().is_some_and(|anm| {
+                anm.draw_entry_sprite("etama.anm", 0, b.sprite_id, b.x, b.y, 1.0, 1.0, rot, 0xffff_ffff, false)
+            });
+            if !drew {
+                let d = b.radius * 2.0;
+                draw_solid_rect(b.x - b.radius, b.y - b.radius, d, d, b.color, true);
+                draw_solid_rect(b.x - 2.0, b.y - 2.0, 4.0, 4.0, 0xffff_ffff, true);
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn laser_segment_distance_check() {
+        let d_on = point_to_segment_dist_sq(50.0, 10.0, 0.0, 10.0, 100.0, 10.0);
+        assert!(d_on < 0.001);
+        let d_off = point_to_segment_dist_sq(50.0, 20.0, 0.0, 10.0, 100.0, 10.0);
+        assert!((d_off - 100.0).abs() < 0.01);
     }
 }
