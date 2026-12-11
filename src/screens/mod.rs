@@ -1,0 +1,408 @@
+//! Touhou 07 screens: Title / MainMenu, Difficulty Select, Character/Shot Select,
+//! Practice Select, Music Room (20 tracks), Options, and Pause overlay.
+
+use crate::anm::{draw_solid_rect, global_anm};
+use crate::core::button;
+use crate::game::{Difficulty, ShotType, MUSIC_ROOM_TRACKS};
+use crate::sound::{global_sound, sfx};
+use crate::ui::ascii_manager::{draw_text_centered, draw_text_shadow};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuPage {
+    Title,
+    DifficultySelect,
+    ShotSelect,
+    PracticeStageSelect,
+    MusicRoom,
+    Options,
+}
+
+#[derive(Clone, Debug)]
+pub enum MenuAction {
+    None,
+    StartGame {
+        difficulty: Difficulty,
+        shot_type: ShotType,
+        stage: i32,
+        practice: bool,
+    },
+    Quit,
+}
+
+pub struct MainMenu {
+    pub page: MenuPage,
+    pub cursor: usize,
+    pub selected_difficulty: Difficulty,
+    pub selected_shot: ShotType,
+    pub practice_mode: bool,
+    pub music_cursor: usize,
+    pub frame: i32,
+    pub anm_loaded: bool,
+}
+
+const TITLE_ITEMS: &[&str] = &[
+    "Start",
+    "Extra Start",
+    "Phantasm Start",
+    "Practice Start",
+    "Music Room",
+    "Option",
+    "Quit",
+];
+
+impl Default for MainMenu {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MainMenu {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            page: MenuPage::Title,
+            cursor: 0,
+            selected_difficulty: Difficulty::Normal,
+            selected_shot: ShotType::ReimuA,
+            practice_mode: false,
+            music_cursor: 0,
+            frame: 0,
+            anm_loaded: false,
+        }
+    }
+
+    pub fn enter(&mut self) {
+        self.page = MenuPage::Title;
+        self.frame = 0;
+        if !self.anm_loaded {
+            if let Ok(mut anm) = global_anm().lock() {
+                let _ = anm.load_image("title00.jpg");
+                let _ = anm.load_anm("title01.anm");
+            }
+            self.anm_loaded = true;
+        }
+        if let Ok(mut snd) = global_sound().lock() {
+            snd.play_bgm_by_name("th07_01.wav");
+        }
+    }
+
+    pub fn update(&mut self, input: u16, prev_input: u16) -> MenuAction {
+        self.frame += 1;
+        let pressed = |bit: u16| (input & bit) != 0 && (prev_input & bit) == 0;
+        let confirm = pressed(button::TH_BUTTON_SHOOT) || pressed(button::TH_BUTTON_ENTER);
+        let cancel = pressed(button::TH_BUTTON_BOMB) || pressed(button::TH_BUTTON_MENU);
+        let up = pressed(button::TH_BUTTON_UP);
+        let down = pressed(button::TH_BUTTON_DOWN);
+
+        match self.page {
+            MenuPage::Title => {
+                if up {
+                    self.cursor = (self.cursor + TITLE_ITEMS.len() - 1) % TITLE_ITEMS.len();
+                    self.play_sfx(sfx::MOVE_MENU);
+                } else if down {
+                    self.cursor = (self.cursor + 1) % TITLE_ITEMS.len();
+                    self.play_sfx(sfx::MOVE_MENU);
+                } else if confirm {
+                    self.play_sfx(sfx::SELECT);
+                    match self.cursor {
+                        0 => {
+                            self.practice_mode = false;
+                            self.page = MenuPage::DifficultySelect;
+                            self.cursor = 1;
+                        }
+                        1 => {
+                            self.practice_mode = false;
+                            self.selected_difficulty = Difficulty::Extra;
+                            self.page = MenuPage::ShotSelect;
+                            self.cursor = 0;
+                        }
+                        2 => {
+                            self.practice_mode = false;
+                            self.selected_difficulty = Difficulty::Phantasm;
+                            self.page = MenuPage::ShotSelect;
+                            self.cursor = 0;
+                        }
+                        3 => {
+                            self.practice_mode = true;
+                            self.page = MenuPage::DifficultySelect;
+                            self.cursor = 1;
+                        }
+                        4 => {
+                            self.page = MenuPage::MusicRoom;
+                        }
+                        5 => {
+                            self.page = MenuPage::Options;
+                            self.cursor = 0;
+                        }
+                        6 => return MenuAction::Quit,
+                        _ => {}
+                    }
+                }
+            }
+            MenuPage::DifficultySelect => {
+                if up {
+                    self.cursor = (self.cursor + 3) % 4;
+                    self.play_sfx(sfx::MOVE_MENU);
+                } else if down {
+                    self.cursor = (self.cursor + 1) % 4;
+                    self.play_sfx(sfx::MOVE_MENU);
+                } else if cancel {
+                    self.play_sfx(sfx::BACK);
+                    self.page = MenuPage::Title;
+                    self.cursor = 0;
+                } else if confirm {
+                    self.play_sfx(sfx::SELECT);
+                    self.selected_difficulty = Difficulty::ALL[self.cursor];
+                    self.page = MenuPage::ShotSelect;
+                    self.cursor = 0;
+                }
+            }
+            MenuPage::ShotSelect => {
+                if up {
+                    self.cursor = (self.cursor + 5) % 6;
+                    self.play_sfx(sfx::MOVE_MENU);
+                } else if down {
+                    self.cursor = (self.cursor + 1) % 6;
+                    self.play_sfx(sfx::MOVE_MENU);
+                } else if cancel {
+                    self.play_sfx(sfx::BACK);
+                    self.page = if matches!(
+                        self.selected_difficulty,
+                        Difficulty::Extra | Difficulty::Phantasm
+                    ) {
+                        MenuPage::Title
+                    } else {
+                        MenuPage::DifficultySelect
+                    };
+                    self.cursor = 0;
+                } else if confirm {
+                    self.play_sfx(sfx::SELECT);
+                    self.selected_shot = ShotType::ALL[self.cursor];
+                    if self.practice_mode {
+                        self.page = MenuPage::PracticeStageSelect;
+                        self.cursor = 0;
+                    } else {
+                        let stage = match self.selected_difficulty {
+                            Difficulty::Extra => 7,
+                            Difficulty::Phantasm => 8,
+                            _ => 1,
+                        };
+                        return MenuAction::StartGame {
+                            difficulty: self.selected_difficulty,
+                            shot_type: self.selected_shot,
+                            stage,
+                            practice: false,
+                        };
+                    }
+                }
+            }
+            MenuPage::PracticeStageSelect => {
+                if up {
+                    self.cursor = (self.cursor + 5) % 6;
+                    self.play_sfx(sfx::MOVE_MENU);
+                } else if down {
+                    self.cursor = (self.cursor + 1) % 6;
+                    self.play_sfx(sfx::MOVE_MENU);
+                } else if cancel {
+                    self.play_sfx(sfx::BACK);
+                    self.page = MenuPage::ShotSelect;
+                    self.cursor = self.selected_shot as usize;
+                } else if confirm {
+                    self.play_sfx(sfx::SELECT);
+                    return MenuAction::StartGame {
+                        difficulty: self.selected_difficulty,
+                        shot_type: self.selected_shot,
+                        stage: (self.cursor + 1) as i32,
+                        practice: true,
+                    };
+                }
+            }
+            MenuPage::MusicRoom => {
+                let len = MUSIC_ROOM_TRACKS.len();
+                if up {
+                    self.music_cursor = (self.music_cursor + len - 1) % len;
+                    self.play_sfx(sfx::MOVE_MENU);
+                } else if down {
+                    self.music_cursor = (self.music_cursor + 1) % len;
+                    self.play_sfx(sfx::MOVE_MENU);
+                } else if confirm {
+                    self.play_sfx(sfx::SELECT);
+                    let (file, _) = MUSIC_ROOM_TRACKS[self.music_cursor];
+                    if let Ok(mut snd) = global_sound().lock() {
+                        snd.play_bgm_by_name(file);
+                    }
+                } else if cancel {
+                    self.play_sfx(sfx::BACK);
+                    self.page = MenuPage::Title;
+                    self.cursor = 4;
+                }
+            }
+            MenuPage::Options => {
+                if up {
+                    self.cursor = (self.cursor + 2) % 3;
+                    self.play_sfx(sfx::MOVE_MENU);
+                } else if down {
+                    self.cursor = (self.cursor + 1) % 3;
+                    self.play_sfx(sfx::MOVE_MENU);
+                } else if confirm {
+                    self.play_sfx(sfx::SELECT);
+                    match self.cursor {
+                        0 => {
+                            #[cfg(feature = "vulkan")]
+                            crate::platform::set_fullscreen(!crate::platform::is_fullscreen());
+                        }
+                        1 => {
+                            if let Ok(mut snd) = global_sound().lock() {
+                                snd.bgm_enabled = !snd.bgm_enabled;
+                                if !snd.bgm_enabled {
+                                    snd.stop_bgm();
+                                } else {
+                                    snd.play_bgm_by_name("th07_01.wav");
+                                }
+                            }
+                        }
+                        _ => {
+                            self.page = MenuPage::Title;
+                            self.cursor = 5;
+                        }
+                    }
+                } else if cancel {
+                    self.play_sfx(sfx::BACK);
+                    self.page = MenuPage::Title;
+                    self.cursor = 5;
+                }
+            }
+        }
+        MenuAction::None
+    }
+
+    fn play_sfx(&self, idx: usize) {
+        if let Ok(snd) = global_sound().lock() {
+            snd.play_sfx(idx);
+        }
+    }
+
+    pub fn draw(&self) {
+        // Draw authentic TH07 title background image (`title00.jpg`) if loaded
+        draw_solid_rect(0.0, 0.0, 640.0, 480.0, 0xff1c_0e28, false);
+        if let Ok(anm) = global_anm().lock() {
+            anm.draw_full_texture("title00.jpg", 0, 0xffff_ffff);
+        }
+
+        // Animated falling cherry blossom petals
+        for i in 0..28 {
+            let fi = i as f32;
+            let x = (fi * 47.0 + self.frame as f32 * (0.7 + (i % 3) as f32 * 0.25)) % 640.0;
+            let y = (fi * 31.0 + self.frame as f32 * (1.0 + (i % 4) as f32 * 0.3)) % 480.0;
+            draw_solid_rect(x, y, 4.0, 4.0, 0xbbff_bbee, true);
+        }
+
+        // Semi-transparent panel for crisp readability
+        draw_solid_rect(60.0, 24.0, 520.0, 432.0, 0x9916_0a24, false);
+
+        match self.page {
+            MenuPage::Title => {
+                draw_text_centered("TOUHOU 07", 320.0, 48.0, 3.0, 0xffff_ccff);
+                draw_text_centered(
+                    "PERFECT CHERRY BLOSSOM",
+                    320.0,
+                    84.0,
+                    2.0,
+                    0xffff_99cc,
+                );
+                for (i, label) in TITLE_ITEMS.iter().enumerate() {
+                    let y = 160.0 + i as f32 * 34.0;
+                    let selected = i == self.cursor;
+                    let col = if selected { 0xffff_ee66 } else { 0xffdd_ccee };
+                    let text = if selected {
+                        format!("> {label} <")
+                    } else {
+                        (*label).to_owned()
+                    };
+                    draw_text_centered(&text, 320.0, y, 2.0, col);
+                }
+                draw_text_centered(
+                    "WASD/ARROWS: MOVE   J/Z: CONFIRM   K/X/ESC: BACK   F11: FULLSCREEN",
+                    320.0,
+                    426.0,
+                    1.0,
+                    0xffcc_bbdd,
+                );
+            }
+            MenuPage::DifficultySelect => {
+                draw_text_centered("SELECT DIFFICULTY", 320.0, 64.0, 2.4, 0xffff_ccff);
+                for (i, diff) in Difficulty::ALL[..4].iter().enumerate() {
+                    let y = 156.0 + i as f32 * 48.0;
+                    let col = if i == self.cursor {
+                        0xffff_ee66
+                    } else {
+                        0xffdd_ccee
+                    };
+                    draw_text_centered(diff.name(), 320.0, y, 2.2, col);
+                }
+            }
+            MenuPage::ShotSelect => {
+                draw_text_centered("SELECT CHARACTER & SHOT", 320.0, 64.0, 2.2, 0xffff_ccff);
+                for (i, shot) in ShotType::ALL.iter().enumerate() {
+                    let y = 140.0 + i as f32 * 42.0;
+                    let col = if i == self.cursor {
+                        0xffff_ee66
+                    } else {
+                        0xffdd_ccee
+                    };
+                    draw_text_centered(shot.label(), 320.0, y, 1.9, col);
+                }
+            }
+            MenuPage::PracticeStageSelect => {
+                draw_text_centered("SELECT PRACTICE STAGE", 320.0, 64.0, 2.2, 0xffff_ccff);
+                for i in 0..6 {
+                    let y = 140.0 + i as f32 * 42.0;
+                    let col = if i == self.cursor {
+                        0xffff_ee66
+                    } else {
+                        0xffdd_ccee
+                    };
+                    draw_text_centered(&format!("STAGE {}", i + 1), 320.0, y, 2.0, col);
+                }
+            }
+            MenuPage::MusicRoom => {
+                draw_text_centered("MUSIC ROOM (THBGM.DAT)", 320.0, 44.0, 2.0, 0xffff_ccff);
+                let start = self.music_cursor.saturating_sub(6);
+                let end = (start + 13).min(MUSIC_ROOM_TRACKS.len());
+                for (row, idx) in (start..end).enumerate() {
+                    let (_, title) = MUSIC_ROOM_TRACKS[idx];
+                    let y = 92.0 + row as f32 * 24.0;
+                    let col = if idx == self.music_cursor {
+                        0xffff_ee66
+                    } else {
+                        0xffdd_ccee
+                    };
+                    draw_text_shadow(title, 82.0, y, 1.2, col);
+                }
+                draw_text_centered("J/Z: PLAY TRACK    K/X/ESC: RETURN", 320.0, 424.0, 1.2, 0xffcc_bbdd);
+            }
+            MenuPage::Options => {
+                draw_text_centered("OPTIONS", 320.0, 64.0, 2.4, 0xffff_ccff);
+                #[cfg(feature = "vulkan")]
+                let fs = crate::platform::is_fullscreen();
+                #[cfg(not(feature = "vulkan"))]
+                let fs = false;
+                let bgm = global_sound().lock().map(|s| s.bgm_enabled).unwrap_or(true);
+                let rows = [
+                    format!("Fullscreen: {}", if fs { "ON" } else { "OFF" }),
+                    format!("BGM Audio:  {}", if bgm { "ON" } else { "OFF" }),
+                    "Return to Title".to_owned(),
+                ];
+                for (i, label) in rows.iter().enumerate() {
+                    let y = 164.0 + i as f32 * 48.0;
+                    let col = if i == self.cursor {
+                        0xffff_ee66
+                    } else {
+                        0xffdd_ccee
+                    };
+                    draw_text_centered(label, 320.0, y, 2.0, col);
+                }
+            }
+        }
+    }
+}

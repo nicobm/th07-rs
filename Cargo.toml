@@ -1,0 +1,51 @@
+[package]
+name = "th07"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Rust translation of the th07 (Touhou Youyoumu ~ Perfect Cherry Blossom) decompilation"
+
+[lib]
+path = "src/lib.rs"
+
+[[example]]
+name = "list_assets"
+path = "tools/list_assets.rs"
+
+[[example]]
+name = "verify_assets"
+path = "tools/verify_assets.rs"
+
+[[example]]
+name = "check_anm"
+path = "tools/check_anm.rs"
+
+[[test]]
+name = "byte_exact"
+path = "tools/byte_exact.rs"
+
+[features]
+default = ["vulkan"]
+# Wayland-only window/input + Vulkan renderer. No X11, no SDL, no native
+# toolchain: winit uses libwayland via dlopen and wgpu loads libvulkan at
+# runtime.
+vulkan = ["dep:winit", "dep:wgpu", "dep:pollster"]
+
+[dependencies]
+winit = { version = "0.30.13", default-features = false, features = [
+    "wayland",
+    "wayland-dlopen",
+    "wayland-csd-adwaita",
+    "rwh_06",
+], optional = true }
+wgpu = { version = "31.0.1", optional = true }
+pollster = { version = "0.4.0", optional = true }
+png = "0.18.1"
+jpeg-decoder = { version = "0.3.2", default-features = false }
+ab_glyph = "0.2.32"
+libloading = "0.8.9"
+oxisound = { version = "0.2.1", default-features = false, features = ["pulse"] }
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
+
+[profile.dev]
+opt-level = 1

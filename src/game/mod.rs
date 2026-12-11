@@ -1,0 +1,321 @@
+//! Core Touhou 07 game state (`GameManager`), Cherry & Supernatural Border
+//! mechanics, items, sakura petal effects, and the 20-track Music Room.
+
+pub const CHERRY_PLUS_MAX: i32 = 50_000;
+pub const BORDER_DURATION_FRAMES: i32 = 600;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Difficulty {
+    Easy = 0,
+    Normal = 1,
+    Hard = 2,
+    Lunatic = 3,
+    Extra = 4,
+    Phantasm = 5,
+}
+
+impl Difficulty {
+    pub const ALL: [Self; 6] = [
+        Self::Easy,
+        Self::Normal,
+        Self::Hard,
+        Self::Lunatic,
+        Self::Extra,
+        Self::Phantasm,
+    ];
+
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Easy => "Easy",
+            Self::Normal => "Normal",
+            Self::Hard => "Hard",
+            Self::Lunatic => "Lunatic",
+            Self::Extra => "Extra",
+            Self::Phantasm => "Phantasm",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShotType {
+    ReimuA = 0,
+    ReimuB = 1,
+    MarisaA = 2,
+    MarisaB = 3,
+    SakuyaA = 4,
+    SakuyaB = 5,
+}
+
+impl ShotType {
+    pub const ALL: [Self; 6] = [
+        Self::ReimuA,
+        Self::ReimuB,
+        Self::MarisaA,
+        Self::MarisaB,
+        Self::SakuyaA,
+        Self::SakuyaB,
+    ];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::ReimuA => "Reimu A (Spirit)",
+            Self::ReimuB => "Reimu B (Dream)",
+            Self::MarisaA => "Marisa A (Magic)",
+            Self::MarisaB => "Marisa B (Love)",
+            Self::SakuyaA => "Sakuya A (Illusion)",
+            Self::SakuyaB => "Sakuya B (Time)",
+        }
+    }
+
+    #[must_use]
+    pub const fn move_speeds(self) -> (f32, f32) {
+        // (unfocused, focused) px/frame matching TH07 Player.cpp
+        match self {
+            Self::ReimuA | Self::ReimuB => (4.0, 2.0),
+            Self::MarisaA | Self::MarisaB => (5.0, 2.5),
+            Self::SakuyaA | Self::SakuyaB => (4.5, 2.25),
+        }
+    }
+
+    #[must_use]
+    pub const fn initial_bombs(self) -> i32 {
+        match self {
+            Self::ReimuA | Self::ReimuB => 3,
+            Self::MarisaA | Self::MarisaB => 2,
+            Self::SakuyaA | Self::SakuyaB => 4,
+        }
+    }
+}
+
+/// All 20 Touhou 07 soundtrack tracks from `thbgm.fmt` / `MusicRoom.cpp`.
+pub const MUSIC_ROOM_TRACKS: &[(&str, &str)] = &[
+    ("th07_01.wav", "01. Mystic Dream ~ Snow or Cherry Petal"),
+    ("th07_02.wav", "02. Paradise ~ Deep Mountain"),
+    ("th07_03.wav", "03. Crystallized Silver"),
+    ("th07_04.wav", "04. The Fantastic Tales from Tono"),
+    ("th07_05.wav", "05. Diao Ye Zong (withered leaf)"),
+    ("th07_06.wav", "06. The Doll Maker of Bucuresti"),
+    ("th07_07.wav", "07. Doll Judgment ~ The Girl Who Played with People's Shapes"),
+    ("th07_08.wav", "08. The Capital City of Flowers in the Sky"),
+    ("th07_09.wav", "09. Phantom Ensemble"),
+    ("th07_10.wav", "10. Eastern Ghostly Dream ~ Ancient Temple"),
+    ("th07_11.wav", "11. Hiroari Shoots a Strange Bird ~ Till When?"),
+    ("th07_12.wav", "12. Ultimate Truth"),
+    ("th07_13.wav", "13. Bloom Nobly, Ink-Black Cherry Blossom ~ Border of Life"),
+    ("th07_14.wav", "14. Border of Life"),
+    ("th07_15.wav", "15. Spiritual Domination"),
+    ("th07_16.wav", "16. A Maiden's Illusionary Funeral ~ Necro-Fantasy"),
+    ("th07_17.wav", "17. Spiritual Domination ~ Who done it!"),
+    ("th07_18.wav", "18. Necrofantasia"),
+    ("th07_19.wav", "19. Dream of a Spring Breeze"),
+    ("th07_20.wav", "20. Sakura, Sakura ~ Japanize Dream..."),
+];
+
+#[derive(Clone, Debug)]
+pub struct GameState {
+    pub difficulty: Difficulty,
+    pub shot_type: ShotType,
+    pub stage: i32,
+    pub score: u64,
+    pub hi_score: u64,
+    pub lives: i32,
+    pub bombs: i32,
+    pub power: i32,
+    pub graze: i32,
+    pub point_items: i32,
+    pub extends_from_points: i32,
+    pub next_extend_points: i32,
+    pub cherry: i32,
+    pub cherry_max: i32,
+    pub cherry_plus: i32,
+    pub border_timer: i32,
+    pub rank: i32,
+    pub subrank: i32,
+    pub practice: bool,
+    pub stage_frame: i32,
+}
+
+impl Default for GameState {
+    fn default() -> Self {
+        Self::new(Difficulty::Normal, ShotType::ReimuA, 1, false)
+    }
+}
+
+impl GameState {
+    #[must_use]
+    pub fn new(difficulty: Difficulty, shot_type: ShotType, stage: i32, practice: bool) -> Self {
+        let initial_rank = match difficulty {
+            Difficulty::Easy => 12,
+            Difficulty::Normal => 16,
+            Difficulty::Hard => 20,
+            Difficulty::Lunatic => 24,
+            Difficulty::Extra => 28,
+            Difficulty::Phantasm => 32,
+        };
+        Self {
+            difficulty,
+            shot_type,
+            stage,
+            score: 0,
+            hi_score: 1_000_000,
+            lives: 2,
+            bombs: shot_type.initial_bombs(),
+            power: if practice || stage >= 7 { 128 } else { 0 },
+            graze: 0,
+            point_items: 0,
+            extends_from_points: 0,
+            next_extend_points: 50,
+            cherry: 0,
+            cherry_max: 50_000,
+            cherry_plus: 0,
+            border_timer: 0,
+            rank: initial_rank,
+            subrank: 0,
+            practice,
+            stage_frame: 0,
+        }
+    }
+
+    #[must_use]
+    pub fn stage_label(&self) -> String {
+        match self.stage {
+            7 => "EXTRA".to_owned(),
+            8 => "PHANTASM".to_owned(),
+            n => format!("{n}"),
+        }
+    }
+
+    pub fn add_score(&mut self, pts: u64) {
+        self.score = self.score.saturating_add(pts);
+        if self.score > self.hi_score {
+            self.hi_score = self.score;
+        }
+    }
+
+    pub fn add_cherry(&mut self, amount: i32) {
+        self.cherry = (self.cherry + amount).max(0);
+        if self.cherry > self.cherry_max {
+            self.cherry_max = self.cherry;
+        }
+    }
+
+    /// Adds Cherry+ and activates **Supernatural Border** when reaching 50,000.
+    /// Returns `true` if Supernatural Border just activated on this call.
+    pub fn add_cherry_plus(&mut self, amount: i32) -> bool {
+        if self.border_timer > 0 {
+            return false;
+        }
+        self.cherry_plus = (self.cherry_plus + amount).clamp(0, CHERRY_PLUS_MAX);
+        if self.cherry_plus >= CHERRY_PLUS_MAX {
+            self.cherry_plus = 0;
+            self.border_timer = BORDER_DURATION_FRAMES;
+            return true;
+        }
+        false
+    }
+
+    /// Called when collecting a blue Point item; triggers TH07 point extends
+    /// (50, 125, 200, 300, 450, 800, 1200...).
+    pub fn collect_point_item(&mut self, at_poc: bool) -> bool {
+        self.point_items += 1;
+        let pts = if at_poc {
+            (self.cherry_max as u64).max(10_000)
+        } else {
+            ((self.cherry_max as u64) / 2).max(5_000)
+        };
+        self.add_score(pts);
+
+        if self.point_items >= self.next_extend_points {
+            self.lives = (self.lives + 1).min(8);
+            self.extends_from_points += 1;
+            self.next_extend_points = match self.extends_from_points {
+                1 => 125,
+                2 => 200,
+                3 => 300,
+                4 => 450,
+                5 => 800,
+                n => 800 + (n - 5) * 400,
+            };
+            return true;
+        }
+        false
+    }
+
+    /// Ticks Supernatural Border timer; returns `true` if the border finished
+    /// cleanly (awarding Cherry Bonus + bullet cancel).
+    pub fn tick_border(&mut self) -> bool {
+        if self.border_timer > 0 {
+            self.border_timer -= 1;
+            if self.border_timer == 0 {
+                let bonus = (self.cherry_max as u64).saturating_mul(2);
+                self.add_score(bonus);
+                self.cherry_max = self.cherry_max.saturating_add(10_000);
+                return true;
+            }
+        }
+        false
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ItemKind {
+    Power,
+    Point,
+    BigPower,
+    Bomb,
+    FullPower,
+    Life,
+    Cherry,
+    Star,
+}
+
+#[derive(Clone, Debug)]
+pub struct Item {
+    pub kind: ItemKind,
+    pub x: f32,
+    pub y: f32,
+    pub vy: f32,
+    pub auto_collect: bool,
+    pub active: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct PetalParticle {
+    pub x: f32,
+    pub y: f32,
+    pub vx: f32,
+    pub vy: f32,
+    pub size: f32,
+    pub life: i32,
+    pub max_life: i32,
+    pub color: u32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn supernatural_border_activates_at_50000_cherry_plus() {
+        let mut st = GameState::default();
+        assert!(!st.add_cherry_plus(49_999));
+        assert_eq!(st.border_timer, 0);
+        assert!(st.add_cherry_plus(1));
+        assert_eq!(st.border_timer, BORDER_DURATION_FRAMES);
+        assert_eq!(st.cherry_plus, 0);
+    }
+
+    #[test]
+    fn point_item_extend_thresholds() {
+        let mut st = GameState::default();
+        let start_lives = st.lives;
+        for _ in 0..49 {
+            assert!(!st.collect_point_item(true));
+        }
+        assert!(st.collect_point_item(true));
+        assert_eq!(st.lives, start_lives + 1);
+        assert_eq!(st.next_extend_points, 125);
+    }
+}
