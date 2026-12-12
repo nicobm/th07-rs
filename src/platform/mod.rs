@@ -1998,63 +1998,196 @@ pub fn draw_vertices_dump(vertices: &[u8], count: u32) {
 /// Fedora Silverblue) draw window title bars via `winit`'s pure-Rust
 /// `sctk-adwaita` (`ab_glyph`), which queries `fc-match` for a single font
 /// without glyph fallback. When the default UI font (e.g. Adwaita Sans or
-/// Cantarell) lacks kanji glyphs, we verify a system CJK+Latin TrueType font
-/// using pure-Rust `ab_glyph` and point `FONTCONFIG_FILE` at a tiny temporary
-/// font directory containing only that font so `sctk-adwaita` renders both
-/// kanji and Latin characters cleanly.
-fn find_cjk_latin_ttf(sample_cjk: char) -> Option<std::path::PathBuf> {
-    use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
+/// Cantarell) lacks kanji glyphs, we verify a system CJK+Latin font using
+/// pure-Rust `ab_glyph` (including variable-font bold `wght = 700.0` and every
+/// non-control character in the title) and point `FONTCONFIG_FILE` at a tiny
+/// temporary font directory containing only that font so `sctk-adwaita`
+/// renders both kanji and Latin characters cleanly.
+fn font_supports_title(path: &std::path::Path, title: &str) -> bool {
+    use ab_glyph::{Font, FontRef, PxScale, ScaleFont, VariableFont};
 
-    const CANDIDATES: &[&str] = &[
-        "/usr/share/fonts/google-droid-sans-fonts/DroidSansFallbackFull.ttf",
-        "/usr/share/fonts/wqy-microhei-fonts/wqy-microhei.ttc",
-        "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
-        "/usr/share/fonts/droid/DroidSansFallbackFull.ttf",
-        "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
-        "/usr/share/fonts/wenquanyi/wqy-microhei/wqy-microhei.ttc",
-        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-    ];
+    let Ok(bytes) = std::fs::read(path) else {
+        return false;
+    };
 
-    let supports_both = |path: &std::path::Path| -> bool {
-        let Ok(bytes) = std::fs::read(path) else {
+    let check_weight = |bold: bool| -> bool {
+        let Ok(mut font) = FontRef::try_from_slice(&bytes) else {
             return false;
         };
-        let Ok(font) = FontRef::try_from_slice(&bytes) else {
-            return false;
-        };
-        if font.glyph_id('A').0 == 0 || font.glyph_id(sample_cjk).0 == 0 {
+        if bold {
+            font.set_variation(b"wght", 700.0);
+        }
+        if font.pt_to_px_scale(11.0).is_none() {
             return false;
         }
         let scaled = font.as_scaled(PxScale::from(16.0));
-        scaled.outline_glyph(scaled.scaled_glyph(sample_cjk)).is_some()
+        for c in title.chars() {
+            if c.is_control() {
+                continue;
+            }
+            if font.glyph_id(c).0 == 0 {
+                return false;
+            }
+            if !c.is_whitespace() && scaled.outline_glyph(scaled.scaled_glyph(c)).is_none() {
+                return false;
+            }
+        }
+        true
     };
 
-    for &candidate in CANDIDATES {
+    check_weight(false) && check_weight(true)
+}
+
+fn cjk_font_sort_key(path: &std::path::Path) -> (u8, String) {
+    let lower = path.to_string_lossy().to_ascii_lowercase();
+    let tier = if lower.contains("sans") && !lower.contains("mono") {
+        0
+    } else if lower.contains("gothic") || lower.contains("wqy") || lower.contains("droidsansfallback")
+    {
+        1
+    } else if !lower.contains("serif") && !lower.contains("mono") {
+        2
+    } else if lower.contains("serif") {
+        3
+    } else {
+        4
+    };
+    (tier, lower)
+}
+
+fn collect_cjk_font_candidates_in_dir(
+    dir: &std::path::Path,
+    out: &mut Vec<std::path::PathBuf>,
+    depth: usize,
+) {
+    const INDICATORS: &[&str] = &[
+        "cjk",
+        "droidsansfallback",
+        "wqy",
+        "japan",
+        "ipa",
+        "gothic",
+        "han",
+        "mplus",
+        "vlgothic",
+    ];
+    if depth > 4 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_cjk_font_candidates_in_dir(&path, out, depth + 1);
+            continue;
+        }
+        if !path.is_file() {
+            continue;
+        }
+        let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+            continue;
+        };
+        if !matches!(ext.to_ascii_lowercase().as_str(), "ttf" | "ttc" | "otf") {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let lower = name.to_ascii_lowercase();
+        if INDICATORS.iter().any(|ind| lower.contains(ind)) {
+            out.push(path);
+        }
+    }
+}
+
+fn find_cjk_latin_font(title: &str) -> Option<std::path::PathBuf> {
+    const FAST_CANDIDATES: &[&str] = &[
+        "/usr/share/fonts/google-noto-sans-cjk-vf-fonts/NotoSansCJK-VF.ttc",
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/google-noto-sans-cjk-fonts/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/google-droid-sans-fonts/DroidSansFallbackFull.ttf",
+        "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+        "/usr/share/fonts/droid/DroidSansFallbackFull.ttf",
+        "/usr/share/fonts/wqy-microhei-fonts/wqy-microhei.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+        "/usr/share/fonts/wenquanyi/wqy-microhei/wqy-microhei.ttc",
+        "/usr/share/fonts/google-noto-serif-cjk-vf-fonts/NotoSerifCJK-VF.ttc",
+    ];
+
+    // Tier 1: Fast-path well-known system CJK+Latin font paths.
+    for &candidate in FAST_CANDIDATES {
         let p = std::path::Path::new(candidate);
-        if p.is_file() && supports_both(p) {
+        if p.is_file() && font_supports_title(p, title) {
             return Some(p.to_path_buf());
         }
     }
-    None
+
+    // Tier 2: Dynamic fontconfig query for Japanese fonts.
+    if let Ok(output) = std::process::Command::new("fc-list")
+        .args([":lang=ja", "-f", "%{file}\n"])
+        .output()
+    {
+        if output.status.success() {
+            let mut paths: Vec<std::path::PathBuf> = String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(std::path::PathBuf::from)
+                .filter(|p| p.is_file())
+                .collect();
+            paths.sort_by_key(|p| cjk_font_sort_key(p));
+            paths.dedup();
+            for p in paths {
+                if font_supports_title(&p, title) {
+                    return Some(p);
+                }
+            }
+        }
+    }
+
+    // Tier 3: Pure-Rust directory walk fallback.
+    let mut roots = vec![
+        std::path::PathBuf::from("/usr/share/fonts"),
+        std::path::PathBuf::from("/usr/local/share/fonts"),
+    ];
+    if let Some(home) = std::env::var_os("HOME") {
+        roots.push(std::path::PathBuf::from(home).join(".local/share/fonts"));
+    }
+    let mut walked = Vec::new();
+    for root in &roots {
+        collect_cjk_font_candidates_in_dir(root, &mut walked, 0);
+    }
+    walked.sort_by_key(|p| cjk_font_sort_key(p));
+    walked.dedup();
+    walked.into_iter().find(|p| font_supports_title(p, title))
 }
 
-fn configure_wayland_csd_cjk_font(title: &str) {
-    if std::env::var_os("FONTCONFIG_FILE").is_some() {
-        return;
+fn xml_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(c),
+        }
     }
-    let Some(sample_cjk) = title.chars().find(|c| !c.is_ascii() && !c.is_whitespace()) else {
-        return;
-    };
-    let Some(font_path) = find_cjk_latin_ttf(sample_cjk) else {
-        return;
-    };
+    out
+}
 
-    let base = std::env::temp_dir().join(format!("th07-csd-font-{}", std::process::id()));
+fn write_csd_fontconfig(
+    base: &std::path::Path,
+    font_path: &std::path::Path,
+) -> Option<std::path::PathBuf> {
     let font_dir = base.join("fonts");
-    if std::fs::create_dir_all(&font_dir).is_err() {
-        return;
-    }
+    let cache_dir = base.join("cache");
+    std::fs::create_dir_all(&font_dir).ok()?;
+    std::fs::create_dir_all(&cache_dir).ok()?;
+
     let ext = font_path
         .extension()
         .and_then(|e| e.to_str())
@@ -2062,16 +2195,37 @@ fn configure_wayland_csd_cjk_font(title: &str) {
     let link_path = font_dir.join(format!("title.{ext}"));
     let _ = std::fs::remove_file(&link_path);
     #[cfg(unix)]
-    if std::os::unix::fs::symlink(&font_path, &link_path).is_err() {
-        return;
+    if std::os::unix::fs::symlink(font_path, &link_path).is_err() {
+        std::fs::copy(font_path, &link_path).ok()?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::copy(font_path, &link_path).ok()?;
     }
 
     let conf_path = base.join("fonts.conf");
     let conf = format!(
-        "<?xml version=\"1.0\"?>\n<fontconfig><dir>{}</dir></fontconfig>\n",
-        font_dir.display()
+        "<?xml version=\"1.0\"?>\n<fontconfig><dir>{}</dir><cachedir>{}</cachedir></fontconfig>\n",
+        xml_escape(&font_dir.to_string_lossy()),
+        xml_escape(&cache_dir.to_string_lossy()),
     );
-    if std::fs::write(&conf_path, conf).is_ok() {
+    std::fs::write(&conf_path, conf).ok()?;
+    Some(conf_path)
+}
+
+fn configure_wayland_csd_cjk_font(title: &str) {
+    if std::env::var_os("FONTCONFIG_FILE").is_some() {
+        return;
+    }
+    if title.is_ascii() {
+        return;
+    }
+    let Some(font_path) = find_cjk_latin_font(title) else {
+        return;
+    };
+
+    let base = std::env::temp_dir().join(format!("th07-csd-font-{}", std::process::id()));
+    if let Some(conf_path) = write_csd_fontconfig(&base, &font_path) {
         std::env::set_var("FONTCONFIG_FILE", &conf_path);
     }
 }
@@ -2088,5 +2242,63 @@ mod tests {
         assert_eq!(parse_key_name("i"), 0);
         assert_eq!(parse_key_name("enter"), button::TH_BUTTON_ENTER);
         assert_eq!(parse_key_name("esc"), button::TH_BUTTON_MENU);
+    }
+
+    #[test]
+    fn csd_font_supports_th07_window_title() {
+        let title = crate::system::WINDOW_TITLE;
+        let font_path = find_cjk_latin_font(title)
+            .expect("expected a system CJK+Latin font supporting th07 WINDOW_TITLE");
+        assert!(
+            font_supports_title(&font_path, title),
+            "selected font {} does not support full title",
+            font_path.display()
+        );
+    }
+
+    #[test]
+    fn csd_font_noto_cjk_vf_renders_kanji_and_latin() {
+        let title = crate::system::WINDOW_TITLE;
+        let noto_vf =
+            std::path::Path::new("/usr/share/fonts/google-noto-sans-cjk-vf-fonts/NotoSansCJK-VF.ttc");
+        if noto_vf.is_file() {
+            assert!(
+                font_supports_title(noto_vf, title),
+                "NotoSansCJK-VF.ttc should support all characters in WINDOW_TITLE"
+            );
+        }
+        let adwaita = std::path::Path::new("/usr/share/fonts/adwaita-sans-fonts/AdwaitaSans-Regular.ttf");
+        if adwaita.is_file() {
+            assert!(
+                !font_supports_title(adwaita, title),
+                "AdwaitaSans-Regular.ttf should not report CJK support"
+            );
+        }
+    }
+
+    #[test]
+    fn csd_fontconfig_override_resolves_cjk_font() {
+        let title = crate::system::WINDOW_TITLE;
+        let font_path = find_cjk_latin_font(title).expect("expected system CJK font");
+        let base = std::env::temp_dir().join(format!("th07-csd-font-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let conf_path = write_csd_fontconfig(&base, &font_path).expect("write_csd_fontconfig");
+
+        let output = std::process::Command::new("fc-match")
+            .args(["-f", "%{file}", "Adwaita Sans:Bold"])
+            .env("FONTCONFIG_FILE", &conf_path)
+            .output()
+            .expect("fc-match should run");
+        assert!(output.status.success(), "fc-match failed");
+        let resolved = String::from_utf8_lossy(&output.stdout);
+        let expected_prefix = base.join("fonts");
+        assert!(
+            std::path::Path::new(resolved.trim()).starts_with(&expected_prefix),
+            "expected resolved font '{}' to live under '{}'",
+            resolved.trim(),
+            expected_prefix.display()
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
