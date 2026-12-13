@@ -365,7 +365,8 @@ impl AnmFile {
                     break;
                 }
                 let id = read_u32(entry_slice, st_pos);
-                let mut pc = read_u32(entry_slice, st_pos + 4) as usize;
+                let script_start = read_u32(entry_slice, st_pos + 4) as usize;
+                let mut pc = script_start;
                 let mut instrs = Vec::new();
                 let mut guard = 0usize;
                 while pc + 8 <= entry_slice.len() && guard < 4096 {
@@ -382,7 +383,8 @@ impl AnmFile {
                         size,
                         time,
                         flags,
-                        offset: pc,
+                        // Jump targets are relative to `beginningOfScript`.
+                        offset: pc - script_start,
                         args,
                     });
                     if opcode == -1 || opcode == 1 || opcode == 2 || opcode == 20 || opcode == 23 {

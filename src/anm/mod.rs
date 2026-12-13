@@ -68,6 +68,32 @@ pub struct AnmVm {
     pub pending_interrupt: i32,
     /// `AnmVm::waitTimer`: `ANM_WAIT` (79) pauses the script for N frames.
     pub wait_timer: i32,
+    /// `AnmVm::useOffset` / `offset` (`ANM_SET_USE_OFFSET` 24, translation 6).
+    pub use_offset: bool,
+    pub offset: [f32; 3],
+    /// `AnmVm::autoRotate` (`ANM_SET_AUTO_ROTATE` 25).
+    pub auto_rotate: bool,
+    /// `AnmVm::blendMode` (`ANM_SET_BLEND` 16).
+    pub blend_mode: i32,
+    /// `AnmVm::anchor` (`ANM_22` sets 3).
+    pub anchor: i32,
+    /// `AnmVm::zWriteDisable` / `cameraMode` (`ANM_SET_ZWRITE_DISABLE` 30,
+    /// `ANM_SET_CAMERA_MODE` 31); stored for parity, the 2D renderer ignores them.
+    pub z_write_disable: bool,
+    pub camera_mode: i32,
+    /// `AnmVm::interpStartTimes` / `interpEndTimes` / `easeModes`: five channels
+    /// (0 = pos, 1 = colour, 2 = alpha, 3 = rotation, 4 = scale).
+    pub interp_start: [i32; 5],
+    pub interp_end: [i32; 5],
+    pub interp_ease: [i32; 5],
+    pub pos_interp_initial: [f32; 3],
+    pub pos_interp_final: [f32; 3],
+    pub rotate_interp_initial: [f32; 3],
+    pub rotate_interp_final: [f32; 3],
+    pub scale_interp_initial: [f32; 2],
+    pub scale_interp_final: [f32; 2],
+    pub color_interp_initial: u32,
+    pub color_interp_final: u32,
     pub vars_i: [i32; 6],
     pub vars_f: [f32; 4],
 }
@@ -94,6 +120,24 @@ impl Default for AnmVm {
             stopped: false,
             pending_interrupt: 0,
             wait_timer: 0,
+            use_offset: false,
+            offset: [0.0; 3],
+            auto_rotate: false,
+            blend_mode: 0,
+            anchor: 0,
+            z_write_disable: false,
+            camera_mode: 0,
+            interp_start: [0; 5],
+            interp_end: [0; 5],
+            interp_ease: [0; 5],
+            pos_interp_initial: [0.0; 3],
+            pos_interp_final: [0.0; 3],
+            rotate_interp_initial: [0.0; 3],
+            rotate_interp_final: [0.0; 3],
+            scale_interp_initial: [1.0; 2],
+            scale_interp_final: [1.0; 2],
+            color_interp_initial: 0xffff_ffff,
+            color_interp_final: 0xffff_ffff,
             vars_i: [0; 6],
             vars_f: [0.0; 4],
         }
@@ -204,7 +248,54 @@ impl AnmVm {
                             }
                         }
                         6 => {
-                            self.pos = [ins.arg_f32(0), ins.arg_f32(1), ins.arg_f32(2)];
+                            // ANM_SET_TRANSLATION: pos, or offset when armed.
+                            let v = [ins.arg_f32(0), ins.arg_f32(1), ins.arg_f32(2)];
+                            if self.use_offset {
+                                self.offset = v;
+                            } else {
+                                self.pos = v;
+                            }
+                        }
+                        15 => {
+                            // ANM_FADE: alpha from the current value to args[0].b[0].
+                            let a0 = (self.color >> 24) & 0xff;
+                            self.color_interp_initial =
+                                (self.color & 0x00ff_ffff) | (a0 << 24);
+                            let af = (ins.arg_i32(0) & 0xff) as u32;
+                            self.color_interp_final =
+                                (self.color & 0x00ff_ffff) | (af << 24);
+                            self.interp_start[2] = 0;
+                            self.interp_end[2] = self.anm_int_arg(ins, 1);
+                            self.interp_ease[2] = 0;
+                        }
+                        17..=19 => {
+                            // ANM_POS_TIME_{LINEAR,DECEL,ACCEL}: ease 0 / out-quad
+                            // / out-quart (Stage.cpp ANM_EASE_* values).
+                            self.interp_ease[0] = match ins.opcode {
+                                17 => 0,
+                                18 => 4,
+                                _ => 6,
+                            };
+                            self.pos_interp_initial =
+                                if self.use_offset { self.offset } else { self.pos };
+                            self.pos_interp_final = [
+                                self.anm_float_arg(ins, 0),
+                                self.anm_float_arg(ins, 1),
+                                self.anm_float_arg(ins, 2),
+                            ];
+                            self.interp_end[0] = self.anm_int_arg(ins, 3);
+                            self.interp_start[0] = 0;
+                        }
+                        24 => self.use_offset = ins.arg_i32(0) != 0,
+                        25 => self.auto_rotate = (ins.arg_i32(0) & 0xffff) != 0,
+                        29 => {
+                            // ANM_INTERP_SCALE: linear scale to args[0..2].
+                            self.interp_start[4] = 0;
+                            self.interp_end[4] = self.anm_int_arg(ins, 2);
+                            self.interp_ease[4] = 0;
+                            self.scale_interp_initial = self.scale;
+                            self.scale_interp_final =
+                                [self.anm_float_arg(ins, 0), self.anm_float_arg(ins, 1)];
                         }
                         7 => {
                             self.scale = [ins.arg_f32(0), ins.arg_f32(1)];
@@ -231,7 +322,198 @@ impl AnmVm {
                             self.scale_vel = [ins.arg_f32(0), ins.arg_f32(1)];
                         }
                         16 => {
-                            self.additive = ins.arg_i32(0) != 0;
+                            // ANM_SET_BLEND
+                            self.blend_mode = ins.arg_i32(0);
+                            self.additive = self.blend_mode != 0;
+                        }
+                        22 => self.anchor = 3,
+                        30 => self.z_write_disable = ins.arg_i32(0) != 0,
+                        31 => self.camera_mode = ins.arg_i32(0),
+                        32..=36 => {
+                            // ANM_INTERP_{POS,COLOR,ALPHA,ROTATE,SCALE_2}:
+                            // `end = GET_INT_VALUE(0)`, easing = args[1].b[0].
+                            let channel = (ins.opcode - 32) as usize;
+                            if channel == 4 {
+                                self.interp_start[4] = 0;
+                                self.interp_end[4] = self.anm_int_arg(ins, 0);
+                                self.interp_ease[4] = ins.arg_i32(1) & 0xff;
+                                self.scale_interp_initial = self.scale;
+                                self.scale_interp_final = [
+                                    self.anm_float_arg(ins, 2),
+                                    self.anm_float_arg(ins, 3),
+                                ];
+                            } else {
+                                self.interp_start[channel] = 0;
+                                self.interp_end[channel] = self.anm_int_arg(ins, 0);
+                                self.interp_ease[channel] = ins.arg_i32(1) & 0xff;
+                                match channel {
+                                    0 => {
+                                        self.pos_interp_initial = if self.use_offset {
+                                            self.offset
+                                        } else {
+                                            self.pos
+                                        };
+                                        self.pos_interp_final = [
+                                            self.anm_float_arg(ins, 2),
+                                            self.anm_float_arg(ins, 3),
+                                            self.anm_float_arg(ins, 4),
+                                        ];
+                                    }
+                                    1 => {
+                                        self.color_interp_initial = self.color;
+                                        let c = ins.arg_i32(2);
+                                        let r = ((c & 0xff) as u32) << 16;
+                                        let g = (((c >> 8) & 0xff) as u32) << 8;
+                                        let b = ((c >> 16) & 0xff) as u32;
+                                        self.color_interp_final =
+                                            (self.color & 0xff00_0000) | r | g | b;
+                                    }
+                                    2 => {
+                                        self.color_interp_initial = self.color;
+                                        let af = (ins.arg_i32(2) & 0xff) as u32;
+                                        self.color_interp_final =
+                                            (self.color & 0x00ff_ffff) | (af << 24);
+                                    }
+                                    _ => {
+                                        self.rotate_interp_initial = self.rotation;
+                                        self.rotate_interp_final = [
+                                            self.anm_float_arg(ins, 2),
+                                            self.anm_float_arg(ins, 3),
+                                            self.anm_float_arg(ins, 4),
+                                        ];
+                                    }
+                                }
+                            }
+                        }
+                        37 => {
+                            // ANM_MOV
+                            let v = self.anm_int_arg(ins, 1);
+                            self.anm_set_int_var(ins.arg_i32(0), v);
+                        }
+                        38 => {
+                            // ANM_MOV_FLOAT
+                            let v = self.anm_float_arg(ins, 1);
+                            self.anm_set_float_var(ins.arg_f32(0), v);
+                        }
+                        39..=48 => {
+                            // In-place arithmetic: dst = dst OP args[1].
+                            match ins.opcode {
+                                39 | 41 | 43 | 45 | 47 => {
+                                    let a = self.anm_int_arg(ins, 0);
+                                    let b = self.anm_int_arg(ins, 1);
+                                    let r = match ins.opcode {
+                                        39 => a.wrapping_add(b),
+                                        41 => a.wrapping_sub(b),
+                                        43 => a.wrapping_mul(b),
+                                        45 => if b != 0 { a / b } else { 0 },
+                                        _ => if b != 0 { a % b } else { 0 },
+                                    };
+                                    self.anm_set_int_var(ins.arg_i32(0), r);
+                                }
+                                _ => {
+                                    let a = self.anm_float_arg(ins, 0);
+                                    let b = self.anm_float_arg(ins, 1);
+                                    let r = match ins.opcode {
+                                        40 => a + b,
+                                        42 => a - b,
+                                        44 => a * b,
+                                        46 => if b.abs() > 1e-12 { a / b } else { 0.0 },
+                                        _ => if b.abs() > 1e-12 { a % b } else { 0.0 },
+                                    };
+                                    self.anm_set_float_var(ins.arg_f32(0), r);
+                                }
+                            }
+                        }
+                        49..=58 => {
+                            // dst = args[1] OP args[2].
+                            match ins.opcode {
+                                49 | 51 | 53 | 55 | 57 => {
+                                    let a = self.anm_int_arg(ins, 1);
+                                    let b = self.anm_int_arg(ins, 2);
+                                    let r = match ins.opcode {
+                                        49 => a.wrapping_add(b),
+                                        51 => a.wrapping_sub(b),
+                                        53 => a.wrapping_mul(b),
+                                        55 => if b != 0 { a / b } else { 0 },
+                                        _ => if b != 0 { a % b } else { 0 },
+                                    };
+                                    self.anm_set_int_var(ins.arg_i32(0), r);
+                                }
+                                _ => {
+                                    let a = self.anm_float_arg(ins, 1);
+                                    let b = self.anm_float_arg(ins, 2);
+                                    let r = match ins.opcode {
+                                        50 => a + b,
+                                        52 => a - b,
+                                        54 => a * b,
+                                        56 => if b.abs() > 1e-12 { a / b } else { 0.0 },
+                                        _ => if b.abs() > 1e-12 { a % b } else { 0.0 },
+                                    };
+                                    self.anm_set_float_var(ins.arg_f32(0), r);
+                                }
+                            }
+                        }
+                        59 => {
+                            // ANM_RAND
+                            let max = self.anm_int_arg(ins, 1).max(0) as u32;
+                            let mut rng = mgr.rng.get();
+                            let v = rng.get_random_u32_in_range(max) as i32;
+                            mgr.rng.set(rng);
+                            self.anm_set_int_var(ins.arg_i32(0), v);
+                        }
+                        60 => {
+                            // ANM_RAND_FLOAT
+                            let range = self.anm_float_arg(ins, 1);
+                            let mut rng = mgr.rng.get();
+                            let v = rng.get_random_f32_in_range(range);
+                            mgr.rng.set(rng);
+                            self.anm_set_float_var(ins.arg_f32(0), v);
+                        }
+                        61..=66 => {
+                            let a = self.anm_float_arg(ins, 1);
+                            let v = match ins.opcode {
+                                61 => a.sin(),
+                                62 => a.cos(),
+                                63 => a.tan(),
+                                64 => a.acos(),
+                                65 => a.atan(),
+                                _ => crate::core::zun_math::reduce_angle(
+                                    self.anm_float_arg(ins, 0),
+                                ),
+                            };
+                            self.anm_set_float_var(ins.arg_f32(0), v);
+                        }
+                        67..=78 => {
+                            let is_float = matches!(ins.opcode, 68 | 70 | 72 | 74 | 76 | 78);
+                            let cond = if is_float {
+                                let a = self.anm_float_arg(ins, 0);
+                                let b = self.anm_float_arg(ins, 1);
+                                match ins.opcode {
+                                    68 => a == b,
+                                    70 => a != b,
+                                    72 => a < b,
+                                    74 => a <= b,
+                                    76 => a > b,
+                                    _ => a >= b,
+                                }
+                            } else {
+                                let a = self.anm_int_arg(ins, 0);
+                                let b = self.anm_int_arg(ins, 1);
+                                match ins.opcode {
+                                    67 => a == b,
+                                    69 => a != b,
+                                    71 => a < b,
+                                    73 => a <= b,
+                                    75 => a > b,
+                                    _ => a >= b,
+                                }
+                            };
+                            if cond {
+                                let target = ins.arg_i32(2).max(0) as usize;
+                                let time = ins.arg_i32(3);
+                                self.goto_offset(instrs, target, time);
+                                continue;
+                            }
                         }
                         26 => self.uv_scroll[0] = ins.arg_f32(0),
                         27 => self.uv_scroll[1] = ins.arg_f32(0),
@@ -258,14 +540,145 @@ impl AnmVm {
                 }
             }
         }
+        // `stop:` label order from `AnmManager::ExecuteScript`: angular
+        // velocity, interpolations, scale growth, UV scroll, then the clock.
+        for i in 0..3 {
+            if self.angle_vel[i] != 0.0 {
+                self.rotation[i] =
+                    crate::core::zun_math::reduce_angle(self.rotation[i] + self.angle_vel[i]);
+            }
+        }
+        self.update_interps();
         self.scale[0] += self.scale_vel[0];
         self.scale[1] += self.scale_vel[1];
-        self.rotation[0] += self.angle_vel[0];
-        self.rotation[1] += self.angle_vel[1];
-        self.rotation[2] += self.angle_vel[2];
-        self.uv_scroll[0] += self.uv_scroll_vel[0];
-        self.uv_scroll[1] += self.uv_scroll_vel[1];
+        for i in 0..2 {
+            self.uv_scroll[i] += self.uv_scroll_vel[i];
+            if self.uv_scroll[i] >= 1.0 {
+                self.uv_scroll[i] -= 1.0;
+            } else if self.uv_scroll[i] < 0.0 {
+                self.uv_scroll[i] += 1.0;
+            }
+        }
         self.time += 1;
+    }
+
+    /// `AnmVm::GetFloatVarValue`: resolve an ANM float argument.
+    fn anm_float_value(&self, id: f32) -> f32 {
+        match id as i32 {
+            10000..=10003 => self.vars_i[(id as i32 - 10000) as usize] as f32,
+            10004..=10007 => self.vars_f[(id as i32 - 10004) as usize],
+            10008 | 10009 => self.vars_i[(id as i32 - 10008 + 4) as usize] as f32,
+            _ => id,
+        }
+    }
+
+    /// `GET_FLOAT_VALUE(idx)`.
+    fn anm_float_arg(&self, ins: &AnmInstr, idx: usize) -> f32 {
+        let raw = ins.arg_f32(idx);
+        if (ins.flags & (1 << idx)) == 0 {
+            raw
+        } else {
+            self.anm_float_value(raw)
+        }
+    }
+
+    /// `*GET_FLOAT_PTR(id)`: `GetFloatVar` only maps the float bank.
+    fn anm_set_float_var(&mut self, id: f32, value: f32) {
+        let key = id as i32;
+        if (10004..=10007).contains(&key) {
+            self.vars_f[(key - 10004) as usize] = value;
+        }
+    }
+
+    /// `ANM_EASE_*` applied to the normalized interpolation factor.
+    fn anm_ease(mode: i32, t: f32) -> f32 {
+        match mode {
+            1 => t * t,
+            2 => t * t * t,
+            3 => {
+                let u = t * t;
+                u * u
+            }
+            4 => {
+                let u = 1.0 - t;
+                1.0 - u * u
+            }
+            5 => {
+                let u = 1.0 - t;
+                1.0 - u * u * u
+            }
+            6 => {
+                let u = 1.0 - t;
+                let u2 = u * u;
+                1.0 - u2 * u2
+            }
+            _ => t,
+        }
+    }
+
+    /// The per-frame interpolation block of `ExecuteScript` (`interpEndTimes`).
+    fn update_interps(&mut self) {
+        for i in 0..5 {
+            if self.interp_end[i] <= 0 {
+                continue;
+            }
+            self.interp_start[i] += 1;
+            let t = if self.interp_start[i] >= self.interp_end[i] {
+                self.interp_end[i] = 0;
+                1.0
+            } else {
+                self.interp_start[i] as f32 / self.interp_end[i] as f32
+            };
+            let t = Self::anm_ease(self.interp_ease[i], t);
+            match i {
+                0 => {
+                    let start = self.pos_interp_initial;
+                    let end = self.pos_interp_final;
+                    let target = if self.use_offset {
+                        &mut self.offset
+                    } else {
+                        &mut self.pos
+                    };
+                    for k in 0..3 {
+                        target[k] = (end[k] - start[k]) * t + start[k];
+                    }
+                }
+                1 => {
+                    let mix = |s: u32, e: u32| -> u32 {
+                        (s as f32 + (e as f32 - s as f32) * t).clamp(0.0, 255.0) as u32
+                    };
+                    let li = self.color_interp_initial;
+                    let lf = self.color_interp_final;
+                    let r = mix((li >> 16) & 0xff, (lf >> 16) & 0xff) << 16;
+                    let g = mix((li >> 8) & 0xff, (lf >> 8) & 0xff) << 8;
+                    let b = mix(li & 0xff, lf & 0xff);
+                    self.color = (self.color & 0xff00_0000) | r | g | b;
+                }
+                2 => {
+                    let a0 = (self.color_interp_initial >> 24) & 0xff;
+                    let a1 = (self.color_interp_final >> 24) & 0xff;
+                    let a = (a0 as f32 + (a1 as f32 - a0 as f32) * t)
+                        .clamp(0.0, 255.0) as u32;
+                    self.color = (self.color & 0x00ff_ffff) | (a << 24);
+                }
+                3 => {
+                    let start = self.rotate_interp_initial;
+                    let end = self.rotate_interp_final;
+                    for k in 0..3 {
+                        self.rotation[k] = crate::core::zun_math::reduce_angle(
+                            (end[k] - start[k]) * t + start[k],
+                        );
+                    }
+                }
+                _ => {
+                    let start = self.scale_interp_initial;
+                    let end = self.scale_interp_final;
+                    for k in 0..2 {
+                        self.scale[k] = (end[k] - start[k]) * t + start[k];
+                    }
+                }
+            }
+        }
     }
 
     /// `AnmVm::GetVarValue`: resolve an ANM int argument (`10000..=10009`).
@@ -344,6 +757,9 @@ pub struct AnmManager {
     next_tex_id: i32,
     texture_generations: HashMap<i32, u64>,
     textures_rgba: HashMap<i32, AnmTextureData>,
+    /// `g_Rng` for the `ANM_RAND` / `ANM_RAND_FLOAT` opcodes. `Cell` because
+    /// `AnmVm::tick` only borrows the manager immutably.
+    pub rng: std::cell::Cell<crate::core::Rng>,
 }
 
 impl Default for AnmManager {
@@ -360,6 +776,7 @@ impl AnmManager {
             next_tex_id: 1,
             texture_generations: HashMap::new(),
             textures_rgba: HashMap::new(),
+            rng: std::cell::Cell::new(crate::core::Rng::new(0x1d07)),
         }
     }
 
@@ -992,5 +1409,59 @@ mod tests {
         vm.tick(&mgr);
         assert_eq!(vm.active_sprite_id, 5, "the script resumes after the wait");
         assert_eq!(vm.wait_timer, 0);
+    }
+
+    #[test]
+    fn anm_pos_time_linear_interpolates_over_the_duration() {
+        // ANM_POS_TIME_LINEAR: target (10, 0, 0) over 2 frames.
+        let mgr = manager_with_script(vec![instr_at(
+            0,
+            0,
+            17,
+            0,
+            &[10.0f32.to_bits() as i32, 0, 0, 2],
+        )]);
+        let mut vm = AnmVm::with_script("test.anm", 0);
+        vm.tick(&mgr);
+        assert!((vm.pos[0] - 5.0).abs() < 1e-4, "halfway on frame 1: {}", vm.pos[0]);
+        vm.tick(&mgr);
+        assert!((vm.pos[0] - 10.0).abs() < 1e-4, "reaches the target on frame 2");
+        vm.tick(&mgr);
+        assert!((vm.pos[0] - 10.0).abs() < 1e-4, "the interpolation stays finished");
+    }
+
+    #[test]
+    fn anm_scale_interp_and_arithmetic_ops() {
+        // ANM_INTERP_SCALE_2 (36) to (2, 3) over 2 frames, then ADD_2 (49).
+        let mgr = manager_with_script(vec![
+            instr_at(
+                0,
+                0,
+                36,
+                0,
+                &[2, 0, 2.0f32.to_bits() as i32, 3.0f32.to_bits() as i32],
+            ),
+            instr_at(20, 0, 49, 0, &[10000, 7, 5]), // int var 10000 = 7 + 5
+        ]);
+        let mut vm = AnmVm::with_script("test.anm", 0);
+        vm.tick(&mgr);
+        assert!((vm.scale[0] - 1.5).abs() < 1e-4, "scale x halfway: {}", vm.scale[0]);
+        assert!((vm.scale[1] - 2.0).abs() < 1e-4, "scale y halfway: {}", vm.scale[1]);
+        vm.tick(&mgr);
+        assert!((vm.scale[0] - 2.0).abs() < 1e-4);
+        assert_eq!(vm.vars_i[0], 12, "ADD_2 writes int var 10000");
+    }
+
+    #[test]
+    fn anm_fade_dims_the_alpha() {
+        // ANM_FADE to alpha 0 over 2 frames.
+        let mgr = manager_with_script(vec![instr_at(0, 0, 15, 0, &[0, 2])]);
+        let mut vm = AnmVm::with_script("test.anm", 0);
+        assert_eq!((vm.color >> 24) & 0xff, 0xff);
+        vm.tick(&mgr);
+        let a = (vm.color >> 24) & 0xff;
+        assert!((120..=135).contains(&a), "alpha halfway was {a}");
+        vm.tick(&mgr);
+        assert_eq!((vm.color >> 24) & 0xff, 0, "the fade reaches alpha 0");
     }
 }
