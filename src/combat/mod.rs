@@ -341,6 +341,8 @@ pub struct Enemy {
     /// `Enemy::moveInterp` (`ECL_VAR_MOVE_INTERP_TARGET_*`).
     pub move_interp: [f32; 3],
     pub vm: AnmVm,
+    /// `Enemy::vms[2]`: `ECL_SET_SUB_ANM` (96). `None` = `anmFileIdx < 0`.
+    pub sub_vms: [Option<AnmVm>; 2],
     pub active: bool,
 }
 
@@ -483,6 +485,7 @@ impl CombatWorld {
             laser_props: LaserProps::default(),
             laser_ids: [0; 32],
             laser_idx: 0,
+            sub_vms: [None, None],
             // `EnemyManager` template defaults: fairies use a 16x16 hitbox and
             // only opt into contact damage / a graze box from ECL (101/102/153).
             hitbox: [16.0, 16.0, 16.0],
@@ -2058,6 +2061,21 @@ impl CombatWorld {
                         e.vm.tick(mgr);
                     }
                 }
+                96 => {
+                    // ECL_SET_SUB_ANM: `vms[arg0]` = script `arg1`
+                    // (`-1` disables the slot).
+                    let slot = resolve_i(e, 0, rng).clamp(0, 1) as usize;
+                    let script_id = resolve_i(e, 1, rng);
+                    if script_id >= 0 {
+                        let mut vm = AnmVm::with_script(enm_anm, script_id as u32);
+                        if let Some(mgr) = mgr {
+                            vm.tick(mgr);
+                        }
+                        e.sub_vms[slot] = Some(vm);
+                    } else {
+                        e.sub_vms[slot] = None;
+                    }
+                }
                 99 => {
                     e.is_boss = resolve_i(e, 0, rng) >= 0;
                     if e.is_boss {
@@ -2227,6 +2245,17 @@ impl CombatWorld {
                 }
                 if let Some(mgr) = mgr {
                     e.vm.tick(mgr);
+                    // `ECL_SET_SUB_ANM` VMs: a finished script clears the slot
+                    // (`anmFileIdx = -1` in `EnemyManager.cpp`).
+                    for slot in &mut e.sub_vms {
+                        if let Some(vm) = slot {
+                            vm.pos = [e.x, e.y, 0.3];
+                            vm.tick(mgr);
+                            if vm.finished {
+                                *slot = None;
+                            }
+                        }
+                    }
                 }
 
                 // `EclManager.cpp` movement block, keyed by `Enemy::moveMode`.
@@ -2725,6 +2754,32 @@ impl CombatWorld {
                     draw_solid_rect(e.x - 18.0, e.y - 22.0, 36.0, 44.0, 0xffff_77cc, false);
                 } else {
                     draw_solid_rect(e.x - 10.0, e.y - 10.0, 20.0, 20.0, 0xff77_bbff, false);
+                }
+            }
+
+            // `ECL_SET_SUB_ANM` VMs: `vms[0]` rotates with the enemy, `vms[1]`
+            // counter-rotates (it is the mirror half of a two-part enemy).
+            for (slot, vm) in e.sub_vms.iter().enumerate() {
+                let Some(vm) = vm else { continue };
+                if vm.active_sprite_id < 0 {
+                    continue;
+                }
+                let rot = if slot == 0 { e.angle } else { -e.angle };
+                let drew = anm_guard.as_ref().is_some_and(|anm| {
+                    anm.draw_sprite(
+                        &self.enm_anm,
+                        vm.active_sprite_id,
+                        e.x,
+                        e.y,
+                        vm.scale[0],
+                        vm.scale[1],
+                        rot,
+                        vm.color,
+                        false,
+                    )
+                });
+                if !drew {
+                    draw_solid_rect(e.x - 6.0, e.y - 6.0, 12.0, 12.0, 0xffff_aa66, true);
                 }
             }
         }
@@ -3571,6 +3626,32 @@ mod tests {
             world.bullets[0].vx < 0.0,
             "the bullet should have bounced back, vx was {}",
             world.bullets[0].vx
+        );
+    }
+
+    #[test]
+    fn set_sub_anm_assigns_and_clears_slots() {
+        // ECL 96: slot 1 gets script 3, then is disabled again next frame.
+        let set = ins(96, 0, 0, &[1, 3]);
+        let clear = ins(96, 1, 0, &[1, -1]);
+
+        let mut world = world_with_sub(vec![set, clear]);
+        world.enemies.push(enemy_running(0));
+
+        let mut player = Player::new(ShotType::ReimuA);
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+
+        let vm = world.enemies[0].sub_vms[1]
+            .as_ref()
+            .expect("slot 1 should hold a VM");
+        assert_eq!(vm.script_id, 3);
+        assert!(world.enemies[0].sub_vms[0].is_none());
+
+        world.update(&mut player, &mut state, false, false);
+        assert!(
+            world.enemies[0].sub_vms[1].is_none(),
+            "`-1` should disable the slot"
         );
     }
 

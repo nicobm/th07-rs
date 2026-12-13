@@ -68,7 +68,8 @@ The code path the game actually uses for audio is the safe, pure-Rust
 | Bullet engine | `SpawnBulletPattern`/`SpawnSingleBullet` argument layout, all 9 aim modes, `count2` speed layering, rank-scaled counts/speeds, `ECL_SET_SHOOT_INTERVAL`(+rand), shoot offset, bullet enable/disable, sprite-height hitboxes, and the per-bullet command list (`ECL_INIT_BULLET_CMD`, 79: burst speed, target velocity, angle accel, relative/absolute/aimed direction change, spawn delay, wall bounce `0x400`/`0x800` with `UpdateBulletBounce`); missing: spawn effects |
 | Enemy collision | player shots use `hitboxSize` + half-damage `grazeSize`, contact hitboxes, `canDie`/`isHittable`; enemy trails not implemented |
 | Lasers | `ECL_SPAWN_LASER_PATTERN_FIXED`/`_MOVING` (82/83) with the full `EnemyLaserShooter` layout, the three-phase state machine (`spawning` warning ramp → `active` → `despawning` shrink, `flags & 1` alpha fade), `speed1` beam growth with `startLength` clamping, hitbox window, plus the control ops `ECL_SET_LASER_IDX` (84), `ECL_ADD_LASER_ANGLE` (85), `ECL_AIM_LASER_ANGLE_AT_PLAYER` (86), `ECL_SET_LASER_POS_REL` (87), `ECL_STOP_LASER` (89), `ECL_SET_LASER_ANGLE` (152), `ECL_SET_LASER_HIDE_WARNING` (156) routed through stable laser ids | complete for fixed/moving beams |
-| Effects (`ECL_SPAWN_EFFECT`), enemy trails, secondary enemy VMs (`ECL_SET_SUB_ANM`, 96/97), directional sprite ANMs (96) | not translated yet |
+| Effects (`ECL_SPAWN_EFFECT`), enemy trails | not translated yet |
+| Secondary enemy ANM VMs (`ECL_SET_SUB_ANM`, 96) | `Enemy::vms[2]` slots run their own ANM scripts next to the primary sprite (`vms[0]` rotates with the enemy, `vms[1]` counter-rotates) and are cleared when the script ends or `arg1 = -1` |
 | Replay recording/playback, `score.dat` history, endings | partial (data + screens exist, TH07 replay bytes are not emitted) |
 
 Two hangs that made the first in-game frame freeze have been fixed:
