@@ -18,6 +18,25 @@ pub use ecl_parser::EclFile;
 /// script cannot grow the bullet vector without bound.
 const MAX_BULLETS: usize = 2048;
 
+/// `EclInterp` from `EclManager.hpp`: a value interpolation targeting one ECL
+/// variable (`ECL_INIT_INTERP`, 27).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EclInterp {
+    pub active: bool,
+    pub timer: i32,
+    pub duration: i32,
+    /// Target ECL variable id (`args[7]` in the original).
+    pub target: i32,
+    /// `0..=6` = `MathLerp`, `7` = `MathCubicInterp`.
+    pub fn_idx: i32,
+    /// `ANM_EASE_*` mode applied to `t`.
+    pub ease: i32,
+    pub p0: f32,
+    pub p1: f32,
+    pub m0: f32,
+    pub m1: f32,
+}
+
 /// `BulletCommand` from `BulletManager.hpp`: a per-bullet movement command
 /// added by `ECL_INIT_BULLET_CMD` (79).
 #[derive(Clone, Copy, Debug, Default)]
@@ -112,6 +131,9 @@ pub enum MoveMode {
     Polar,
     /// `ENEMY_MOVE_ORBIT`: circular motion around `move_interp_start_pos`.
     Orbit,
+    /// `ENEMY_MOVE_INTERP`: eased movement from `move_interp_start_pos`
+    /// towards `start + move_interp` over `move_interp_timer` frames.
+    Interp,
 }
 
 #[derive(Clone, Debug)]
@@ -134,6 +156,10 @@ pub struct Enemy {
     pub move_interp_start_pos: [f32; 3],
     pub move_interp_timer: i32,
     pub move_interp_start_time: i32,
+    /// `flags1.interpEasing` (`ANM_EASE_*`) for `ENEMY_MOVE_INTERP`.
+    pub interp_easing: u8,
+    /// `EnemyEclContext::interps` (`ECL_INIT_INTERP`, 27).
+    pub interps: [EclInterp; 2],
     /// `ECL_SET_MOVEMENT_BOUNDS` / `ECL_DISABLE_MOVEMENT_BOUNDS`.
     pub has_move_bounds: bool,
     pub lower_move_limit: [f32; 2],
@@ -325,6 +351,8 @@ impl CombatWorld {
             move_interp_start_pos: [screen_x, screen_y, 0.0],
             move_interp_timer: 0,
             move_interp_start_time: 0,
+            interp_easing: 0,
+            interps: [EclInterp::default(); 2],
             has_move_bounds: false,
             lower_move_limit: [0.0, 0.0],
             upper_move_limit: [0.0, 0.0],
@@ -962,6 +990,82 @@ impl CombatWorld {
         }
     }
 
+    /// `ANM_EASE_*` curve (`AnmManager.hpp`), shared by `ENEMY_MOVE_INTERP`
+    /// and `EclInterp` easing.
+    fn anm_ease(mode: u8, t: f32) -> f32 {
+        match mode {
+            1 => t * t,
+            2 => t * t * t,
+            3 => t * t * t * t,
+            4 => {
+                let u = 1.0 - t;
+                1.0 - u * u
+            }
+            5 => {
+                let u = 1.0 - t;
+                1.0 - u * u * u
+            }
+            6 => {
+                let u = 1.0 - t;
+                1.0 - u * u * u * u
+            }
+            _ => t,
+        }
+    }
+
+    /// `EclManager::MathLerp` / `MathCubicInterp` for one active `EclInterp`.
+    fn update_interps(e: &mut Enemy) {
+        let old = [e.x, e.y];
+        let mut pos_modified = false;
+
+        for i in 0..e.interps.len() {
+            let it = e.interps[i];
+            if !it.active {
+                continue;
+            }
+            let mut timer = it.timer + 1;
+            if timer >= it.duration {
+                timer = it.duration;
+            }
+            let mut t = if it.duration > 0 {
+                timer as f32 / it.duration as f32
+            } else {
+                1.0
+            };
+            t = Self::anm_ease(it.ease as u8, t);
+            let value = if it.fn_idx == 7 {
+                // MathCubicInterp: Hermite basis.
+                let h00 = (t - 1.0) * (t - 1.0) * (2.0 * t + 1.0);
+                let h01 = t * t * (3.0 - 2.0 * t);
+                let h10 = (1.0 - t) * (1.0 - t) * t;
+                let h11 = (t - 1.0) * t * t;
+                h00 * it.p0 + h01 * it.p1 + h10 * it.m0 + h11 * it.m1
+            } else {
+                // MathLerp: (b - a) * t + a.
+                (it.p1 - it.p0) * t + it.p0
+            };
+            Self::set_float_var(e, it.target, value);
+            e.interps[i].timer = timer;
+            if timer >= it.duration {
+                e.interps[i].active = false;
+            }
+            if matches!(it.target, 10018..=10020) {
+                pos_modified = true;
+            }
+        }
+
+        // `EclManager.cpp`: when an interp wrote a position component the delta
+        // becomes this frame's velocity and `pos` is restored so the normal
+        // integration moves the enemy.
+        if pos_modified {
+            e.vx = e.x - old[0];
+            e.vy = e.y - old[1];
+            e.angle = e.vy.atan2(e.vx);
+            e.x = old[0];
+            e.y = old[1];
+        }
+    }
+
     /// `Enemy::ClampPos()` — clamps to `ECL_SET_MOVEMENT_BOUNDS` when armed.
     fn clamp_pos(e: &mut Enemy) {
         if !e.has_move_bounds {
@@ -1369,14 +1473,57 @@ impl CombatWorld {
                     e.move_mode = MoveMode::Polar;
                 }
                 55 => {
-                    // ECL_MOVE_POS_TIME: head for (x, y) over `duration` frames.
-                    let tx = PLAYFIELD_X + resolve_f(e, 0, rng);
-                    let ty = PLAYFIELD_Y + resolve_f(e, 1, rng);
-                    let dur = resolve_f(e, 3, rng).max(1.0);
-                    e.vx = (tx - e.x) / dur;
-                    e.vy = (ty - e.y) / dur;
-                    e.angle = e.vy.atan2(e.vx);
-                    e.move_mode = MoveMode::Axis;
+                    // ECL_MOVE_POS_TIME: `MovePosTime()` — eased move to
+                    // (args 2,3,4) over args[0] frames with args[1] easing.
+                    let dur = resolve_i(e, 0, rng).max(1);
+                    let easing = resolve_i(e, 1, rng);
+                    let tx = PLAYFIELD_X + resolve_f(e, 2, rng);
+                    let ty = PLAYFIELD_Y + resolve_f(e, 3, rng);
+                    e.move_interp = [tx - e.x, ty - e.y, 0.0];
+                    e.move_interp_start_pos = [e.x, e.y, 0.0];
+                    e.move_interp_timer = dur;
+                    e.move_interp_start_time = dur;
+                    e.interp_easing = easing.rem_euclid(8) as u8;
+                    e.move_mode = MoveMode::Interp;
+                    e.vx = 0.0;
+                    e.vy = 0.0;
+                }
+                27 => {
+                    // ECL_INIT_INTERP: arg0 = target var, arg1 = duration,
+                    // arg2 = interpolation function, arg3 = easing,
+                    // args 4..7 = p0, p1, m0, m1.
+                    let target = ins.arg_i32(0);
+                    let duration = resolve_i(e, 1, rng).max(1);
+                    let fn_idx = resolve_i(e, 2, rng);
+                    let ease = resolve_i(e, 3, rng);
+                    let p0 = resolve_f(e, 4, rng);
+                    let p1 = resolve_f(e, 5, rng);
+                    let m0 = resolve_f(e, 6, rng);
+                    let m1 = resolve_f(e, 7, rng);
+
+                    // Reuse the first free slot, or the one already animating
+                    // the same target variable (`interp->args[7] == args[0]`).
+                    let mut slot = None;
+                    for (i, it) in e.interps.iter().enumerate() {
+                        if !it.active || it.target == target {
+                            slot = Some(i);
+                            break;
+                        }
+                    }
+                    if let Some(i) = slot {
+                        e.interps[i] = EclInterp {
+                            active: true,
+                            timer: 0,
+                            duration,
+                            target,
+                            fn_idx,
+                            ease,
+                            p0,
+                            p1,
+                            m0,
+                            m1,
+                        };
+                    }
                 }
                 56 => {
                     // ECL_MOVE_ORBIT → `ENEMY_MOVE_ORBIT`
@@ -1405,14 +1552,14 @@ impl CombatWorld {
                 }
                 59..=61 => {
                     // ECL_SET_MOVE_INTERP_TIMER_{POLAR,RADIAL,INTERP}:
-                    // arm a timed movement mode (the orbit/interp timers).
+                    // arm a timed movement mode.
                     let frames = resolve_i(e, 0, rng).max(0);
                     e.move_interp_timer = frames;
                     e.move_interp_start_time = frames;
-                    e.move_mode = if ins.id == 60 {
-                        MoveMode::Orbit
-                    } else {
-                        MoveMode::Polar
+                    e.move_mode = match ins.id {
+                        59 => MoveMode::Polar,
+                        60 => MoveMode::Orbit,
+                        _ => MoveMode::Interp,
                     };
                 }
                 62 => {
@@ -1774,7 +1921,31 @@ impl CombatWorld {
                             }
                         }
                     }
+                    MoveMode::Interp => {
+                        e.move_interp_timer -= 1;
+                        let mut t = if e.move_interp_start_time > 0 {
+                            1.0 - e.move_interp_timer as f32
+                                / e.move_interp_start_time as f32
+                        } else {
+                            1.0
+                        };
+                        t = t.max(0.0);
+                        let t = Self::anm_ease(e.interp_easing, t);
+                        let tx = e.move_interp_start_pos[0] + e.move_interp[0] * t;
+                        let ty = e.move_interp_start_pos[1] + e.move_interp[1] * t;
+                        e.vx = tx - e.x;
+                        e.vy = ty - e.y;
+                        e.angle = e.vy.atan2(e.vx);
+                        if e.move_interp_timer <= 0 {
+                            e.move_mode = MoveMode::Axis;
+                            e.x = e.move_interp_start_pos[0] + e.move_interp[0];
+                            e.y = e.move_interp_start_pos[1] + e.move_interp[1];
+                            e.vx = 0.0;
+                            e.vy = 0.0;
+                        }
+                    }
                 }
+                Self::update_interps(e);
                 e.x += e.vx;
                 e.y += e.vy;
                 Self::clamp_pos(e);
@@ -2831,6 +3002,91 @@ mod tests {
         assert_eq!(e.angle, 0.0, "ECL_VAR_ANGLE writes enemy.angle");
         assert_eq!(e.hp, 7, "ECL_VAR_LIFE writes enemy.hp");
         assert_eq!(e.timer, 12, "ECL_VAR_CUR_TIME writes enemy.timer");
+    }
+
+    #[test]
+    fn move_pos_time_reaches_the_target_with_easing() {
+        // ECL_MOVE_POS_TIME: 10 frames, linear easing, target (200, 150).
+        let world_ins = vec![ins(
+            55,
+            0,
+            0,
+            &[
+                10,
+                0,
+                200.0f32.to_bits() as i32,
+                150.0f32.to_bits() as i32,
+                0,
+            ],
+        )];
+        let mut world = world_with_sub(world_ins);
+        let mut e = enemy_running(0);
+        e.x = PLAYFIELD_X + 50.0;
+        e.y = PLAYFIELD_Y + 200.0;
+        world.enemies.push(e);
+
+        let mut player = Player::new(ShotType::ReimuA);
+        let mut state = GameState::default();
+
+        // Half-way through the interpolation the enemy is roughly half-way.
+        for _ in 0..5 {
+            world.update(&mut player, &mut state, false, false);
+        }
+        let e = &world.enemies[0];
+        assert_eq!(e.move_mode, MoveMode::Interp);
+        let half_x = e.x - PLAYFIELD_X;
+        assert!(
+            (half_x - 125.0).abs() < 12.0,
+            "expected roughly half-way, x was {half_x}"
+        );
+
+        for _ in 0..6 {
+            world.update(&mut player, &mut state, false, false);
+        }
+        let e = &world.enemies[0];
+        assert_eq!(e.move_mode, MoveMode::Axis, "interp ends in AXIS mode");
+        assert!((e.x - (PLAYFIELD_X + 200.0)).abs() < 0.01);
+        assert!((e.y - (PLAYFIELD_Y + 150.0)).abs() < 0.01);
+    }
+
+    #[test]
+    fn init_interp_drives_an_ecl_variable() {
+        // ECL_INIT_INTERP: target float var 1 (10004), 10 frames, MathLerp,
+        // linear easing, p0 = 0, p1 = 10.
+        let world_ins = vec![ins(
+            27,
+            0,
+            0,
+            &[
+                10004,
+                10,
+                0,
+                0,
+                0.0f32.to_bits() as i32,
+                10.0f32.to_bits() as i32,
+                0,
+                0,
+            ],
+        )];
+        let mut world = world_with_sub(world_ins);
+        let mut e = enemy_running(0);
+        e.sub_id = Some(0);
+        world.enemies.push(e);
+
+        let mut player = Player::new(ShotType::ReimuA);
+        let mut state = GameState::default();
+        for _ in 0..5 {
+            world.update(&mut player, &mut state, false, false);
+        }
+        let v = world.enemies[0].vars_f[0];
+        assert!((v - 5.0).abs() < 1.0, "half-way value was {v}");
+
+        for _ in 0..6 {
+            world.update(&mut player, &mut state, false, false);
+        }
+        let v = world.enemies[0].vars_f[0];
+        assert!((v - 10.0).abs() < 0.01, "final value was {v}");
+        assert!(!world.enemies[0].interps[0].active);
     }
 
     /// `ECL_SET_ANM` (95) used to re-lock `global_anm()` while `update` already
