@@ -396,6 +396,22 @@ pub enum MoveMode {
     Interp,
 }
 
+#[derive(Clone, Copy, Debug)]
+/// `EnemyHistory`: one entry of `Enemy::enemyHistory[96]` used by trails.
+pub struct EnemyHistory {
+    pub pos: [f32; 3],
+    pub velocity: [f32; 3],
+    pub angle: f32,
+}
+
+impl EnemyHistory {
+    pub const EMPTY: Self = Self {
+        pos: [-999.0, 0.0, 0.0],
+        velocity: [0.0; 3],
+        angle: 0.0,
+    };
+}
+
 #[derive(Clone, Debug)]
 pub struct Enemy {
     pub x: f32,
@@ -493,6 +509,13 @@ pub struct Enemy {
     /// (`ECL_SET_SPECIAL_EFFECT_POS`, 149).
     pub special_effect: Option<usize>,
     pub custom_special_effect_pos: bool,
+    /// `Enemy::trailFlags` / `trailCount` / `trailInterval` / `trailNodeStep`
+    /// and the 96-entry position history (`ECL_SET_TRAIL`, 138).
+    pub trail_flags: u8,
+    pub trail_count: i16,
+    pub trail_interval: i16,
+    pub trail_node_step: i16,
+    pub enemy_history: [EnemyHistory; 96],
     /// `Enemy::interrupts[32]` + `runInterrupt` (108/109).
     pub interrupts: [i32; 32],
     pub run_interrupt: i32,
@@ -720,6 +743,11 @@ impl CombatWorld {
             effect_distance: 0.0,
             special_effect: None,
             custom_special_effect_pos: false,
+            trail_flags: 0,
+            trail_count: 0,
+            trail_interval: 0,
+            trail_node_step: 1,
+            enemy_history: [EnemyHistory::EMPTY; 96],
             interrupts: [-1; 32],
             run_interrupt: -1,
             hp: life,
@@ -2752,6 +2780,14 @@ impl CombatWorld {
                         fx.spawn_effect_ex(id, pos, custom, count, color, &ctx, mgr);
                     }
                 }
+                138 => {
+                    // ECL_SET_TRAIL: flags byte, node count, collision interval,
+                    // nodes per ribbon step.
+                    e.trail_flags = (ins.arg_i32(0) & 0xff) as u8;
+                    e.trail_count = resolve_i(e, 1, rng).clamp(0, 96) as i16;
+                    e.trail_interval = resolve_i(e, 2, rng).clamp(0, 96) as i16;
+                    e.trail_node_step = resolve_i(e, 3, rng).clamp(1, 96) as i16;
+                }
                 140 => {
                     // ECL_SET_GLOBAL_EFFECT_COLOR_MUL
                     let rgba = [
@@ -3117,6 +3153,17 @@ impl CombatWorld {
                 e.y += e.vy;
                 Self::clamp_pos(e);
                 e.delta_pos = [e.x - prev_x, e.y - prev_y, 0.0];
+                if e.trail_flags != 0 && e.trail_count > 0 {
+                    let count = e.trail_count as usize;
+                    for j in (1..count).rev() {
+                        e.enemy_history[j] = e.enemy_history[j - 1];
+                    }
+                    e.enemy_history[0] = EnemyHistory {
+                        pos: [e.x - PLAYFIELD_X, e.y - PLAYFIELD_Y, 0.0],
+                        velocity: [e.vx, e.vy, 0.0],
+                        angle: e.angle,
+                    };
+                }
 
                 // `shootInterval` (`ECL_SET_SHOOT_INTERVAL`): re-fire the last
                 // pattern every N frames while the enemy is alive.
@@ -3154,15 +3201,47 @@ impl CombatWorld {
                     } else if dist_sq <= r * r {
                         contact_hit = true;
                     }
+
+                    // Trail hitboxes (`ECL_SET_TRAIL`): every 6th node up to
+                    // `trailInterval`, optionally tapering with `flags & 2`.
+                    if !e.is_projectile && e.trail_flags != 0 && e.trail_interval > 1 {
+                        let mut hit = r;
+                        let mut j = 1usize;
+                        while j < e.trail_interval as usize && j < e.enemy_history.len() {
+                            if e.trail_flags & 2 != 0 {
+                                hit = r - r * (j as f32 / e.trail_interval as f32);
+                            }
+                            let p = e.enemy_history[j].pos;
+                            let nx = p[0] + PLAYFIELD_X;
+                            let ny = p[1] + PLAYFIELD_Y;
+                            let tdx = player.x - nx;
+                            let tdy = player.y - ny;
+                            if tdx * tdx + tdy * tdy <= hit * hit {
+                                contact_hit = true;
+                            }
+                            j += 6;
+                        }
+                    }
                 }
 
-                if !e.is_boss
-                    && !e.disable_oob_despawn
-                    && (e.y > PLAYFIELD_Y + PLAYFIELD_H + 40.0
-                        || e.y < PLAYFIELD_Y - 80.0
-                        || e.x < PLAYFIELD_X - 64.0
-                        || e.x > PLAYFIELD_X + PLAYFIELD_W + 64.0)
-                {
+                let head_out = e.y > PLAYFIELD_Y + PLAYFIELD_H + 40.0
+                    || e.y < PLAYFIELD_Y - 80.0
+                    || e.x < PLAYFIELD_X - 64.0
+                    || e.x > PLAYFIELD_X + PLAYFIELD_W + 64.0;
+                let tail_out = if e.trail_flags != 0 && e.trail_count > 0 {
+                    let tail = e.enemy_history
+                        [(e.trail_count as usize - 1).min(e.enemy_history.len() - 1)]
+                    .pos;
+                    let tx = tail[0] + PLAYFIELD_X;
+                    let ty = tail[1] + PLAYFIELD_Y;
+                    ty > PLAYFIELD_Y + PLAYFIELD_H + 40.0
+                        || ty < PLAYFIELD_Y - 80.0
+                        || tx < PLAYFIELD_X - 64.0
+                        || tx > PLAYFIELD_X + PLAYFIELD_W + 64.0
+                } else {
+                    true
+                };
+                if !e.is_boss && !e.disable_oob_despawn && head_out && tail_out {
                     e.active = false;
                 }
             }
@@ -3632,25 +3711,56 @@ impl CombatWorld {
             } else {
                 0
             };
-            let drew = anm_guard.as_ref().is_some_and(|anm| {
-                let rot = if e.vm_auto_rotate { e.angle } else { 0.0 };
-                anm.draw_sprite(
-                    &self.enm_anm,
-                    sp_id,
-                    e.x,
-                    e.y,
-                    e.vm.scale[0],
-                    e.vm.scale[1],
-                    rot,
-                    0xffff_ffff,
-                    false,
-                )
-            });
-            if !drew {
-                if e.is_boss {
-                    draw_solid_rect(e.x - 18.0, e.y - 22.0, 36.0, 44.0, 0xffff_77cc, false);
-                } else {
-                    draw_solid_rect(e.x - 10.0, e.y - 10.0, 20.0, 20.0, 0xff77_bbff, false);
+            // `trailFlags & 16` hides the head sprite; the trail ribbon is the
+            // visible body (drawn as sprite ghosts below).
+            if e.trail_flags & 16 == 0 {
+                let drew = anm_guard.as_ref().is_some_and(|anm| {
+                    let rot = if e.vm_auto_rotate { e.angle } else { 0.0 };
+                    anm.draw_sprite(
+                        &self.enm_anm,
+                        sp_id,
+                        e.x,
+                        e.y,
+                        e.vm.scale[0],
+                        e.vm.scale[1],
+                        rot,
+                        0xffff_ffff,
+                        false,
+                    )
+                });
+                if !drew {
+                    if e.is_boss {
+                        draw_solid_rect(e.x - 18.0, e.y - 22.0, 36.0, 44.0, 0xffff_77cc, false);
+                    } else {
+                        draw_solid_rect(e.x - 10.0, e.y - 10.0, 20.0, 20.0, 0xff77_bbff, false);
+                    }
+                }
+            }
+
+            // `ECL_SET_TRAIL`: the original builds a triangle strip from the
+            // history; this port approximates it with sprite ghosts at every
+            // `trailNodeStep`-th node (playfield-local history coordinates).
+            if e.trail_flags != 0 && e.trail_count > 0 {
+                if let Some(anm) = anm_guard.as_ref() {
+                    let step = e.trail_node_step.max(1) as usize;
+                    let mut j = step;
+                    while j < e.trail_count as usize && j < e.enemy_history.len() {
+                        let p = e.enemy_history[j].pos;
+                        if p[0] > -990.0 {
+                            let _ = anm.draw_sprite(
+                                &self.enm_anm,
+                                sp_id,
+                                p[0] + PLAYFIELD_X,
+                                p[1] + PLAYFIELD_Y,
+                                e.vm.scale[0],
+                                e.vm.scale[1],
+                                e.angle,
+                                0xffff_ffff,
+                                false,
+                            );
+                        }
+                        j += step;
+                    }
                 }
             }
 
@@ -4252,6 +4362,78 @@ mod tests {
         world.update(&mut player, &mut state, false, false);
         assert_eq!(state.lives, lives - 1, "contact damage costs a life");
         assert!(player.invuln_timer > 0, "the player is invulnerable afterwards");
+    }
+
+    #[test]
+    fn trail_records_history_and_keeps_the_tail_in_bounds() {
+        let mut world = world_with_sub(Vec::new());
+        let mut player = Player::new(ShotType::ReimuA);
+        let mut e = enemy_running(0);
+        e.sub_id = None;
+        e.trail_flags = 1;
+        e.trail_count = 8;
+        e.trail_interval = 6;
+        e.trail_node_step = 1;
+        e.x = PLAYFIELD_X + 100.0;
+        e.y = PLAYFIELD_Y + 100.0;
+        world.enemies.push(e);
+
+        let mut state = GameState::default();
+        // Fill the history while the enemy sits inside the playfield.
+        for _ in 0..8 {
+            world.update(&mut player, &mut state, false, false);
+        }
+        let e = &world.enemies[0];
+        assert!(
+            (e.enemy_history[0].pos[0] - (e.x - PLAYFIELD_X)).abs() < 1e-3,
+            "history[0] tracks the playfield-local head"
+        );
+        assert!(
+            (e.enemy_history[0].pos[1] - (e.y - PLAYFIELD_Y)).abs() < 1e-3
+        );
+        assert!(e.enemy_history[7].pos[0] > -990.0, "tail filled");
+
+        // Head far out of bounds; the tail node is still inside, so the trail
+        // keeps the enemy alive for one more frame.
+        world.enemies[0].x = PLAYFIELD_X + 2100.0;
+        world.update(&mut player, &mut state, false, false);
+        assert!(world.enemies[0].active, "history tail still in bounds");
+
+        // Once the tail follows the head out, the enemy despawns.
+        for _ in 0..9 {
+            if world.enemies.is_empty() {
+                break;
+            }
+            world.update(&mut player, &mut state, false, false);
+        }
+        assert!(world.enemies.is_empty(), "tail out of bounds despawns");
+    }
+
+    #[test]
+    fn trail_hitbox_catches_the_player() {
+        let mut world = world_with_sub(Vec::new());
+        let mut player = Player::new(ShotType::ReimuA);
+        player.invuln_timer = 0;
+        let mut e = enemy_running(0);
+        e.sub_id = None;
+        e.has_contact_hitbox = true;
+        e.hitbox = [8.0, 8.0, 8.0];
+        e.trail_flags = 1;
+        e.trail_count = 12;
+        e.trail_interval = 8;
+        e.trail_node_step = 1;
+        e.x = PLAYFIELD_X + 50.0;
+        e.y = PLAYFIELD_Y + 50.0;
+        for node in &mut e.enemy_history {
+            node.pos = [player.x - PLAYFIELD_X, player.y - PLAYFIELD_Y, 0.0];
+        }
+        world.enemies.push(e);
+
+        let mut state = GameState::default();
+        let lives = state.lives;
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(state.lives, lives - 1, "a trail node damages the player");
+        assert!(player.invuln_timer > 0);
     }
 
     #[test]
