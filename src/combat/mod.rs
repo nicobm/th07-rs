@@ -87,6 +87,18 @@ pub struct EnemyBullet {
     pub spawn_delay: i32,
 }
 
+/// `g_GlobalEclVars`: the four int and four float variables every enemy in a
+/// stage shares (`ECL_VAR_GLOBAL_INT_1..4` / `..._FLOAT_1..4`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EclGlobals {
+    pub ints: [i32; 4],
+    pub floats: [f32; 4],
+}
+
+/// Shared, interior-mutable handle to [`EclGlobals`]. Every enemy of a stage
+/// holds a clone, so `ECL_SET_INT_VAR` on one enemy is visible to the rest.
+pub type EclGlobalsHandle = std::sync::Arc<std::sync::Mutex<EclGlobals>>;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LaserState {
     /// `LASER_SPAWNING`: warning beam growing to full width.
@@ -328,8 +340,21 @@ pub struct Enemy {
     /// `ECL_SET_WAIT_TIMER` (45): while non-zero the ECL context time is held.
     pub wait_timer: i32,
     pub call_stack: Vec<(usize, usize, i32)>,
-    pub life_cb_threshold: i32,
-    pub life_cb_sub: Option<usize>,
+    /// `Enemy::lifeCallbackThreshold[4]` / `lifeCallbackSub[4]`
+    /// (`ECL_SET_LIFE_CALLBACK_THRESHOLD` 112, `_SUB` 113, `_CALLBACK` 148).
+    pub life_cb_thresholds: [i32; 4],
+    pub life_cb_subs: [i32; 4],
+    /// Set when a life marker fires: every non-boss enemy is wiped on the next
+    /// update (`Enemy::HandleLifeCallback`).
+    pub clear_minions: bool,
+    /// `Enemy::lastDamage` (`ECL_VAR_LAST_DAMAGE`).
+    pub last_damage: f32,
+    /// `Enemy::bossId` (`ECL_SET_BOSS` 99, `ECL_VAR_BOSS_ID`).
+    pub boss_id: i32,
+    /// `Enemy::deltaPos` (`ECL_VAR_DELTA_POS_*`).
+    pub delta_pos: [f32; 3],
+    /// `g_GlobalEclVars`, shared by every enemy of the stage.
+    pub ecl_globals: EclGlobalsHandle,
     pub timer_cb_threshold: i32,
     pub timer_cb_sub: Option<usize>,
     pub death_cb_sub: Option<usize>,
@@ -358,6 +383,8 @@ pub struct CombatWorld {
     pub lasers: Vec<EnemyLaser>,
     pub items: Vec<Item>,
     pub rng: Rng,
+    /// `g_GlobalEclVars`: shared with every enemy of the stage.
+    pub ecl_globals: EclGlobalsHandle,
     pub boss_spawned: bool,
     pub stage_cleared: bool,
     pub clear_timer: i32,
@@ -415,6 +442,7 @@ impl CombatWorld {
             lasers: Vec::with_capacity(32),
             items: Vec::with_capacity(256),
             rng: Rng::new((stage as u16).wrapping_mul(0x1337).wrapping_add(7)),
+            ecl_globals: std::sync::Arc::default(),
             boss_spawned: false,
             stage_cleared: false,
             clear_timer: 0,
@@ -508,8 +536,13 @@ impl CombatWorld {
             ecl_time: 0,
             wait_timer: 0,
             call_stack: Vec::new(),
-            life_cb_threshold: 0,
-            life_cb_sub: None,
+            life_cb_thresholds: [-1; 4],
+            life_cb_subs: [0; 4],
+            clear_minions: false,
+            last_damage: 0.0,
+            boss_id: -1,
+            delta_pos: [0.0; 3],
+            ecl_globals: std::sync::Arc::default(),
             timer_cb_threshold: 0,
             timer_cb_sub: None,
             death_cb_sub: None,
@@ -581,7 +614,7 @@ impl CombatWorld {
                     } else {
                         (60, 0, 1000)
                     };
-                    let enemy = Self::make_enemy(
+                    let mut enemy = Self::make_enemy(
                         &self.enm_anm,
                         mgr,
                         sub_id,
@@ -591,6 +624,7 @@ impl CombatWorld {
                         item_drop,
                         score,
                     );
+                    enemy.ecl_globals = self.ecl_globals.clone();
                     self.enemies.push(enemy);
                 }
                 10 => {
@@ -616,6 +650,13 @@ impl CombatWorld {
             // Engine variables (`EclManager::GetVar` returns these fields).
             10025 => e.timer = val,
             10027 => e.hp = val,
+            10037..=10040 => {
+                if let Ok(mut g) = e.ecl_globals.lock() {
+                    g.ints[(var_id - 10037) as usize] = val;
+                }
+            }
+            10062 => e.boss_id = val,
+            10070 => e.item_drop = val,
             _ => {}
         }
     }
@@ -626,8 +667,17 @@ impl CombatWorld {
             10000..=10003 => e.vars_i[(var_id - 10000) as usize],
             10012..=10015 => e.vars_i[(var_id - 10012 + 4) as usize],
             10029..=10032 => e.vars_i3[(var_id - 10029) as usize],
+            // `g_GlobalEclVars.intVars[0..4]`
+            10037..=10040 => e
+                .ecl_globals
+                .lock()
+                .map_or(0, |g| g.ints[(var_id - 10037) as usize]),
             10025 => e.timer,
             10027 => e.hp,
+            10061 => e.last_damage as i32,
+            10062 => e.boss_id,
+            10070 => e.item_drop,
+            10071 => e.score_value as i32,
             other => other,
         }
     }
@@ -638,12 +688,20 @@ impl CombatWorld {
             10000..=10003 => e.vars_i[(var_id - 10000) as usize],
             10012..=10015 => e.vars_i[(var_id - 10012 + 4) as usize],
             10029..=10032 => e.vars_i3[(var_id - 10029) as usize],
+            10037..=10040 => e
+                .ecl_globals
+                .lock()
+                .map_or(0, |g| g.ints[(var_id - 10037) as usize]),
             10016 => state.difficulty as i32,
             10017 => state.rank,
             10025 => e.timer,
             10027 => e.hp,
             10028 => state.shot_type as i32,
             10055 => i32::from(rng.get_random_u16()),
+            10061 => e.last_damage as i32,
+            10062 => e.boss_id,
+            10070 => e.item_drop,
+            10071 => e.score_value as i32,
             other => other,
         }
     }
@@ -653,6 +711,12 @@ impl CombatWorld {
         match var_id {
             10004..=10011 => e.vars_f[(var_id - 10004) as usize],
             10033..=10036 => e.vars_f3[(var_id - 10033) as usize],
+            // `g_GlobalEclVars.floatVars[0..4]`
+            10041..=10044 => e
+                .ecl_globals
+                .lock()
+                .map_or(0.0, |g| g.floats[(var_id - 10041) as usize]),
+            10020 => 0.0,
             10018 => e.x - PLAYFIELD_X,
             10019 => e.y - PLAYFIELD_Y,
             10021 => player_x - PLAYFIELD_X,
@@ -667,6 +731,15 @@ impl CombatWorld {
             10057 => e.move_interp[0] - PLAYFIELD_X,
             10058 => e.move_interp[1] - PLAYFIELD_Y,
             10059 => e.move_interp[2],
+            10023 => 0.0,
+            10063 => e.delta_pos[0],
+            10064 => e.delta_pos[1],
+            10065 => e.delta_pos[2],
+            10066 => e.life_cb_thresholds[0] as f32,
+            10067 => e.life_cb_thresholds[1] as f32,
+            10068 => e.life_cb_thresholds[2] as f32,
+            10069 => e.life_cb_thresholds[3] as f32,
+            10072 | 10073 => 0.0,
             10060 => rng.get_random_f32() * std::f32::consts::TAU - std::f32::consts::PI,
             other => f32::from_bits(other as u32),
         }
@@ -1341,6 +1414,11 @@ impl CombatWorld {
             10057 => e.move_interp[0] = PLAYFIELD_X + val,
             10058 => e.move_interp[1] = PLAYFIELD_Y + val,
             10059 => e.move_interp[2] = val,
+            10041..=10044 => {
+                if let Ok(mut g) = e.ecl_globals.lock() {
+                    g.floats[(var_id - 10041) as usize] = val;
+                }
+            }
             _ => {}
         }
     }
@@ -1375,13 +1453,18 @@ impl CombatWorld {
         }
 
         // Trigger life / timer callbacks
-        if let Some(sub) = e.life_cb_sub {
-            if e.hp <= e.life_cb_threshold {
-                // `EnemyManager.cpp`: clamp life up to the threshold and reset
-                // the per-phase bullet parameters before calling the sub.
-                e.hp = e.life_cb_threshold;
-                e.life_cb_sub = None;
-                e.sub_id = Some(sub);
+        // `Enemy::HandleLifeCallback`: the first marker whose threshold the HP
+        // dropped below fires its sub, is consumed, and resets the per-phase
+        // bullet parameters (it also wipes the field, handled by `update`).
+        for i in 0..4 {
+            let threshold = e.life_cb_thresholds[i];
+            if threshold >= 0 && e.hp <= threshold {
+                e.hp = threshold;
+                e.life_cb_thresholds[i] = -1;
+                e.clear_minions = true;
+                e.timer_cb_threshold = -1;
+                e.timer_cb_sub = None;
+                e.sub_id = Some(e.life_cb_subs[i].max(0) as usize);
                 e.pc = 0;
                 e.ecl_time = 0;
                 e.call_stack.clear();
@@ -1389,6 +1472,7 @@ impl CombatWorld {
                 e.bullet_rank_amount1 = [0, 0];
                 e.bullet_rank_amount2 = [0, 0];
                 e.shoot_interval = 0;
+                e.bullet_props = None;
             }
         }
         if let Some(sub) = e.timer_cb_sub {
@@ -2077,7 +2161,9 @@ impl CombatWorld {
                     }
                 }
                 99 => {
-                    e.is_boss = resolve_i(e, 0, rng) >= 0;
+                    let boss_id = resolve_i(e, 0, rng);
+                    e.is_boss = boss_id >= 0;
+                    e.boss_id = if e.is_boss { boss_id } else { -1 };
                     if e.is_boss {
                         let (name, spell, bgm) = Self::stage_boss_info(state.stage);
                         e.name = name;
@@ -2101,8 +2187,8 @@ impl CombatWorld {
                     e.hp = life;
                     e.max_hp = life;
                 }
-                112 => e.life_cb_threshold = resolve_i(e, 0, rng),
-                113 => e.life_cb_sub = Some(resolve_i(e, 0, rng).max(0) as usize),
+                112 => e.life_cb_thresholds[0] = resolve_i(e, 0, rng),
+                113 => e.life_cb_subs[0] = resolve_i(e, 0, rng).max(0),
                 114 => {
                     // ECL_SET_TIMER_CALLBACK_THRESHOLD: also resets the timer
                     // (`enemy->timer = 0`) like `EclManager.cpp`.
@@ -2153,8 +2239,10 @@ impl CombatWorld {
                     e.graze_box = [resolve_f(e, 0, rng), resolve_f(e, 1, rng), resolve_f(e, 2, rng)];
                 }
                 148 => {
-                    e.life_cb_threshold = resolve_i(e, 0, rng);
-                    e.life_cb_sub = Some(resolve_i(e, 1, rng).max(0) as usize);
+                    // ECL_SET_LIFE_CALLBACK: index, threshold, sub.
+                    let idx = resolve_i(e, 0, rng).clamp(0, 3) as usize;
+                    e.life_cb_thresholds[idx] = resolve_i(e, 1, rng);
+                    e.life_cb_subs[idx] = resolve_i(e, 2, rng).max(0);
                 }
                 160 => {
                     let amt = resolve_i(e, 0, rng);
@@ -2187,6 +2275,7 @@ impl CombatWorld {
             for e in &mut self.enemies {
                 if e.active && e.invuln_timer == 0 {
                     e.hp -= 240;
+                    e.last_damage = 240.0;
                 }
             }
         }
@@ -2205,6 +2294,19 @@ impl CombatWorld {
         let mut out = EclStepOutputs::default();
         let anm_guard = global_anm().lock().ok();
         let mgr = anm_guard.as_deref();
+
+        // `Enemy::HandleLifeCallback` wipes every non-boss enemy when a boss
+        // life marker fires (the spell-card transition clears the field).
+        if self.enemies.iter().any(|e| e.clear_minions) {
+            for e in &mut self.enemies {
+                e.clear_minions = false;
+            }
+            for e in &mut self.enemies {
+                if !e.is_boss && e.active {
+                    e.hp = 0;
+                }
+            }
+        }
 
         self.step_ecl_timeline(dialogue_active, mgr);
 
@@ -2311,9 +2413,12 @@ impl CombatWorld {
                     }
                 }
                 Self::update_interps(e);
+                let prev_x = e.x;
+                let prev_y = e.y;
                 e.x += e.vx;
                 e.y += e.vy;
                 Self::clamp_pos(e);
+                e.delta_pos = [e.x - prev_x, e.y - prev_y, 0.0];
 
                 // `shootInterval` (`ECL_SET_SHOOT_INTERVAL`): re-fire the last
                 // pattern every N frames while the enemy is alive.
@@ -2362,7 +2467,8 @@ impl CombatWorld {
             self.enemies.retain(|e| e.is_boss);
         }
         for (sub, sx, sy, life, drop_id, sc) in out.new_enemies {
-            let enemy = Self::make_enemy(&self.enm_anm, mgr, sub, sx, sy, life, drop_id, sc);
+            let mut enemy = Self::make_enemy(&self.enm_anm, mgr, sub, sx, sy, life, drop_id, sc);
+            enemy.ecl_globals = self.ecl_globals.clone();
             self.enemies.push(enemy);
         }
         // `MAX_BULLETS` guard: the original refuses to spawn past its array
@@ -2414,6 +2520,7 @@ impl CombatWorld {
                 if damage > 0 {
                     pb.active = false;
                     e.hp -= damage;
+                    e.last_damage = damage as f32;
                     state.add_score(100);
                     state.add_cherry(20);
                     if state.add_cherry_plus(35) {
@@ -3341,17 +3448,63 @@ mod tests {
         let world = world_with_sub(Vec::new());
         let mut e = enemy_running(0);
         e.hp = 40;
-        e.life_cb_threshold = 50;
-        e.life_cb_sub = Some(0);
+        e.life_cb_thresholds[0] = 50;
+        e.life_cb_subs[0] = 0;
         e.bullet_rank_amount1 = [2, 4];
         e.shoot_interval = 30;
 
         step_enemy(&mut e, &world);
 
         assert_eq!(e.hp, 50, "life is clamped up to the callback threshold");
-        assert_eq!(e.life_cb_sub, None, "the callback fires once");
+        assert_eq!(e.life_cb_thresholds[0], -1, "the marker is consumed");
+        assert!(e.clear_minions, "the field is wiped on a life marker");
         assert_eq!(e.bullet_rank_amount1, [0, 0], "rank params reset");
         assert_eq!(e.shoot_interval, 0, "shoot interval reset");
+    }
+
+    #[test]
+    fn global_ecl_vars_are_shared_by_every_enemy() {
+        // ECL_SET_INT (4): enemy A writes global int 1 = 7, then enemy B reads
+        // the same global.
+        let world = world_with_sub(vec![ins(4, 0, 0, &[10037, 7])]);
+        let mut a = CombatWorld::make_enemy("stg1enm.anm", None, 1, 192.0, 100.0, 100, 0, 1000);
+        a.ecl_globals = world.ecl_globals.clone();
+        a.sub_id = Some(0);
+        step_enemy(&mut a, &world);
+
+        assert_eq!(
+            world.ecl_globals.lock().expect("globals").ints[0],
+            7,
+            "the global int was written"
+        );
+
+        let mut b = CombatWorld::make_enemy("stg1enm.anm", None, 1, 192.0, 100.0, 100, 0, 1000);
+        b.ecl_globals = world.ecl_globals.clone();
+        assert_eq!(
+            CombatWorld::ecl_int_var(&b, 10037, &GameState::default(), &mut Rng::new(1)),
+            7,
+            "a different enemy sees the shared global"
+        );
+    }
+
+    #[test]
+    fn boss_id_and_engine_vars_are_readable() {
+        let mut e = enemy_running(0);
+        e.boss_id = 2;
+        e.last_damage = 12.0;
+        e.delta_pos = [1.5, -2.5, 0.0];
+
+        let state = GameState::default();
+        assert_eq!(CombatWorld::ecl_int_var(&e, 10062, &state, &mut Rng::new(1)), 2);
+        assert_eq!(CombatWorld::ecl_int_var(&e, 10061, &state, &mut Rng::new(1)), 12);
+        assert_eq!(
+            CombatWorld::ecl_float_var(&e, 10063, 0.0, 0.0, &mut Rng::new(1)),
+            1.5
+        );
+        assert_eq!(
+            CombatWorld::ecl_float_var(&e, 10064, 0.0, 0.0, &mut Rng::new(1)),
+            -2.5
+        );
     }
 
     #[test]
