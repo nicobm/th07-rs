@@ -48,6 +48,44 @@ Clean `Th07.dat` is automatically prioritized over fan-patched `th07e.dat` if bo
 | Toggle Fullscreen | `F11` / `Alt+Enter` | — |
 | Instant Quit (when paused) | `Q` | — |
 
+## Implementation status
+
+This is an in-progress translation of [`some100/th07`](https://github.com/some100/th07).
+The engine (formats, game logic, stages, ECL VM, rendering queue) is written in
+safe Rust; `unsafe` is confined to the Win32/DirectSound C-ABI shims in
+`src/audio/dsound_shim.rs`, `src/audio/zwave.rs`, `src/core/chain.rs` and
+`src/core/memory.rs`, which model pointer-based APIs from the original binary.
+The code path the game actually uses for audio is the safe, pure-Rust
+`oxisound-pulse` mixer, and those shims are candidates for removal.
+
+| Area | State |
+| :--- | :--- |
+| `Th07.dat` PBG4 archive, LZSS, `.anm` v2, `.std`, `.ecl`, `.msg` parsers | complete |
+| Title / Extra / Phantasm / Practice / Replay / Result / Music Room / Options menus | complete |
+| `.std` 3D stage backdrop: position keyframes, `STD_JUMP` (instruction index + time), camera pos / look-at / up / fov interpolation with `StageEaseMode`, `STD_HALT` + `ECL_SET_SCRIPT_WAIT_TIME`, fog | complete, except the tangent/bezier camera opcodes (14–28) and `STD_BG_SCRIPT1/2` |
+| ECL enemy VM: jumps, sub calls, arithmetic, RNG, comparisons, `ECL_SET_WAIT_TIMER`, `ECL_ADD_TIME`, movement modes (`AXIS` / `POLAR` / `ORBIT`) with movement bounds, bullet/laser spawn, spellcards, life/timer callbacks, items, cherry+ | substantial |
+| Bullet engine | simplified: patterns are emitted directly from the ECL instruction; the per-bullet command list (`ECL_INIT_BULLET_CMD`, 79) and bullet rank scaling are not wired yet |
+| Effects (`ECL_SPAWN_EFFECT`), enemy trails, secondary enemy VMs (`ECL_SET_SUB_ANM`, 96/97), hitbox sizes | not translated yet |
+| Replay recording/playback, `score.dat` history, endings | partial (data + screens exist, TH07 replay bytes are not emitted) |
+
+Two hangs that made the first in-game frame freeze have been fixed:
+
+- `global_anm()` was locked for the whole combat update **and** re-locked inside
+  the ECL handler for `ECL_SET_ANM` (95). A `std::sync::Mutex` is not
+  re-entrant, so the very first enemy that changed its sprite dead-locked the
+  game loop (this is the "title screen → in-game → frozen after a second"
+  symptom). The update now takes exactly one lock per frame and passes
+  `&AnmManager` down to the VM. `combat::tests::set_anm_does_not_deadlock_the_update_loop`
+  runs the update on a watchdog so the regression cannot come back silently.
+- `std::sync::Mutex` was also re-entered in `file_system::open_path` (asset lock
+  → `read_game_file` → asset lock). It now calls `read_game_file` directly.
+
+Additionally, two unbounded loops that could freeze a frame are now bounded:
+`STD_JUMP` to an instruction index past the end of the `.std` script (that field
+is an index, not a frame number, as in `Stage.cpp`), and
+`ECL_NORMALIZE_ANGLE` on very large angles (now uses the bounded
+`AddNormalizeAngle` port instead of two unbounded `while` loops).
+
 ## Testing & Verification
 
 ```bash
@@ -55,7 +93,14 @@ cargo test
 cargo run --example list_assets -- "/path/to/TH07 ~ Perfect Cherry Blossom"
 cargo run --example verify_assets -- "/path/to/TH07 ~ Perfect Cherry Blossom"
 cargo run --example check_anm -- "/path/to/TH07 ~ Perfect Cherry Blossom" title00.anm
+cargo run --release --example verify_gameplay -- "/path/to/TH07 ~ Perfect Cherry Blossom"
 ```
+
+`TH07_TRACE_FRAMES=1 th07` prints a one-line state summary every 60 frames
+(`frame`, supervisor state, stage, enemy/bullet/item counts, fps); if a run ever
+stalls, the last line shows where. `TH07_DUMP_FRAME` / `TH07_DUMP_AT_FRAME` /
+`TH07_EXIT_AFTER_FRAMES` / `TH07_SCRIPT_KEYS` are the headless frame-capture
+knobs used by `verify_gameplay`.
 
 ## Credits
 

@@ -333,6 +333,12 @@ pub fn run_game_loop() -> Result<(), String> {
     let mut supervisor = Supervisor::new();
     supervisor.init();
 
+    // `TH07_TRACE_FRAMES=1` prints one line per second of game time. If the
+    // loop ever stalls, the last line names the exact frame/state/subsystem
+    // counts, which is the quickest way to tell a deadlock (frame stops
+    // advancing) from a slow frame (frame advances, fps collapses).
+    let trace = std::env::var_os("TH07_TRACE_FRAMES").is_some();
+
     let frame_dur = Duration::from_nanos(16_666_667);
     let mut fps_timer = Instant::now();
     let mut fps_frames = 0u32;
@@ -341,6 +347,24 @@ pub fn run_game_loop() -> Result<(), String> {
         let start = Instant::now();
         let input = crate::platform::raw_input_bits();
         supervisor.tick(input);
+
+        if trace && supervisor.frame % 60 == 0 {
+            let (enemies, bullets, items) = supervisor
+                .combat
+                .as_ref()
+                .map(|c| (c.enemies.len(), c.bullets.len(), c.items.len()))
+                .unwrap_or((0, 0, 0));
+            eprintln!(
+                "[th07] frame={} state={:?} stage={} enemies={} bullets={} items={} fps={:.1}",
+                supervisor.frame,
+                supervisor.state,
+                supervisor.game.stage,
+                enemies,
+                bullets,
+                items,
+                supervisor.fps
+            );
+        }
 
         crate::platform::begin_frame();
         crate::platform::clear(1, 0xff0d_0618);

@@ -5,7 +5,7 @@
 
 pub mod ecl_parser;
 
-use crate::anm::{draw_solid_rect, global_anm, AnmVm};
+use crate::anm::{draw_solid_rect, global_anm, AnmManager, AnmVm};
 use crate::core::Rng;
 use crate::game::{GameState, Item, ItemKind};
 use crate::player::Player;
@@ -42,6 +42,16 @@ pub struct EnemyLaser {
     pub active: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MoveMode {
+    /// `ENEMY_MOVE_AXIS`: `vx`/`vy` are integrated directly.
+    Axis,
+    /// `ENEMY_MOVE_POLAR`: `angle`/`speed` with angular velocity + acceleration.
+    Polar,
+    /// `ENEMY_MOVE_ORBIT`: circular motion around `move_interp_start_pos`.
+    Orbit,
+}
+
 #[derive(Clone, Debug)]
 pub struct Enemy {
     pub x: f32,
@@ -52,6 +62,20 @@ pub struct Enemy {
     pub angle: f32,
     pub angular_vel: f32,
     pub accel: f32,
+    /// `Enemy::moveMode` from `EnemyManager.hpp`.
+    pub move_mode: MoveMode,
+    /// `ECL_MOVE_ORBIT` state.
+    pub orbit_angle: f32,
+    pub orbit_angle_vel: f32,
+    pub orbit_radius: f32,
+    pub orbit_radial_vel: f32,
+    pub move_interp_start_pos: [f32; 3],
+    pub move_interp_timer: i32,
+    pub move_interp_start_time: i32,
+    /// `ECL_SET_MOVEMENT_BOUNDS` / `ECL_DISABLE_MOVEMENT_BOUNDS`.
+    pub has_move_bounds: bool,
+    pub lower_move_limit: [f32; 2],
+    pub upper_move_limit: [f32; 2],
     pub hp: i32,
     pub max_hp: i32,
     pub invuln_timer: i32,
@@ -65,6 +89,8 @@ pub struct Enemy {
     pub sub_id: Option<usize>,
     pub pc: usize,
     pub ecl_time: i32,
+    /// `ECL_SET_WAIT_TIMER` (45): while non-zero the ECL context time is held.
+    pub wait_timer: i32,
     pub call_stack: Vec<(usize, usize, i32)>,
     pub life_cb_threshold: i32,
     pub life_cb_sub: Option<usize>,
@@ -174,8 +200,10 @@ impl CombatWorld {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn make_enemy(
         enm_anm: &str,
+        mgr: Option<&AnmManager>,
         sub_id: usize,
         screen_x: f32,
         screen_y: f32,
@@ -184,8 +212,10 @@ impl CombatWorld {
         score_value: u64,
     ) -> Enemy {
         let mut vm = AnmVm::with_script(enm_anm, 0);
-        if let Ok(mgr) = global_anm().lock() {
-            vm.tick(&mgr);
+        // Never lock `global_anm()` here: callers already hold the frame's
+        // `AnmManager` guard (a std `Mutex` is not re-entrant).
+        if let Some(mgr) = mgr {
+            vm.tick(mgr);
         }
         Enemy {
             x: screen_x,
@@ -196,6 +226,17 @@ impl CombatWorld {
             angle: std::f32::consts::FRAC_PI_2,
             angular_vel: 0.0,
             accel: 0.0,
+            move_mode: MoveMode::Axis,
+            orbit_angle: 0.0,
+            orbit_angle_vel: 0.0,
+            orbit_radius: 0.0,
+            orbit_radial_vel: 0.0,
+            move_interp_start_pos: [screen_x, screen_y, 0.0],
+            move_interp_timer: 0,
+            move_interp_start_time: 0,
+            has_move_bounds: false,
+            lower_move_limit: [0.0, 0.0],
+            upper_move_limit: [0.0, 0.0],
             hp: life,
             max_hp: life,
             invuln_timer: 0,
@@ -209,6 +250,7 @@ impl CombatWorld {
             sub_id: Some(sub_id),
             pc: 0,
             ecl_time: 0,
+            wait_timer: 0,
             call_stack: Vec::new(),
             life_cb_threshold: 0,
             life_cb_sub: None,
@@ -242,11 +284,13 @@ impl CombatWorld {
         self.lasers.clear();
     }
 
-    fn step_ecl_timeline(&mut self, dialogue_active: bool) {
+    fn step_ecl_timeline(&mut self, dialogue_active: bool, mgr: Option<&AnmManager>) {
         if dialogue_active {
             return;
         }
-        let Some(ecl) = self.ecl.clone() else {
+        // Borrow the timeline out of `self.ecl` instead of deep-cloning the
+        // whole `.ecl` file every frame (that clone dominated the update cost).
+        let Some(ecl) = self.ecl.as_ref() else {
             return;
         };
         let Some(tl) = ecl.timelines.first() else {
@@ -278,15 +322,17 @@ impl CombatWorld {
                     } else {
                         (60, 0, 1000)
                     };
-                    self.enemies.push(Self::make_enemy(
+                    let enemy = Self::make_enemy(
                         &self.enm_anm,
+                        mgr,
                         sub_id,
                         PLAYFIELD_X + ex,
                         PLAYFIELD_Y + ey,
                         life,
                         item_drop,
                         score,
-                    ));
+                    );
+                    self.enemies.push(enemy);
                 }
                 10 => {
                     self.pending_msg = Some(i32::from(ins.arg0));
@@ -311,6 +357,26 @@ impl CombatWorld {
         }
     }
 
+    /// `Enemy::ClampPos()` — clamps to `ECL_SET_MOVEMENT_BOUNDS` when armed.
+    fn clamp_pos(e: &mut Enemy) {
+        if !e.has_move_bounds {
+            return;
+        }
+        e.x = e.x.clamp(e.lower_move_limit[0], e.upper_move_limit[0]);
+        e.y = e.y.clamp(e.lower_move_limit[1], e.upper_move_limit[1]);
+    }
+
+    /// Reads an ECL int variable slot, mirroring `EclManager::GetVarValue`.
+    fn get_int_var(e: &Enemy, var_id: i32) -> i32 {
+        if (10000..=10003).contains(&var_id) {
+            e.vars_i[(var_id - 10000) as usize]
+        } else if (10012..=10015).contains(&var_id) {
+            e.vars_i[(var_id - 10012 + 4) as usize]
+        } else {
+            0
+        }
+    }
+
     fn set_float_var(e: &mut Enemy, var_id: i32, val: f32) {
         if (10004..=10011).contains(&var_id) {
             e.vars_f[(var_id - 10004) as usize] = val;
@@ -328,16 +394,24 @@ impl CombatWorld {
     }
 
     /// Executes one frame of an enemy's `.ecl` subroutine instructions.
+    #[allow(clippy::too_many_arguments)]
     fn run_enemy_ecl(
         e: &mut Enemy,
         ecl: &EclFile,
         enm_anm: &str,
+        mgr: Option<&AnmManager>,
         player_x: f32,
         player_y: f32,
         state: &mut GameState,
         rng: &mut Rng,
         out: &mut EclStepOutputs,
     ) {
+        // `ECL_SET_WAIT_TIMER` (45) holds the context time for N frames.
+        if e.wait_timer > 0 {
+            e.wait_timer -= 1;
+            return;
+        }
+
         // Trigger life / timer callbacks
         if let Some(sub) = e.life_cb_sub {
             if e.hp <= e.life_cb_threshold {
@@ -356,7 +430,10 @@ impl CombatWorld {
             }
         }
 
-        let diff_bit = 1u8 << ((state.difficulty as u8).min(3) + 4);
+        // `g_GameManager.difficultyMask` is `1 << difficulty` and an instruction
+        // is *skipped* when the bit for the current difficulty is set
+        // (`skipInstrOnDifficulty & difficultyMask != 0`).
+        let diff_mask = 1u8 << ((state.difficulty as u8).min(3));
         let mut steps = 0usize;
 
         while steps < 48 {
@@ -381,7 +458,7 @@ impl CombatWorld {
             }
             steps += 1;
 
-            if ins.difficulty_mask != 0 && (ins.difficulty_mask & diff_bit) == 0 {
+            if ins.difficulty_mask != 0 && (ins.difficulty_mask & diff_mask) != 0 {
                 e.pc += 1;
                 continue;
             }
@@ -438,9 +515,10 @@ impl CombatWorld {
                     continue;
                 }
                 3 => {
-                    // ECL_DEC_JUMP: decrement var at arg2; jump if > 0
+                    // ECL_DEC_JUMP: decrement the int variable named by arg2;
+                    // fall through to ECL_JUMP while it stays above zero.
                     let var = ins.arg_i32(2);
-                    let cur = resolve_i(e, 2, rng) - 1;
+                    let cur = Self::get_int_var(e, var).wrapping_sub(1);
                     Self::set_int_var(e, var, cur);
                     if cur > 0 {
                         let new_time = ins.arg_i32(0);
@@ -509,13 +587,15 @@ impl CombatWorld {
                     Self::set_int_var(e, var, res);
                 }
                 17 => {
+                    // ECL_INC: increment the int variable named by arg0.
                     let var = ins.arg_i32(0);
-                    let cur = resolve_i(e, 0, rng) + 1;
+                    let cur = Self::get_int_var(e, var).wrapping_add(1);
                     Self::set_int_var(e, var, cur);
                 }
                 18 => {
+                    // ECL_DEC: decrement the int variable named by arg0.
                     let var = ins.arg_i32(0);
-                    let cur = resolve_i(e, 0, rng) - 1;
+                    let cur = Self::get_int_var(e, var).wrapping_sub(1);
                     Self::set_int_var(e, var, cur);
                 }
                 19..=23 => {
@@ -540,10 +620,22 @@ impl CombatWorld {
                     Self::set_float_var(e, var, resolve_f(e, 1, rng).cos());
                 }
                 26 => {
+                    // ECL_ATAN2: arg0 = target, then x1,y1,x2,y2
+                    // (`atan2f(v4 - v2, v3 - v1)` in `EclManager.cpp`).
                     let var = ins.arg_i32(0);
-                    let y = resolve_f(e, 1, rng);
-                    let x = resolve_f(e, 2, rng);
-                    Self::set_float_var(e, var, y.atan2(x));
+                    let x1 = resolve_f(e, 1, rng);
+                    let y1 = resolve_f(e, 2, rng);
+                    let x2 = resolve_f(e, 3, rng);
+                    let y2 = resolve_f(e, 4, rng);
+                    Self::set_float_var(e, var, (y2 - y1).atan2(x2 - x1));
+                }
+                159 => {
+                    // ECL_LERP: out = (v1 - v2) * v3 + v2
+                    let var = ins.arg_i32(0);
+                    let a = resolve_f(e, 1, rng);
+                    let b = resolve_f(e, 2, rng);
+                    let t = resolve_f(e, 3, rng);
+                    Self::set_float_var(e, var, (a - b) * t + b);
                 }
                 28 | 30 | 32 | 34 | 36 | 38 => {
                     // Int conditional jumps: arg0=a, arg1=b, arg2=time, arg3=rel
@@ -584,15 +676,26 @@ impl CombatWorld {
                     }
                 }
                 40 => {
+                    // ECL_NORMALIZE_ANGLE: `AddNormalizeAngle(v, 0.0f)`.
+                    // The bounded helper (16 iterations, like `Global.cpp`)
+                    // replaces two unbounded `while` loops that could spin
+                    // forever on a huge or infinite angle.
                     let var = ins.arg_i32(0);
-                    let mut a = resolve_f(e, 0, rng);
-                    while a > std::f32::consts::PI {
-                        a -= std::f32::consts::TAU;
-                    }
-                    while a < -std::f32::consts::PI {
-                        a += std::f32::consts::TAU;
-                    }
-                    Self::set_float_var(e, var, a);
+                    let a = resolve_f(e, 0, rng);
+                    Self::set_float_var(e, var, crate::core::zun_math::reduce_angle(a));
+                }
+                45 => {
+                    // ECL_SET_WAIT_TIMER: hold the context time for N frames.
+                    e.wait_timer = resolve_i(e, 0, rng).max(0);
+                }
+                123 => {
+                    // ECL_ADD_TIME: skip N frames of script time.
+                    let amount = resolve_i(e, 0, rng).max(0);
+                    e.ecl_time = e.ecl_time.saturating_add(amount);
+                }
+                125 => {
+                    // ECL_SET_SCRIPT_WAIT_TIME: `g_Stage.scriptWaitTime`.
+                    crate::player::stage::add_stage_script_wait(resolve_i(e, 0, rng));
                 }
                 41 => {
                     // ECL_SUB_CALL
@@ -615,42 +718,125 @@ impl CombatWorld {
                     }
                 }
                 46 => {
+                    // ECL_SET_POS (+ `ClampPos()`)
                     e.x = PLAYFIELD_X + resolve_f(e, 0, rng);
                     e.y = PLAYFIELD_Y + resolve_f(e, 1, rng);
+                    Self::clamp_pos(e);
                 }
                 47 => {
+                    // ECL_SET_AXIS_SPEED → `ENEMY_MOVE_AXIS`
                     e.vx = resolve_f(e, 0, rng);
                     e.vy = resolve_f(e, 1, rng);
+                    e.angle = e.vy.atan2(e.vx);
+                    e.move_mode = MoveMode::Axis;
                 }
                 48 => {
+                    // ECL_SET_ANGULAR_VEL → `ENEMY_MOVE_POLAR`
                     e.angular_vel = resolve_f(e, 0, rng);
+                    e.move_mode = MoveMode::Polar;
                 }
                 49 => {
+                    // ECL_SET_MOVE_SPEED → `ENEMY_MOVE_POLAR`
                     e.speed = resolve_f(e, 0, rng);
                     e.vx = e.angle.cos() * e.speed;
                     e.vy = e.angle.sin() * e.speed;
+                    e.move_mode = MoveMode::Polar;
                 }
                 50 => {
+                    // ECL_SET_MOVE_ACCEL → `ENEMY_MOVE_POLAR`
                     e.accel = resolve_f(e, 0, rng);
+                    e.move_mode = MoveMode::Polar;
+                }
+                51 => {
+                    // ECL_RAND_FLOAT_RANGE: out = rand * (max - min) + min
+                    let var = ins.arg_i32(0);
+                    let min = resolve_f(e, 1, rng);
+                    let max = resolve_f(e, 2, rng);
+                    Self::set_float_var(e, var, rng.get_random_f32_in_range(max - min) + min);
                 }
                 53 => {
+                    // ECL_MOVE_AT_PLAYER → `ENEMY_MOVE_POLAR`
                     e.angle = (player_y - e.y).atan2(player_x - e.x) + resolve_f(e, 0, rng);
                     e.speed = resolve_f(e, 1, rng);
                     e.vx = e.angle.cos() * e.speed;
                     e.vy = e.angle.sin() * e.speed;
+                    e.move_mode = MoveMode::Polar;
                 }
                 54 => {
+                    // ECL_MOVE_DIR_TIME: angle + speed → `ENEMY_MOVE_POLAR`
                     e.angle = resolve_f(e, 0, rng);
                     e.speed = resolve_f(e, 1, rng);
                     e.vx = e.angle.cos() * e.speed;
                     e.vy = e.angle.sin() * e.speed;
+                    e.move_mode = MoveMode::Polar;
                 }
                 55 => {
+                    // ECL_MOVE_POS_TIME: head for (x, y) over `duration` frames.
                     let tx = PLAYFIELD_X + resolve_f(e, 0, rng);
                     let ty = PLAYFIELD_Y + resolve_f(e, 1, rng);
-                    let dur = resolve_i(e, 3, rng).max(1) as f32;
+                    let dur = resolve_f(e, 3, rng).max(1.0);
                     e.vx = (tx - e.x) / dur;
                     e.vy = (ty - e.y) / dur;
+                    e.angle = e.vy.atan2(e.vx);
+                    e.move_mode = MoveMode::Axis;
+                }
+                56 => {
+                    // ECL_MOVE_ORBIT → `ENEMY_MOVE_ORBIT`
+                    e.move_interp_timer = resolve_i(e, 0, rng).max(0);
+                    e.move_interp_start_time = e.move_interp_timer;
+                    e.move_interp_start_pos = [
+                        PLAYFIELD_X + resolve_f(e, 1, rng),
+                        PLAYFIELD_Y + resolve_f(e, 2, rng),
+                        0.0,
+                    ];
+                    e.orbit_angle = resolve_f(e, 4, rng);
+                    e.orbit_angle_vel = resolve_f(e, 5, rng);
+                    e.orbit_radius = resolve_f(e, 6, rng);
+                    e.orbit_radial_vel = resolve_f(e, 7, rng);
+                    e.move_mode = MoveMode::Orbit;
+                }
+                57 => {
+                    // ECL_SET_ORBIT_RADIUS
+                    e.orbit_radius = resolve_f(e, 0, rng);
+                    e.orbit_radial_vel = resolve_f(e, 1, rng);
+                }
+                58 => {
+                    // ECL_SET_ORBIT_ANGLE
+                    e.orbit_angle = resolve_f(e, 0, rng);
+                    e.orbit_angle_vel = resolve_f(e, 1, rng);
+                }
+                59..=61 => {
+                    // ECL_SET_MOVE_INTERP_TIMER_{POLAR,RADIAL,INTERP}:
+                    // arm a timed movement mode (the orbit/interp timers).
+                    let frames = resolve_i(e, 0, rng).max(0);
+                    e.move_interp_timer = frames;
+                    e.move_interp_start_time = frames;
+                    e.move_mode = if ins.id == 60 {
+                        MoveMode::Orbit
+                    } else {
+                        MoveMode::Polar
+                    };
+                }
+                62 => {
+                    // ECL_SET_MOVEMENT_BOUNDS (playfield-local → screen space)
+                    e.lower_move_limit = [
+                        PLAYFIELD_X + resolve_f(e, 0, rng),
+                        PLAYFIELD_Y + resolve_f(e, 1, rng),
+                    ];
+                    e.upper_move_limit = [
+                        PLAYFIELD_X + resolve_f(e, 2, rng),
+                        PLAYFIELD_Y + resolve_f(e, 3, rng),
+                    ];
+                    e.has_move_bounds = true;
+                    Self::clamp_pos(e);
+                }
+                63 => {
+                    // ECL_DISABLE_MOVEMENT_BOUNDS
+                    e.has_move_bounds = false;
+                }
+                111 => {
+                    // ECL_SET_TIMER
+                    e.timer = resolve_i(e, 0, rng);
                 }
                 64..=72 => {
                     let sprite_type = ins.arg_i32(0).clamp(0, 15);
@@ -775,10 +961,14 @@ impl CombatWorld {
                 }
                 94 => out.remove_non_boss_enemies = true,
                 95 => {
+                    // ECL_SET_ANM: `stg{N}enm.anm` script index in arg0.
+                    // Uses the manager borrowed from `update` — never
+                    // `global_anm().lock()` (that would re-enter the frame's
+                    // own guard and deadlock the game loop).
                     let script_id = resolve_i(e, 0, rng).max(0) as u32;
                     e.vm = AnmVm::with_script(enm_anm, script_id);
-                    if let Ok(mgr) = global_anm().lock() {
-                        e.vm.tick(&mgr);
+                    if let Some(mgr) = mgr {
+                        e.vm.tick(mgr);
                     }
                 }
                 99 => {
@@ -808,7 +998,12 @@ impl CombatWorld {
                 }
                 112 => e.life_cb_threshold = resolve_i(e, 0, rng),
                 113 => e.life_cb_sub = Some(resolve_i(e, 0, rng).max(0) as usize),
-                114 => e.timer_cb_threshold = resolve_i(e, 0, rng),
+                114 => {
+                    // ECL_SET_TIMER_CALLBACK_THRESHOLD: also resets the timer
+                    // (`enemy->timer = 0`) like `EclManager.cpp`.
+                    e.timer_cb_threshold = resolve_i(e, 0, rng);
+                    e.timer = 0;
+                }
                 115 => e.timer_cb_sub = Some(resolve_i(e, 0, rng).max(0) as usize),
                 119 | 124 | 154 => {
                     let kind = if ins.id == 154 {
@@ -886,56 +1081,93 @@ impl CombatWorld {
             }
         }
 
-        self.step_ecl_timeline(dialogue_active);
-
-        let ecl_opt = self.ecl.clone();
-        let enm_anm = self.enm_anm.clone();
+        // Exactly ONE `global_anm()` lock for the whole frame. `run_enemy_ecl`,
+        // `make_enemy` and `AnmVm::tick` all borrow this guard: taking the
+        // manager lock again inside them re-enters a non-reentrant std::Mutex
+        // and hangs the loop on the first `ECL_SET_ANM` (95) instruction.
         let mut out = EclStepOutputs::default();
         let anm_guard = global_anm().lock().ok();
+        let mgr = anm_guard.as_deref();
 
-        for e in &mut self.enemies {
-            if !e.active {
-                continue;
-            }
-            e.timer += 1;
-            if e.invuln_timer > 0 {
-                e.invuln_timer -= 1;
-            }
-            if let Some(ref ecl) = ecl_opt {
-                Self::run_enemy_ecl(
-                    e,
-                    ecl,
-                    &enm_anm,
-                    player.x,
-                    player.y,
-                    state,
-                    &mut self.rng,
-                    &mut out,
-                );
-            }
-            if let Some(ref mgr) = anm_guard {
-                e.vm.tick(mgr);
-            }
+        self.step_ecl_timeline(dialogue_active, mgr);
 
-            if e.angular_vel != 0.0 || e.accel != 0.0 {
-                e.angle += e.angular_vel;
-                e.speed = (e.speed + e.accel).clamp(-10.0, 10.0);
-                e.vx = e.angle.cos() * e.speed;
-                e.vy = e.angle.sin() * e.speed;
-            }
-            e.x += e.vx;
-            e.y += e.vy;
+        {
+            // Borrow the ECL script without deep-cloning it every frame.
+            let Self {
+                enemies,
+                ecl,
+                enm_anm,
+                rng,
+                ..
+            } = self;
+            for e in enemies.iter_mut() {
+                if !e.active {
+                    continue;
+                }
+                e.timer += 1;
+                if e.invuln_timer > 0 {
+                    e.invuln_timer -= 1;
+                }
+                if let Some(ecl) = ecl.as_ref() {
+                    Self::run_enemy_ecl(
+                        e,
+                        ecl,
+                        enm_anm.as_str(),
+                        mgr,
+                        player.x,
+                        player.y,
+                        state,
+                        rng,
+                        &mut out,
+                    );
+                }
+                if let Some(mgr) = mgr {
+                    e.vm.tick(mgr);
+                }
 
-            if !e.is_boss
-                && (e.y > PLAYFIELD_Y + PLAYFIELD_H + 40.0
-                    || e.y < PLAYFIELD_Y - 80.0
-                    || e.x < PLAYFIELD_X - 64.0
-                    || e.x > PLAYFIELD_X + PLAYFIELD_W + 64.0)
-            {
-                e.active = false;
+                // `EclManager.cpp` movement block, keyed by `Enemy::moveMode`.
+                match e.move_mode {
+                    MoveMode::Axis => {}
+                    MoveMode::Polar => {
+                        e.angle =
+                            crate::core::zun_math::reduce_angle(e.angle + e.angular_vel);
+                        e.speed += e.accel;
+                        e.vx = e.angle.cos() * e.speed;
+                        e.vy = e.angle.sin() * e.speed;
+                    }
+                    MoveMode::Orbit => {
+                        e.orbit_angle =
+                            crate::core::zun_math::reduce_angle(e.orbit_angle + e.orbit_angle_vel);
+                        e.orbit_radius += e.orbit_radial_vel;
+                        let tx = e.move_interp_start_pos[0]
+                            + e.orbit_angle.cos() * e.orbit_radius;
+                        let ty = e.move_interp_start_pos[1]
+                            + e.orbit_angle.sin() * e.orbit_radius;
+                        e.vx = tx - e.x;
+                        e.vy = ty - e.y;
+                        e.angle = e.vy.atan2(e.vx);
+                        if e.move_interp_start_time > 0 {
+                            e.move_interp_timer -= 1;
+                            if e.move_interp_timer <= 0 {
+                                e.move_mode = MoveMode::Axis;
+                            }
+                        }
+                    }
+                }
+                e.x += e.vx;
+                e.y += e.vy;
+                Self::clamp_pos(e);
+
+                if !e.is_boss
+                    && (e.y > PLAYFIELD_Y + PLAYFIELD_H + 40.0
+                        || e.y < PLAYFIELD_Y - 80.0
+                        || e.x < PLAYFIELD_X - 64.0
+                        || e.x > PLAYFIELD_X + PLAYFIELD_W + 64.0)
+                {
+                    e.active = false;
+                }
             }
         }
-        drop(anm_guard);
 
         if let Some(spawn_items) = out.clear_bullets {
             if spawn_items {
@@ -951,12 +1183,13 @@ impl CombatWorld {
             self.enemies.retain(|e| e.is_boss);
         }
         for (sub, sx, sy, life, drop_id, sc) in out.new_enemies {
-            self.enemies
-                .push(Self::make_enemy(&self.enm_anm, sub, sx, sy, life, drop_id, sc));
+            let enemy = Self::make_enemy(&self.enm_anm, mgr, sub, sx, sy, life, drop_id, sc);
+            self.enemies.push(enemy);
         }
         self.bullets.extend(out.new_bullets);
         self.lasers.extend(out.new_lasers);
         self.items.extend(out.new_items);
+        drop(anm_guard);
 
         // Homing & player bullet hits
         for pb in &mut player.bullets {
@@ -1308,6 +1541,63 @@ impl CombatWorld {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::combat::ecl_parser::EclInstr;
+    use crate::game::{Difficulty, ShotType};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// Builds a synthetic `EclInstr` whose 32-bit little-endian `args` are `args`.
+    fn ins(id: i16, time: u32, byte_offset: usize, args: &[i32]) -> EclInstr {
+        let mut bytes = Vec::with_capacity(args.len() * 4);
+        for a in args {
+            bytes.extend_from_slice(&a.to_le_bytes());
+        }
+        EclInstr {
+            byte_offset,
+            time,
+            id,
+            size: 12,
+            difficulty_mask: 0,
+            param_mask: 0,
+            args: bytes,
+        }
+    }
+
+    fn world_with_sub(sub: Vec<EclInstr>) -> CombatWorld {
+        let mut world = CombatWorld::new(1);
+        world.enemies.clear();
+        world.ecl = Some(EclFile {
+            sub_count: 1,
+            timeline_count: 0,
+            timelines: Vec::new(),
+            subs: vec![sub],
+        });
+        world
+    }
+
+    fn enemy_running(sub_id: usize) -> Enemy {
+        let mut e = CombatWorld::make_enemy("stg1enm.anm", None, 1, 192.0, 100.0, 100, 0, 1000);
+        e.sub_id = Some(sub_id);
+        e
+    }
+
+    fn step_enemy(e: &mut Enemy, world: &CombatWorld) {
+        let ecl = world.ecl.as_ref().expect("synthetic ecl");
+        let mut state = GameState::default();
+        let mut rng = Rng::new(1);
+        let mut out = EclStepOutputs::default();
+        CombatWorld::run_enemy_ecl(
+            e,
+            ecl,
+            "stg1enm.anm",
+            None,
+            0.0,
+            0.0,
+            &mut state,
+            &mut rng,
+            &mut out,
+        );
+    }
 
     #[test]
     fn laser_segment_distance_check() {
@@ -1315,5 +1605,195 @@ mod tests {
         assert!(d_on < 0.001);
         let d_off = point_to_segment_dist_sq(50.0, 20.0, 0.0, 10.0, 100.0, 10.0);
         assert!((d_off - 100.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn inc_and_dec_operate_on_the_named_variable() {
+        // ECL_SET_INT var1 = 5, then INC INC DEC, mirroring
+        // `*GET_INT_PTR(enemy, 0) += 1` in `EclManager.cpp`.
+        let world = world_with_sub(vec![
+            ins(4, 0, 0, &[10000, 5]),
+            ins(17, 0, 12, &[10000]),
+            ins(17, 0, 24, &[10000]),
+            ins(18, 0, 36, &[10000]),
+        ]);
+        let mut e = enemy_running(0);
+        step_enemy(&mut e, &world);
+        assert_eq!(e.vars_i[0], 6);
+    }
+
+    #[test]
+    fn dec_jump_loops_until_the_counter_hits_zero() {
+        // var1 = 3, then ECL_DEC_JUMP back onto itself (relative offset 0).
+        let world = world_with_sub(vec![
+            ins(3, 0, 0, &[0, 0, 10000]),
+            ins(1, 0, 12, &[]), // ECL_UNIMP: deactivate
+        ]);
+        let mut e = enemy_running(0);
+        e.vars_i[0] = 3;
+        step_enemy(&mut e, &world);
+        assert_eq!(e.vars_i[0], 0);
+        assert!(
+            !e.active,
+            "DEC_JUMP should fall through to the next instruction"
+        );
+    }
+
+    #[test]
+    fn skip_instr_on_difficulty_matches_gamemanager_difficulty_mask() {
+        let mut skipped = ins(4, 0, 0, &[10000, 7]);
+        skipped.difficulty_mask = 1 << (Difficulty::Normal as u8);
+
+        let ecl = world_with_sub(vec![skipped.clone()]);
+        let mut e = enemy_running(0);
+        let mut state = GameState::new(Difficulty::Normal, ShotType::ReimuA, 1, false);
+        let mut rng = Rng::new(1);
+        let mut out = EclStepOutputs::default();
+        CombatWorld::run_enemy_ecl(
+            &mut e,
+            ecl.ecl.as_ref().unwrap(),
+            "stg1enm.anm",
+            None,
+            0.0,
+            0.0,
+            &mut state,
+            &mut rng,
+            &mut out,
+        );
+        assert_eq!(
+            e.vars_i[0], 0,
+            "instruction marked for Normal must be skipped"
+        );
+
+        // The same instruction still runs on Easy.
+        let ecl = world_with_sub(vec![skipped]);
+        let mut e = enemy_running(0);
+        let mut state = GameState::new(Difficulty::Easy, ShotType::ReimuA, 1, false);
+        CombatWorld::run_enemy_ecl(
+            &mut e,
+            ecl.ecl.as_ref().unwrap(),
+            "stg1enm.anm",
+            None,
+            0.0,
+            0.0,
+            &mut state,
+            &mut rng,
+            &mut out,
+        );
+        assert_eq!(e.vars_i[0], 7);
+    }
+
+    #[test]
+    fn wait_timer_holds_ecl_time() {
+        let world = world_with_sub(vec![ins(45, 0, 0, &[2])]);
+        let mut e = enemy_running(0);
+        step_enemy(&mut e, &world);
+        assert_eq!(e.wait_timer, 2, "ECL_SET_WAIT_TIMER arms the hold");
+        assert_eq!(e.ecl_time, 1);
+
+        // The next two frames are held: `ecl_time` stays put.
+        step_enemy(&mut e, &world);
+        assert_eq!(e.wait_timer, 1);
+        assert_eq!(e.ecl_time, 1, "wait timer must hold the context time");
+
+        step_enemy(&mut e, &world);
+        assert_eq!(e.wait_timer, 0);
+        assert_eq!(e.ecl_time, 1);
+
+        step_enemy(&mut e, &world);
+        assert_eq!(e.ecl_time, 2);
+    }
+
+    #[test]
+    fn orbit_mode_moves_toward_the_orbit_target() {
+        let mut world = world_with_sub(Vec::new());
+        let mut e = enemy_running(0);
+        e.sub_id = None;
+        e.move_mode = MoveMode::Orbit;
+        e.move_interp_start_pos = [192.0, 200.0, 0.0];
+        e.orbit_angle = 0.0;
+        e.orbit_angle_vel = 0.0;
+        e.orbit_radius = 50.0;
+        e.orbit_radial_vel = 0.0;
+        e.move_interp_start_time = 0;
+        e.x = 192.0;
+        e.y = 200.0;
+        world.enemies.push(e);
+
+        let mut player = Player::new(ShotType::ReimuA);
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+
+        let e = &world.enemies[0];
+        assert!(e.x > 192.0, "orbit target is +50 on x, so the enemy moves right");
+        assert!((e.y - 200.0).abs() < 0.01, "y should not change at angle 0");
+    }
+
+    #[test]
+    fn movement_bounds_clamp_the_enemy() {
+        let world_ins = vec![
+            ins(
+                62,
+                0,
+                0,
+                &[
+                    100.0f32.to_bits() as i32,
+                    100.0f32.to_bits() as i32,
+                    200.0f32.to_bits() as i32,
+                    200.0f32.to_bits() as i32,
+                ],
+            ),
+            ins(47, 0, 12, &[40.0f32.to_bits() as i32, 0]),
+        ];
+        let mut world = world_with_sub(world_ins);
+        let mut e = enemy_running(0);
+        e.x = 150.0;
+        e.y = 100.0; // above the lower y bound
+        world.enemies.push(e);
+
+        let mut player = Player::new(ShotType::ReimuA);
+        let mut state = GameState::default();
+        for _ in 0..3 {
+            world.update(&mut player, &mut state, false, false);
+        }
+        let e = &world.enemies[0];
+        assert!(e.y >= PLAYFIELD_Y + 100.0 - 0.001, "lower bound must clamp y");
+        assert!(
+            e.x <= PLAYFIELD_X + 200.0 + 0.001,
+            "upper bound must clamp x (got {})",
+            e.x
+        );
+    }
+
+    /// `ECL_SET_ANM` (95) used to re-lock `global_anm()` while `update` already
+    /// held it, which deadlocked the whole game on the first enemy that set a
+    /// sprite (in-game froze ~1s after the stage started). This test drives
+    /// `update` on a watchdog timer: if the manager lock is ever taken twice on
+    /// one thread again, it fails instead of hanging silently.
+    #[test]
+    fn set_anm_does_not_deadlock_the_update_loop() {
+        let mut world = world_with_sub(vec![ins(95, 0, 0, &[3])]);
+        world.enemies.push(enemy_running(0));
+
+        let (tx, rx) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let mut player = Player::new(ShotType::ReimuA);
+            let mut state = GameState::default();
+            for _ in 0..3 {
+                world.update(&mut player, &mut state, false, false);
+            }
+            let _ = tx.send(world.enemies[0].vm.script_id);
+        });
+
+        match rx.recv_timeout(Duration::from_secs(10)) {
+            Ok(script_id) => {
+                assert_eq!(script_id, 3, "ECL_SET_ANM should select script 3");
+                handle.join().expect("update thread panicked");
+            }
+            Err(_) => panic!(
+                "combat update deadlocked: global_anm() locked twice on one thread \
+                 (non-reentrant std::sync::Mutex)"
+            ),
+        }
     }
 }

@@ -39,6 +39,8 @@ pub struct Stage {
     pub quad_vms: Vec<AnmVm>,
     pub script_frame: i32,
     pub script_idx: usize,
+    /// `StdRawInstr`-driven script reached `STD_HALT`.
+    pub script_halted: bool,
     pub stage_pos: [f32; 3],
     pub pos_start: [f32; 3],
     pub pos_end: [f32; 3],
@@ -49,6 +51,8 @@ pub struct Stage {
     pub cam_end: CamState,
     pub cam_timers: [i32; 4],
     pub cam_timers_max: [i32; 4],
+    /// `StageEaseMode` per interpolated channel (pos, look-at, up, fov).
+    pub cam_ease: [i32; 4],
     pub fog_color: u32,
     pub fog_near: f32,
     pub fog_far: f32,
@@ -57,6 +61,20 @@ pub struct Stage {
     pub fog_timer: i32,
     pub fog_duration: i32,
     pub scroll: f32,
+}
+
+/// `g_Stage.scriptWaitTime` (`ECL_SET_SCRIPT_WAIT_TIME`, opcode 125). The
+/// combat VM arms it and the stage script consumes it at `STD_HALT`.
+static STAGE_SCRIPT_WAIT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// Adds to `g_Stage.scriptWaitTime` (`ECL_SET_SCRIPT_WAIT_TIME`).
+pub fn add_stage_script_wait(amount: i32) {
+    STAGE_SCRIPT_WAIT.fetch_add(amount, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Consumes `g_Stage.scriptWaitTime`, returning the accumulated value.
+fn take_stage_script_wait() -> i32 {
+    STAGE_SCRIPT_WAIT.swap(0, std::sync::atomic::Ordering::Relaxed)
 }
 
 impl Stage {
@@ -108,6 +126,7 @@ impl Stage {
             quad_vms,
             script_frame: 0,
             script_idx: 0,
+            script_halted: false,
             stage_pos: [0.0; 3],
             pos_start: [0.0; 3],
             pos_end: [0.0; 3],
@@ -118,6 +137,7 @@ impl Stage {
             cam_end: CamState::default(),
             cam_timers: [0; 4],
             cam_timers_max: [0; 4],
+            cam_ease: [0; 4],
             fog_color: 0xff14_1c34,
             fog_near: 200.0,
             fog_far: 900.0,
@@ -133,11 +153,22 @@ impl Stage {
     }
 
     fn step_script(&mut self) {
+        if self.script_halted {
+            return;
+        }
         let Some(sf) = &self.std_file else {
             return;
         };
         let mut halted = false;
+        // Defensive budget: a malformed jump (`STD_JUMP` to an index past the
+        // end of the script) would otherwise re-scan from index 0 forever.
+        let mut executed = 0usize;
+        let budget = sf.script.len().saturating_add(64);
         while self.script_idx < sf.script.len() {
+            executed += 1;
+            if executed > budget {
+                break;
+            }
             let ins = &sf.script[self.script_idx];
             if ins.frame > self.script_frame {
                 break;
@@ -188,56 +219,91 @@ impl Stage {
                     }
                 }
                 3 => {
-                    halted = true;
-                    break;
+                    // STD_HALT: `ECL_SET_SCRIPT_WAIT_TIME` may defer the halt
+                    // by one frame (`Stage.cpp`): the wait is consumed instead.
+                    if take_stage_script_wait() != 0 {
+                        // Keep the script running next frame.
+                    } else {
+                        self.script_halted = true;
+                        halted = true;
+                        break;
+                    }
                 }
                 4 => {
-                    // STD_JUMP: jump to frame
-                    let target_frame = ins.arg_i32(0);
-                    self.script_frame = target_frame;
-                    self.script_idx = sf
-                        .script
-                        .iter()
-                        .position(|n| n.frame >= target_frame)
-                        .unwrap_or(0);
+                    // STD_JUMP: `args[0]` is the new instruction index and
+                    // `args[1]` the new script time (`Stage.cpp`).
+                    let target_idx = ins.arg_i32(0).max(0) as usize;
+                    self.script_frame = ins.arg_i32(1);
+                    self.cam_timers_max[0] = 0;
+                    if target_idx < sf.script.len() {
+                        self.script_idx = target_idx;
+                    } else {
+                        // Out-of-range jump: stop instead of restarting the
+                        // whole script (that used to loop forever).
+                        self.script_halted = true;
+                        halted = true;
+                        break;
+                    }
                     continue;
                 }
                 5 => {
                     // STD_CAM_POS
-                    self.cam.pos = [ins.arg_f32(0), ins.arg_f32(1), ins.arg_f32(2)];
+                    self.cam_start.pos = self.cam_end.pos;
+                    self.cam_end.pos = [ins.arg_f32(0), ins.arg_f32(1), ins.arg_f32(2)];
+                    if self.cam_timers_max[0] == 0 {
+                        self.cam.pos = self.cam_end.pos;
+                    }
                 }
                 6 => {
-                    // STD_CAM_POS_INTERP
+                    // STD_CAM_POS_INTERP: duration, ease mode
                     self.cam_timers_max[0] = ins.arg_i32(0).max(1);
                     self.cam_timers[0] = 0;
-                    self.cam_start.pos = self.cam.pos;
-                    if let Some(n) = sf.script[self.script_idx + 1..].iter().find(|n| n.opcode == 5) {
-                        self.cam_end.pos = [n.arg_f32(0), n.arg_f32(1), n.arg_f32(2)];
-                    }
+                    self.cam_ease[0] = ins.arg_i32(1);
                 }
                 7 => {
                     // STD_CAM_LOOKAT (direction vector in TH07)
-                    self.cam.look_at = [ins.arg_f32(0), ins.arg_f32(1), ins.arg_f32(2)];
+                    self.cam_start.look_at = self.cam_end.look_at;
+                    self.cam_end.look_at = [ins.arg_f32(0), ins.arg_f32(1), ins.arg_f32(2)];
+                    if self.cam_timers_max[1] == 0 {
+                        self.cam.look_at = self.cam_end.look_at;
+                    }
                 }
                 8 => {
                     // STD_CAM_LOOKAT_INTERP
                     self.cam_timers_max[1] = ins.arg_i32(0).max(1);
                     self.cam_timers[1] = 0;
-                    self.cam_start.look_at = self.cam.look_at;
-                    if let Some(n) = sf.script[self.script_idx + 1..].iter().find(|n| n.opcode == 7) {
-                        self.cam_end.look_at = [n.arg_f32(0), n.arg_f32(1), n.arg_f32(2)];
-                    }
+                    self.cam_ease[1] = ins.arg_i32(1);
                 }
                 9 => {
                     // STD_CAM_UP
-                    self.cam.up = [ins.arg_f32(0), ins.arg_f32(1), ins.arg_f32(2)];
+                    self.cam_start.up = self.cam_end.up;
+                    self.cam_end.up = [ins.arg_f32(0), ins.arg_f32(1), ins.arg_f32(2)];
+                    if self.cam_timers_max[2] == 0 {
+                        self.cam.up = self.cam_end.up;
+                    }
+                }
+                10 => {
+                    // STD_CAM_UP_INTERP
+                    self.cam_timers_max[2] = ins.arg_i32(0).max(1);
+                    self.cam_timers[2] = 0;
+                    self.cam_ease[2] = ins.arg_i32(1);
                 }
                 11 => {
                     // STD_CAM_FOV
-                    let fov = ins.arg_f32(0);
-                    if fov > 0.05 && fov < 3.0 {
-                        self.cam.fov = fov;
+                    self.cam_start.fov = self.cam_end.fov;
+                    self.cam_end.fov = ins.arg_f32(0);
+                    if self.cam_timers_max[3] == 0 {
+                        self.cam.fov = self.cam_end.fov;
                     }
+                }
+                12 => {
+                    // STD_CAM_FOV_INTERP
+                    self.cam_timers_max[3] = ins.arg_i32(0).max(1);
+                    self.cam_timers[3] = 0;
+                    self.cam_ease[3] = ins.arg_i32(1);
+                }
+                13 => {
+                    // STD_COLOR: backdrop tint, unused by this renderer.
                 }
                 _ => {}
             }
@@ -245,6 +311,34 @@ impl Stage {
         }
         if !halted {
             self.script_frame += 1;
+        }
+    }
+
+    /// `StageEaseMode` applied to the normalized interpolation factor.
+    fn ease_t(mode: i32, t: f32) -> f32 {
+        match mode {
+            1 => {
+                let u = 1.0 - t;
+                1.0 - u * u
+            }
+            2 => {
+                let u = 1.0 - t;
+                1.0 - u * u * u
+            }
+            3 => {
+                let u = 1.0 - t;
+                1.0 - u * u * u * u
+            }
+            4 => t * t,
+            5 => t * t * t,
+            6 => t * t * t * t,
+            _ => t,
+        }
+    }
+
+    fn lerp3(out: &mut [f32; 3], start: &[f32; 3], end: &[f32; 3], t: f32) {
+        for i in 0..3 {
+            out[i] = start[i] + (end[i] - start[i]) * t;
         }
     }
 
@@ -262,26 +356,34 @@ impl Stage {
             }
         }
 
-        // Interpolate camera pos/lookAt
-        if self.cam_timers_max[0] > 0 {
-            self.cam_timers[0] += 1;
-            let t = (self.cam_timers[0] as f32 / self.cam_timers_max[0] as f32).clamp(0.0, 1.0);
-            for i in 0..3 {
-                self.cam.pos[i] = self.cam_start.pos[i] + (self.cam_end.pos[i] - self.cam_start.pos[i]) * t;
+        // Interpolate every camera channel (`UpdateScriptAndCamera`):
+        // 0 = pos, 1 = look-at, 2 = up, 3 = fov, each with its `StageEaseMode`.
+        for idx in 0..4usize {
+            let max = self.cam_timers_max[idx];
+            if max == 0 {
+                continue;
             }
-            if self.cam_timers[0] >= self.cam_timers_max[0] {
-                self.cam_timers_max[0] = 0;
-            }
-        }
-        if self.cam_timers_max[1] > 0 {
-            self.cam_timers[1] += 1;
-            let t = (self.cam_timers[1] as f32 / self.cam_timers_max[1] as f32).clamp(0.0, 1.0);
-            for i in 0..3 {
-                self.cam.look_at[i] =
-                    self.cam_start.look_at[i] + (self.cam_end.look_at[i] - self.cam_start.look_at[i]) * t;
-            }
-            if self.cam_timers[1] >= self.cam_timers_max[1] {
-                self.cam_timers_max[1] = 0;
+            let t = if self.cam_timers[idx] < max {
+                self.cam_timers[idx] += 1;
+                self.cam_timers[idx] as f32 / max as f32
+            } else {
+                self.cam_timers[idx] = max;
+                self.cam_timers_max[idx] = 0;
+                1.0
+            };
+            let t = Self::ease_t(self.cam_ease[idx], t);
+            match idx {
+                0 => Self::lerp3(&mut self.cam.pos, &self.cam_start.pos, &self.cam_end.pos, t),
+                1 => Self::lerp3(
+                    &mut self.cam.look_at,
+                    &self.cam_start.look_at,
+                    &self.cam_end.look_at,
+                    t,
+                ),
+                2 => Self::lerp3(&mut self.cam.up, &self.cam_start.up, &self.cam_end.up, t),
+                _ => {
+                    self.cam.fov = self.cam_start.fov + (self.cam_end.fov - self.cam_start.fov) * t;
+                }
             }
         }
 
@@ -499,5 +601,82 @@ impl Stage {
         }
 
         drew_any
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::player::std_parser::{StdFile, StdInstr};
+
+    fn synth_std(script: Vec<StdInstr>) -> StdFile {
+        StdFile {
+            stage_name: "test".to_owned(),
+            bgm_names: Default::default(),
+            bgm_paths: Default::default(),
+            quad_count: 0,
+            objects: Vec::new(),
+            instances: Vec::new(),
+            script,
+        }
+    }
+
+    /// A `STD_JUMP` to an out-of-range instruction index used to reset
+    /// `script_idx` to 0 and re-run the whole script (including the jump)
+    /// forever inside one frame, which froze the game.
+    #[test]
+    fn out_of_range_jump_halts_instead_of_restarting() {
+        let mut stage = Stage::load(1);
+        stage.std_file = Some(synth_std(vec![StdInstr {
+            frame: 0,
+            opcode: 4, // STD_JUMP
+            size: 12,
+            args: [999_999, 0, 0],
+        }]));
+        stage.script_idx = 0;
+        stage.script_frame = 0;
+        stage.script_halted = false;
+
+        stage.step_script();
+        assert!(stage.script_halted, "the script must halt, not restart");
+
+        // Repeated updates stay halted instead of re-running the jump.
+        stage.update();
+        assert!(stage.script_halted);
+        assert_eq!(stage.script_idx, 0);
+    }
+
+    /// `STD_JUMP` carries an instruction index and the new script time, not a
+    /// frame number (`Stage.cpp`).
+    #[test]
+    fn jump_uses_instruction_index_and_time() {
+        let mut stage = Stage::load(1);
+        stage.std_file = Some(synth_std(vec![
+            StdInstr {
+                frame: 0,
+                opcode: 4, // STD_JUMP → index 2, time 5
+                size: 12,
+                args: [2, 5, 0],
+            },
+            StdInstr {
+                frame: 0,
+                opcode: 13, // STD_COLOR (ignored)
+                size: 12,
+                args: [0, 0, 0],
+            },
+            StdInstr {
+                frame: 5,
+                opcode: 13,
+                size: 12,
+                args: [0, 0, 0],
+            },
+        ]));
+        stage.script_idx = 0;
+        stage.script_frame = 0;
+        stage.script_halted = false;
+
+        stage.step_script();
+        assert_eq!(stage.script_idx, 3, "jump lands after the target instruction");
+        assert_eq!(stage.script_frame, 6, "script time restarts at args[1]");
     }
 }

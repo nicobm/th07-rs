@@ -242,11 +242,15 @@ thread_local! {
 pub mod file_system {
     use crate::compat::BOOL;
 
-    /// The game reads loose files from disk; PBG3 archives are opened through
-    /// `Pbg3Archive` instead.
+    /// The game reads loose files from disk; PBG4 archives are opened through
+    /// `Pbg4Archive` instead.
+    ///
+    /// Note: `assets::read_game_file` takes the global asset lock itself, so
+    /// this must **not** wrap it in `with_assets` (that would re-enter a
+    /// non-reentrant `std::sync::Mutex` and deadlock).
     #[must_use]
     pub fn open_path(filepath: &str, _is_external_resource: BOOL) -> Option<Vec<u8>> {
-        crate::assets::with_assets(|assets| assets.open(filepath)).flatten()
+        crate::assets::read_game_file(filepath).ok()
     }
 
     pub fn write_data_to_file(path: &str, data: &[u8]) -> i32 {
