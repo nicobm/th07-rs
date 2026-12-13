@@ -60,6 +60,14 @@ pub struct AnmVm {
     pub additive: bool,
     pub visible: bool,
     pub finished: bool,
+    /// `AnmVm::isStopped`: `ANM_STOP` / `ANM_STOP_HIDE` halted the script but a
+    /// pending interrupt can still revive it (see [`AnmVm::tick`]).
+    pub stopped: bool,
+    /// `AnmVm::pendingInterrupt`: `ECL_SET_PRIMARY_VM_INTERRUPT` (128) and
+    /// `ECL_SET_VM_INTERRUPT` (129) arm a jump to `ANM_INTERRUPT_LABEL` (21).
+    pub pending_interrupt: i32,
+    /// `AnmVm::waitTimer`: `ANM_WAIT` (79) pauses the script for N frames.
+    pub wait_timer: i32,
     pub vars_i: [i32; 6],
     pub vars_f: [f32; 4],
 }
@@ -83,6 +91,9 @@ impl Default for AnmVm {
             additive: false,
             visible: true,
             finished: false,
+            stopped: false,
+            pending_interrupt: 0,
+            wait_timer: 0,
             vars_i: [0; 6],
             vars_f: [0.0; 4],
         }
@@ -117,8 +128,16 @@ impl AnmVm {
         }
         if let Some(anm) = mgr.get(&self.anm_key) {
             if let Some(instrs) = anm.scripts.get(&self.script_id) {
+                // `ExecuteScript` handles a pending interrupt first, even on a
+                // stopped VM (`ANM_STOP` + `ECL_SET_VM_INTERRUPT`).
+                if self.pending_interrupt != 0 {
+                    self.handle_interrupt(instrs);
+                    if self.finished {
+                        return;
+                    }
+                }
                 let mut steps = 0usize;
-                while self.pc < instrs.len() && steps < 64 {
+                while !self.stopped && self.pc < instrs.len() && steps < 64 {
                     let ins = &instrs[self.pc];
                     if i32::from(ins.time) > self.time {
                         break;
@@ -130,24 +149,59 @@ impl AnmVm {
                             self.finished = true;
                             return;
                         }
-                        2 | 20 => {
+                        2 => {
+                            // ANM_EXIT: the script is gone for good.
                             self.finished = true;
                             return;
                         }
-                        23 => {
-                            self.visible = false;
-                            self.finished = true;
-                            return;
+                        20 | 23 => {
+                            // ANM_STOP / ANM_STOP_HIDE: halt the script, but a
+                            // pending interrupt can still revive it.
+                            if ins.opcode == 23 {
+                                self.visible = false;
+                            }
+                            if self.pending_interrupt == 0 {
+                                self.stopped = true;
+                                break;
+                            }
+                            self.handle_interrupt(instrs);
+                            if self.stopped || self.finished {
+                                break;
+                            }
+                            continue;
                         }
                         3 => {
                             self.active_sprite_id = ins.arg_i32(0);
                             self.visible = true;
                         }
                         4 => {
-                            // ANM_JUMP: loop back to start of script for repeating animations
-                            self.pc = 0;
-                            self.time = 0;
-                            break;
+                            // ANM_JUMP: jump to byte offset args[0] and script
+                            // time args[1] (relative to the script start).
+                            let target = ins.arg_i32(0).max(0) as usize;
+                            let time = ins.arg_i32(1);
+                            self.goto_offset(instrs, target, time);
+                            continue;
+                        }
+                        5 => {
+                            // ANM_DEC_JUMP: decrement the int variable args[0];
+                            // jump to args[1] / time args[2] while it stays > 0.
+                            let var = ins.arg_i32(0);
+                            let is_var = (ins.flags & 1) != 0;
+                            let value = if is_var {
+                                let v = self.anm_var_value(var).wrapping_sub(1);
+                                self.anm_set_int_var(var, v);
+                                v
+                            } else {
+                                // `GET_INT_PTR` returns the instruction argument
+                                // itself when the mask bit is clear.
+                                var.wrapping_sub(1)
+                            };
+                            if value > 0 {
+                                let target = ins.arg_i32(1).max(0) as usize;
+                                let time = ins.arg_i32(2);
+                                self.goto_offset(instrs, target, time);
+                                continue;
+                            }
                         }
                         6 => {
                             self.pos = [ins.arg_f32(0), ins.arg_f32(1), ins.arg_f32(2)];
@@ -182,6 +236,20 @@ impl AnmVm {
                         26 => self.uv_scroll[0] = ins.arg_f32(0),
                         27 => self.uv_scroll[1] = ins.arg_f32(0),
                         28 => self.visible = ins.arg_i32(0) != 0,
+                        79 => {
+                            // ANM_WAIT: hold the script for N frames (`goto stop`
+                            // keeps the clock from advancing while it waits).
+                            if self.wait_timer == 0 {
+                                self.wait_timer = self.anm_int_arg(ins, 0);
+                            } else {
+                                self.wait_timer -= 1;
+                            }
+                            if self.wait_timer > 0 {
+                                self.time -= 1;
+                                break;
+                            }
+                            self.wait_timer = 0;
+                        }
                         80 => self.uv_scroll_vel[0] = ins.arg_f32(0),
                         81 => self.uv_scroll_vel[1] = ins.arg_f32(0),
                         _ => {}
@@ -198,6 +266,76 @@ impl AnmVm {
         self.uv_scroll[0] += self.uv_scroll_vel[0];
         self.uv_scroll[1] += self.uv_scroll_vel[1];
         self.time += 1;
+    }
+
+    /// `AnmVm::GetVarValue`: resolve an ANM int argument (`10000..=10009`).
+    fn anm_var_value(&self, id: i32) -> i32 {
+        match id {
+            10000..=10003 => self.vars_i[(id - 10000) as usize],
+            10004..=10007 => self.vars_f[(id - 10004) as usize] as i32,
+            10008 | 10009 => self.vars_i[(id - 10008 + 4) as usize],
+            other => other,
+        }
+    }
+
+    /// `GET_INT_VALUE(idx)`: args[idx], or its resolved variable value when the
+    /// instruction's flag bit `idx` is set.
+    fn anm_int_arg(&self, ins: &AnmInstr, idx: usize) -> i32 {
+        let raw = ins.arg_i32(idx);
+        if (ins.flags & (1 << idx)) == 0 {
+            raw
+        } else {
+            self.anm_var_value(raw)
+        }
+    }
+
+    /// `*GET_INT_PTR(id)`: write an ANM int variable (`GetVar` only supports the
+    /// two int banks, like the original).
+    fn anm_set_int_var(&mut self, id: i32, value: i32) {
+        match id {
+            10000..=10003 => self.vars_i[(id - 10000) as usize] = value,
+            10008 | 10009 => self.vars_i[(id - 10008 + 4) as usize] = value,
+            _ => {}
+        }
+    }
+
+    /// `currentInstruction = beginningOfScript + offset` + `currentTimeInScript = time`.
+    fn goto_offset(&mut self, instrs: &[AnmInstr], target: usize, time: i32) {
+        self.pc = instrs
+            .iter()
+            .position(|ins| ins.offset >= target)
+            .unwrap_or(instrs.len());
+        self.time = time;
+    }
+
+    /// `AnmManager::ExecuteScript`'s `handle_interrupt` block: jump to the
+    /// `ANM_INTERRUPT_LABEL` (21) whose argument matches `pending_interrupt`,
+    /// falling back to the `0xffffffff` default label.
+    fn handle_interrupt(&mut self, instrs: &[AnmInstr]) {
+        let pending = self.pending_interrupt;
+        self.pending_interrupt = 0;
+        self.stopped = false;
+        let mut found = None;
+        let mut fallback = None;
+        for (i, ins) in instrs.iter().enumerate() {
+            if ins.opcode == -1 {
+                break;
+            }
+            if ins.opcode == 21 {
+                if ins.arg_i32(0) == pending {
+                    found = Some(i);
+                    break;
+                }
+                if ins.arg_i32(0) == -1 {
+                    fallback = Some(i);
+                }
+            }
+        }
+        if let Some(i) = found.or(fallback) {
+            self.pc = i + 1;
+            self.time = instrs.get(i + 1).map_or(0, |next| i32::from(next.time));
+            self.visible = true;
+        }
     }
 }
 
@@ -695,4 +833,164 @@ pub fn draw_solid_rect(x: f32, y: f32, w: f32, h: f32, color: u32, additive: boo
 pub fn global_anm() -> &'static Mutex<AnmManager> {
     static ANM: OnceLock<Mutex<AnmManager>> = OnceLock::new();
     ANM.get_or_init(|| Mutex::new(AnmManager::new()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn instr_at(offset: usize, flags: u16, opcode: i16, time: i16, args: &[i32]) -> AnmInstr {
+        let mut bytes = Vec::new();
+        for a in args {
+            bytes.extend_from_slice(&a.to_le_bytes());
+        }
+        AnmInstr {
+            opcode,
+            size: 8 + bytes.len() as u16,
+            time,
+            flags,
+            offset,
+            args: bytes,
+        }
+    }
+
+    fn instr(opcode: i16, time: i16, args: &[i32]) -> AnmInstr {
+        instr_at(0, 0, opcode, time, args)
+    }
+
+    /// A manager holding one synthetic `.anm` whose script 0 is `script`.
+    fn manager_with_script(script: Vec<AnmInstr>) -> AnmManager {
+        let mut mgr = AnmManager::new();
+        let mut anm = LoadedAnm {
+            name: "test.anm".to_owned(),
+            sprites: HashMap::new(),
+            scripts: HashMap::new(),
+            entries: Vec::new(),
+            texture_ids: Vec::new(),
+        };
+        anm.scripts.insert(0, script);
+        mgr.loaded.insert("test.anm".to_owned(), anm);
+        mgr
+    }
+
+    #[test]
+    fn stop_freezes_until_a_pending_interrupt() {
+        let mgr = manager_with_script(vec![
+            instr(3, 0, &[7]),  // ANM_SET_ACTIVE_SPRITE 7
+            instr(20, 0, &[]),  // ANM_STOP
+            instr(21, 0, &[5]), // ANM_INTERRUPT_LABEL 5
+            instr(3, 0, &[9]),  // sprite 9 after the label
+        ]);
+        let mut vm = AnmVm::with_script("test.anm", 0);
+        vm.tick(&mgr);
+        assert_eq!(vm.active_sprite_id, 7);
+        assert!(vm.stopped, "ANM_STOP freezes the script");
+        assert!(!vm.finished, "a stopped VM can still be revived");
+
+        vm.pending_interrupt = 5;
+        vm.tick(&mgr);
+        assert!(!vm.stopped, "the interrupt resumes the script");
+        assert_eq!(vm.active_sprite_id, 9);
+        assert_eq!(vm.pending_interrupt, 0);
+    }
+
+    #[test]
+    fn interrupt_falls_back_to_the_default_label() {
+        let mgr = manager_with_script(vec![
+            instr(20, 0, &[]),     // ANM_STOP
+            instr(21, 0, &[-1]),   // default interrupt label
+            instr(3, 0, &[4]),     // sprite 4
+        ]);
+        let mut vm = AnmVm::with_script("test.anm", 0);
+        vm.tick(&mgr);
+        assert!(vm.stopped);
+
+        vm.pending_interrupt = 3; // no label 3 -> default label
+        vm.tick(&mgr);
+        assert_eq!(vm.active_sprite_id, 4);
+    }
+
+    #[test]
+    fn interrupt_does_not_revive_an_exited_vm() {
+        let mgr = manager_with_script(vec![
+            instr(2, 0, &[]),     // ANM_EXIT
+            instr(21, 0, &[5]),   // label 5
+            instr(3, 0, &[9]),
+        ]);
+        let mut vm = AnmVm::with_script("test.anm", 0);
+        vm.tick(&mgr);
+        assert!(vm.finished);
+
+        vm.pending_interrupt = 5;
+        vm.tick(&mgr);
+        assert!(vm.finished, "ANM_EXIT is terminal (`currentInstruction = NULL`)");
+        assert_eq!(vm.active_sprite_id, -1);
+    }
+
+    #[test]
+    fn interrupt_without_a_label_leaves_the_vm_stopped() {
+        let mgr = manager_with_script(vec![instr(20, 0, &[])]);
+        let mut vm = AnmVm::with_script("test.anm", 0);
+        vm.tick(&mgr);
+        assert!(vm.stopped);
+
+        vm.pending_interrupt = 3;
+        vm.tick(&mgr);
+        assert_eq!(vm.pending_interrupt, 0, "the request is consumed");
+        assert!(vm.stopped, "no label -> re-executing ANM_STOP keeps it stopped");
+    }
+
+    #[test]
+    fn anm_jump_uses_the_byte_offset_and_time() {
+        // Sizes: sprite (1 arg) = 12 bytes, JUMP (2 args) = 16 bytes, so the
+        // third instruction lives at offset 28.
+        let mgr = manager_with_script(vec![
+            instr_at(0, 0, 3, 0, &[1]),      // sprite 1
+            instr_at(12, 0, 4, 0, &[28, 0]), // ANM_JUMP to offset 28, script time 0
+            instr_at(28, 0, 3, 5, &[2]),     // sprite 2 at script time 5
+        ]);
+        let mut vm = AnmVm::with_script("test.anm", 0);
+        vm.tick(&mgr);
+        assert_eq!(vm.active_sprite_id, 1, "sprite 2 is not due yet");
+        assert_eq!(vm.pc, 2, "the jump landed on the instruction at offset 28");
+        assert_eq!(vm.time, 1, "the jump resets the script clock to args[1]");
+
+        for _ in 0..5 {
+            vm.tick(&mgr);
+        }
+        assert_eq!(vm.active_sprite_id, 2, "sprite 2 runs once time reaches 5");
+    }
+
+    #[test]
+    fn anm_dec_jump_loops_while_the_counter_is_positive() {
+        // sprite (12 bytes) then DEC_JUMP (3 args = 20 bytes) back to offset 0.
+        let mgr = manager_with_script(vec![
+            instr_at(0, 0, 3, 0, &[1]),
+            instr_at(12, 1, 5, 0, &[10000, 0, 0]), // flags bit 0: args[0] is a var
+        ]);
+        let mut vm = AnmVm::with_script("test.anm", 0);
+        vm.vars_i[0] = 2;
+        vm.tick(&mgr);
+        assert_eq!(vm.vars_i[0], 0, "the loop ran until the counter hit zero");
+        assert_eq!(vm.active_sprite_id, 1);
+        assert_eq!(vm.pc, 2, "control falls past DEC_JUMP when the counter ends");
+    }
+
+    #[test]
+    fn anm_wait_pauses_the_script_for_n_frames() {
+        let mgr = manager_with_script(vec![
+            instr_at(0, 0, 79, 0, &[2]), // ANM_WAIT 2
+            instr_at(12, 0, 3, 0, &[5]), // sprite 5
+        ]);
+        let mut vm = AnmVm::with_script("test.anm", 0);
+        vm.tick(&mgr);
+        assert_eq!(vm.active_sprite_id, -1, "the wait holds the script");
+        assert_eq!(vm.pc, 0);
+        vm.tick(&mgr);
+        assert_eq!(vm.active_sprite_id, -1);
+        vm.tick(&mgr);
+        assert_eq!(vm.active_sprite_id, 5, "the script resumes after the wait");
+        assert_eq!(vm.wait_timer, 0);
+    }
 }

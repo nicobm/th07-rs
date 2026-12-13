@@ -19,6 +19,9 @@ pub struct AnmInstr {
     pub size: u16,
     pub time: i16,
     pub flags: u16,
+    /// Byte offset inside the script stream: `ANM_JUMP` / `ANM_DEC_JUMP` targets
+    /// are relative to `beginningOfScript` (`AnmManager::ExecuteScript`).
+    pub offset: usize,
     pub args: Vec<u8>,
 }
 
@@ -379,6 +382,7 @@ impl AnmFile {
                         size,
                         time,
                         flags,
+                        offset: pc,
                         args,
                     });
                     if opcode == -1 || opcode == 1 || opcode == 2 || opcode == 20 || opcode == 23 {

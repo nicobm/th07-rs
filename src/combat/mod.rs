@@ -2533,6 +2533,19 @@ impl CombatWorld {
                     // ECL_SET_VM_AUTO_ROTATE (`args[0].b[0]`)
                     e.vm_auto_rotate = (ins.arg_i32(0) & 0xff) != 0;
                 }
+                128 => {
+                    // ECL_SET_PRIMARY_VM_INTERRUPT
+                    e.vm.pending_interrupt = resolve_i(e, 0, rng);
+                }
+                129 => {
+                    // ECL_SET_VM_INTERRUPT: raw slot index, 16-bit interrupt id
+                    // (`enemy->vms[args[0]].pendingInterrupt`).
+                    let slot = ins.arg_i32(0).clamp(0, 1) as usize;
+                    let value = (ins.arg_i32(1) & 0xffff) as u16 as i16 as i32;
+                    if let Some(vm) = &mut e.sub_vms[slot] {
+                        vm.pending_interrupt = value;
+                    }
+                }
                 130 => e.no_stack_ret = (ins.arg_i32(0) & 0xff) != 0,
                 132 => e.has_no_collision = (ins.arg_i32(0) & 0xff) != 0,
                 133 => {
@@ -4574,6 +4587,23 @@ mod tests {
             close(e.vars_f[1], angle.sin() * 10.0),
             "y component was {}",
             e.vars_f[1]
+        );
+    }
+
+    #[test]
+    fn set_vm_interrupts_write_the_anm_vms() {
+        let world = world_with_subs(vec![vec![
+            ins(128, 0, 0, &[7]),
+            ins(129, 0, 12, &[1, 9]),
+        ]]);
+        let mut e = enemy_running(0);
+        e.sub_vms[1] = Some(AnmVm::with_script("stg1enm.anm", 3));
+        step_enemy(&mut e, &world);
+        assert_eq!(e.vm.pending_interrupt, 7, "128 targets the primary VM");
+        assert_eq!(
+            e.sub_vms[1].as_ref().unwrap().pending_interrupt,
+            9,
+            "129 targets vms[args[0]]"
         );
     }
 
