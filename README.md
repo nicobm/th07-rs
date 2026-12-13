@@ -74,7 +74,8 @@ The code path the game actually uses for audio is the safe, pure-Rust
 | Enemy trails | `ECL_SET_TRAIL` (138): 96-node history of position/velocity/angle, history-keeping OOB despawn, trail hitboxes every 6th node with the `flags & 2` taper and the `flags & 16` head-hide; the ribbon itself is approximated with sprite ghosts every `trailNodeStep` nodes (no triangle-strip mesh yet) | partial |
 | EX instruction table (`EnemyEclInstr.cpp`) | `ECL_RUN_EX_INS` (121) / `ECL_SET_EX_INS` (122) dispatch with a persistent per-frame call, plus EX 0 (`SetPosToBoss`), 1 (`AliceCurveBullets`), 3 (no-op), 4 (`DespawnLargeBulletAndSavePos`) and 5 (`CopyMainBossMovement`); the sprite-swap / laser-reflection / `ScreenEffect` / game-speed / music-fade entries (2, 6–23) are explicit no-ops because the port does not model their bullet internals yet | partial |
 | Secondary enemy ANM VMs (`ECL_SET_SUB_ANM`, 96) | `Enemy::vms[2]` slots run their own ANM scripts next to the primary sprite (`vms[0]` rotates with the enemy, `vms[1]` counter-rotates) and are cleared when the script ends or `arg1 = -1` |
-| Replay recording/playback, `score.dat` history, endings | partial (data + screens exist, TH07 replay bytes are not emitted) |
+| Replay format | byte-exact `T7RP`: `ReplayHeader`/`ReplayData`/stage blocks, rolling-key obfuscation, `0x3f000318` checksum, LZSS body, `parse_replay` validation and `serialize_replay` layout; recording/playback driving the game loop is not wired yet | partial |
+| Replay recording/playback wiring, `score.dat` history, endings | partial (data + screens exist, TH07 replay bytes are parsed/serialized but not recorded or played back in-game) |
 
 Two hangs that made the first in-game frame freeze have been fixed:
 

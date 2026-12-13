@@ -3,8 +3,8 @@
 
 use th07::pbg4::{compress, decompress, PBG4_MAGIC};
 use th07::replay::{
-    compute_replay_checksum, decrypt_replay_payload, encrypt_replay_payload, ReplayHeader,
-    Th07Config, CFG_SIZE, REPLAY_HEADER_SIZE, REPLAY_MAGIC,
+    decrypt_replay_payload, encrypt_replay_payload, replay_checksum, ReplayHeader, Th07Config,
+    CFG_SIZE, REPLAY_HEADER_SIZE, REPLAY_MAGIC,
 };
 use th07::sound::{ThBgmFormat, THBGM_FMT_RECORD_SIZE};
 
@@ -41,13 +41,14 @@ fn th07_cfg_roundtrip_exact_56_bytes() {
 #[test]
 fn replay_obfuscation_and_checksum() {
     let orig = b"T7RP Stage 1 Perfect Cherry Blossom".to_vec();
-    let csum = compute_replay_checksum(&orig);
+    let header = [0u8; REPLAY_HEADER_SIZE];
+    let csum = replay_checksum(&header, &orig);
     let mut buf = orig.clone();
     encrypt_replay_payload(&mut buf, 0x3c);
     assert_ne!(buf, orig);
     decrypt_replay_payload(&mut buf, 0x3c);
     assert_eq!(buf, orig);
-    assert_eq!(compute_replay_checksum(&buf), csum);
+    assert_eq!(replay_checksum(&header, &buf), csum);
 }
 
 #[test]
