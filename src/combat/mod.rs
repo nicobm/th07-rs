@@ -18,6 +18,30 @@ pub use ecl_parser::EclFile;
 /// script cannot grow the bullet vector without bound.
 const MAX_BULLETS: usize = 2048;
 
+/// `BulletCommand` from `BulletManager.hpp`: a per-bullet movement command
+/// added by `ECL_INIT_BULLET_CMD` (79).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BulletCommand {
+    pub speed: f32,
+    pub angle: f32,
+    pub duration: i32,
+    pub loop_count: i32,
+    pub kind: u32,
+    pub flag: i32,
+}
+
+/// `BulletCommandState`: runtime state for one of the five command slots.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BulletCmdState {
+    pub timer: i32,
+    pub speed: f32,
+    pub angle: f32,
+    pub vec: [f32; 2],
+    pub duration: i32,
+    pub max_times: i32,
+    pub min_times: i32,
+}
+
 #[derive(Clone, Debug)]
 pub struct EnemyBullet {
     pub x: f32,
@@ -25,11 +49,23 @@ pub struct EnemyBullet {
     pub vx: f32,
     pub vy: f32,
     pub angle: f32,
+    /// `Bullet::speed` (kept in sync by the command handlers).
+    pub speed: f32,
     pub radius: f32,
     pub sprite_id: i32,
     pub color: u32,
     pub grazed: bool,
     pub active: bool,
+    /// `Bullet::commands` copied from `enemy->bulletProps.commands`.
+    pub commands: [BulletCommand; 6],
+    pub cmd_states: [BulletCmdState; 5],
+    pub cur_cmd: usize,
+    /// `Bullet::exFlags` — currently active command bits.
+    pub ex_flags: u32,
+    /// `Bullet::moreFlags` — the pattern's `flags` argument.
+    pub more_flags: u32,
+    /// `Bullet::spawnDelay`: frames the bullet stays inert and uncollidable.
+    pub spawn_delay: i32,
 }
 
 #[derive(Clone, Debug)]
@@ -50,7 +86,7 @@ pub struct EnemyLaser {
 /// Evaluated `EnemyBulletShooter` (`bulletProps` in the original): the
 /// parameters of the last bullet pattern, kept on the enemy so that
 /// `ECL_SET_SHOOT_INTERVAL` can re-fire it every N frames.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct BulletProps {
     pub sprite_id: i32,
     pub radius: f32,
@@ -62,6 +98,10 @@ pub struct BulletProps {
     pub angle1: f32,
     pub angle2: f32,
     pub aim_mode: i16,
+    /// `EnemyBulletShooter::flags` — gating for the per-bullet commands.
+    pub flags: u32,
+    /// `EnemyBulletShooter::commands`, filled by `ECL_INIT_BULLET_CMD` (79).
+    pub commands: [BulletCommand; 6],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -145,6 +185,11 @@ pub struct Enemy {
     pub death_cb_sub: Option<usize>,
     pub vars_i: [i32; 8],
     pub vars_f: [f32; 8],
+    /// `ECL_VAR_LOCAL_INT3_*` / `ECL_VAR_LOCAL_FLOAT3_*` banks.
+    pub vars_i3: [i32; 4],
+    pub vars_f3: [f32; 4],
+    /// `Enemy::moveInterp` (`ECL_VAR_MOVE_INTERP_TARGET_*`).
+    pub move_interp: [f32; 3],
     pub vm: AnmVm,
     pub active: bool,
 }
@@ -321,6 +366,9 @@ impl CombatWorld {
             death_cb_sub: None,
             vars_i: [0; 8],
             vars_f: [0.0; 8],
+            vars_i3: [0; 4],
+            vars_f3: [0.0; 4],
+            move_interp: [0.0; 3],
             vm,
             active: true,
         }
@@ -412,10 +460,26 @@ impl CombatWorld {
     }
 
     fn set_int_var(e: &mut Enemy, var_id: i32, val: i32) {
-        if (10000..=10003).contains(&var_id) {
-            e.vars_i[(var_id - 10000) as usize] = val;
-        } else if (10012..=10015).contains(&var_id) {
-            e.vars_i[(var_id - 10012 + 4) as usize] = val;
+        match var_id {
+            10000..=10003 => e.vars_i[(var_id - 10000) as usize] = val,
+            10012..=10015 => e.vars_i[(var_id - 10012 + 4) as usize] = val,
+            10029..=10032 => e.vars_i3[(var_id - 10029) as usize] = val,
+            // Engine variables (`EclManager::GetVar` returns these fields).
+            10025 => e.timer = val,
+            10027 => e.hp = val,
+            _ => {}
+        }
+    }
+
+    /// `EclManager::GetVarValue` for the int bank / engine int variables.
+    fn get_int_var_value(e: &Enemy, var_id: i32) -> i32 {
+        match var_id {
+            10000..=10003 => e.vars_i[(var_id - 10000) as usize],
+            10012..=10015 => e.vars_i[(var_id - 10012 + 4) as usize],
+            10029..=10032 => e.vars_i3[(var_id - 10029) as usize],
+            10025 => e.timer,
+            10027 => e.hp,
+            other => other,
         }
     }
 
@@ -424,9 +488,10 @@ impl CombatWorld {
         match var_id {
             10000..=10003 => e.vars_i[(var_id - 10000) as usize],
             10012..=10015 => e.vars_i[(var_id - 10012 + 4) as usize],
+            10029..=10032 => e.vars_i3[(var_id - 10029) as usize],
             10016 => state.difficulty as i32,
             10017 => state.rank,
-            10025 => e.ecl_time,
+            10025 => e.timer,
             10027 => e.hp,
             10028 => state.shot_type as i32,
             10055 => i32::from(rng.get_random_u16()),
@@ -438,6 +503,7 @@ impl CombatWorld {
     fn ecl_float_var(e: &Enemy, var_id: i32, player_x: f32, player_y: f32, rng: &mut Rng) -> f32 {
         match var_id {
             10004..=10011 => e.vars_f[(var_id - 10004) as usize],
+            10033..=10036 => e.vars_f3[(var_id - 10033) as usize],
             10018 => e.x - PLAYFIELD_X,
             10019 => e.y - PLAYFIELD_Y,
             10021 => player_x - PLAYFIELD_X,
@@ -446,6 +512,12 @@ impl CombatWorld {
             10026 => ((player_x - e.x).powi(2) + (player_y - e.y).powi(2)).sqrt(),
             10045 => e.angle,
             10047 => e.speed,
+            10050 => e.move_interp_start_pos[0] - PLAYFIELD_X,
+            10051 => e.move_interp_start_pos[1] - PLAYFIELD_Y,
+            10052 => e.move_interp_start_pos[2],
+            10057 => e.move_interp[0] - PLAYFIELD_X,
+            10058 => e.move_interp[1] - PLAYFIELD_Y,
+            10059 => e.move_interp[2],
             10060 => rng.get_random_f32() * std::f32::consts::TAU - std::f32::consts::PI,
             other => f32::from_bits(other as u32),
         }
@@ -562,6 +634,7 @@ impl CombatWorld {
         let mut speed2 = Self::masked_float(e, ins, 4, 5, player_x, player_y, rng);
         let angle1 = Self::masked_float(e, ins, 5, 6, player_x, player_y, rng);
         let angle2 = Self::masked_float(e, ins, 6, 7, player_x, player_y, rng);
+        let flags = ins.arg_i32(7) as u32;
 
         // `if (!g_EnemyManager.spellcardInfo.isActive)` — the global spellcard
         // flag is approximated by "this enemy declared a spellcard".
@@ -620,11 +693,163 @@ impl CombatWorld {
             angle1,
             angle2,
             aim_mode: ins.id - 64,
+            flags,
+            // The original writes only these fields into the persistent
+            // `enemy->bulletProps`; `commands` set by `ECL_INIT_BULLET_CMD`
+            // survive until the enemy is re-initialised.
+            commands: e
+                .bullet_props
+                .map_or([BulletCommand::default(); 6], |p| p.commands),
         };
         // The original keeps the evaluated props on the enemy so that
         // `ECL_SET_SHOOT_INTERVAL` can replay the pattern later.
         e.bullet_props = Some(props);
         Self::emit_bullet_props(e, &props, player_x, player_y, rng, out);
+    }
+
+    /// `Bullet::RunCommands`: activates at most one pending command (the
+    /// original `goto next` is only used for type `0x2000`).
+    fn run_bullet_commands(b: &mut EnemyBullet) {
+        loop {
+            if b.cur_cmd >= b.commands.len() {
+                return;
+            }
+            let cmd = b.commands[b.cur_cmd];
+            if cmd.kind == 0 {
+                return;
+            }
+            if cmd.flag == 0 && b.ex_flags != 0 {
+                return;
+            }
+            if (b.more_flags & cmd.kind) == 0 {
+                b.cur_cmd += 1;
+                continue;
+            }
+            match cmd.kind {
+                1 => {
+                    b.ex_flags |= 1;
+                    b.cmd_states[0] = BulletCmdState::default();
+                }
+                0x10 => {
+                    b.ex_flags |= 0x10;
+                    let angle = if cmd.angle > -990.0 { cmd.angle } else { b.angle };
+                    b.cmd_states[1] = BulletCmdState {
+                        speed: cmd.speed,
+                        angle,
+                        vec: [angle.cos() * cmd.speed, angle.sin() * cmd.speed],
+                        duration: cmd.duration,
+                        ..Default::default()
+                    };
+                }
+                0x20 => {
+                    b.ex_flags |= 0x20;
+                    b.cmd_states[2] = BulletCmdState {
+                        speed: cmd.speed,
+                        angle: cmd.angle,
+                        duration: cmd.duration,
+                        ..Default::default()
+                    };
+                }
+                0x40 | 0x80 | 0x100 => {
+                    b.ex_flags |= cmd.kind;
+                    let fallback_speed = b.speed;
+                    b.cmd_states[3] = BulletCmdState {
+                        // ZUN quirk: the command's `speed` becomes the state's
+                        // angle, and vice versa.
+                        angle: cmd.speed,
+                        speed: if cmd.angle > -999.0 {
+                            cmd.angle
+                        } else {
+                            fallback_speed
+                        },
+                        duration: cmd.duration,
+                        max_times: cmd.loop_count,
+                        ..Default::default()
+                    };
+                }
+                0x2000 => {
+                    b.spawn_delay = cmd.duration;
+                }
+                _ => {}
+            }
+            b.cur_cmd += 1;
+            return;
+        }
+    }
+
+    /// Per-frame command handlers from `BulletManager.cpp`.
+    fn update_bullet_commands(b: &mut EnemyBullet, player_x: f32, player_y: f32) {
+        // 1: burst speed (the spawn "pop").
+        if b.ex_flags & 1 != 0 {
+            if b.cmd_states[0].timer <= 16 {
+                let boost = 5.0 - b.cmd_states[0].timer as f32 * 5.0 / 16.0;
+                let speed = b.speed + boost;
+                b.vx = b.angle.cos() * speed;
+                b.vy = b.angle.sin() * speed;
+            } else {
+                b.ex_flags ^= 1;
+            }
+            b.cmd_states[0].timer += 1;
+        }
+
+        // 0x10: accelerate toward a target velocity.
+        if b.ex_flags & 0x10 != 0 {
+            if b.cmd_states[1].timer >= b.cmd_states[1].duration {
+                b.ex_flags &= !0x10;
+            } else {
+                b.vx += b.cmd_states[1].vec[0];
+                b.vy += b.cmd_states[1].vec[1];
+                if b.vx.abs() > 0.0001 || b.vy.abs() > 0.0001 {
+                    b.angle = b.vy.atan2(b.vx);
+                }
+            }
+            b.cmd_states[1].timer += 1;
+        }
+
+        // 0x20: angular acceleration / deceleration.
+        if b.ex_flags & 0x20 != 0 {
+            if b.cmd_states[2].timer >= b.cmd_states[2].duration {
+                b.ex_flags &= !0x20;
+            } else {
+                b.angle = crate::core::zun_math::reduce_angle(b.angle + b.cmd_states[2].angle);
+                b.speed += b.cmd_states[2].speed;
+                b.vx = b.angle.cos() * b.speed;
+                b.vy = b.angle.sin() * b.speed;
+            }
+            b.cmd_states[2].timer += 1;
+        }
+
+        // 0x40 relative / 0x100 absolute / 0x80 aim-at-player direction
+        // changes, each with the resume-speed ramp.
+        for (flag, mode) in [(0x40u32, 0u8), (0x100, 1u8), (0x80, 2u8)] {
+            if b.ex_flags & flag == 0 {
+                continue;
+            }
+            let duration = b.cmd_states[3].duration.max(1);
+            let step_speed;
+            if b.cmd_states[3].timer >= b.cmd_states[3].duration {
+                b.cmd_states[3].min_times += 1;
+                if b.cmd_states[3].min_times >= b.cmd_states[3].max_times {
+                    b.ex_flags &= !flag;
+                }
+                b.angle = match mode {
+                    0 => crate::core::zun_math::reduce_angle(b.angle + b.cmd_states[3].angle),
+                    1 => b.cmd_states[3].angle,
+                    _ => crate::core::zun_math::reduce_angle(
+                        (player_y - b.y).atan2(player_x - b.x) + b.cmd_states[3].angle,
+                    ),
+                };
+                b.speed = b.cmd_states[3].speed;
+                step_speed = b.speed;
+                b.cmd_states[3].timer = 0;
+            } else {
+                step_speed =
+                    b.speed - b.cmd_states[3].timer as f32 * b.speed / duration as f32;
+            }
+            b.vx = b.angle.cos() * step_speed;
+            b.vy = b.angle.sin() * step_speed;
+            b.cmd_states[3].timer += 1;
+        }
     }
 
     /// `SpawnBulletPattern` + `SpawnSingleBullet`: emits the bullets of an
@@ -710,18 +935,29 @@ impl CombatWorld {
                     }
                 }
 
-                out.new_bullets.push(EnemyBullet {
+                let mut bullet = EnemyBullet {
                     x: origin_x,
                     y: origin_y,
                     vx: angle.cos() * speed,
                     vy: angle.sin() * speed,
                     angle: crate::core::zun_math::reduce_angle(angle),
+                    speed,
                     radius: props.radius,
                     sprite_id: props.sprite_id,
                     color: props.color,
                     grazed: false,
                     active: true,
-                });
+                    commands: props.commands,
+                    cmd_states: [BulletCmdState::default(); 5],
+                    cur_cmd: 0,
+                    ex_flags: 0,
+                    more_flags: props.flags,
+                    spawn_delay: 0,
+                };
+                // `SpawnSingleBullet` runs the command list right after the
+                // bullet is initialised.
+                Self::run_bullet_commands(&mut bullet);
+                out.new_bullets.push(bullet);
             }
         }
     }
@@ -735,20 +971,29 @@ impl CombatWorld {
         e.y = e.y.clamp(e.lower_move_limit[1], e.upper_move_limit[1]);
     }
 
-    /// Reads an ECL int variable slot, mirroring `EclManager::GetVarValue`.
-    fn get_int_var(e: &Enemy, var_id: i32) -> i32 {
-        if (10000..=10003).contains(&var_id) {
-            e.vars_i[(var_id - 10000) as usize]
-        } else if (10012..=10015).contains(&var_id) {
-            e.vars_i[(var_id - 10012 + 4) as usize]
-        } else {
-            0
-        }
-    }
-
+    /// Writes an ECL float variable, including the engine fields that
+    /// `EclManager::GetFloatVar` exposes (position is playfield-local there,
+    /// so the playfield offset is applied here).
     fn set_float_var(e: &mut Enemy, var_id: i32, val: f32) {
-        if (10004..=10011).contains(&var_id) {
-            e.vars_f[(var_id - 10004) as usize] = val;
+        match var_id {
+            10004..=10011 => e.vars_f[(var_id - 10004) as usize] = val,
+            10033..=10036 => e.vars_f3[(var_id - 10033) as usize] = val,
+            10018 => e.x = PLAYFIELD_X + val,
+            10019 => e.y = PLAYFIELD_Y + val,
+            10045 => e.angle = val,
+            10046 => e.angular_vel = val,
+            10047 => e.speed = val,
+            10048 => e.accel = val,
+            10049 => e.orbit_radius = val,
+            10050 => e.move_interp_start_pos[0] = PLAYFIELD_X + val,
+            10051 => e.move_interp_start_pos[1] = PLAYFIELD_Y + val,
+            10052 => e.move_interp_start_pos[2] = val,
+            10053 => e.orbit_angle = val,
+            10054 => e.orbit_angle_vel = val,
+            10057 => e.move_interp[0] = PLAYFIELD_X + val,
+            10058 => e.move_interp[1] = PLAYFIELD_Y + val,
+            10059 => e.move_interp[2] = val,
+            _ => {}
         }
     }
 
@@ -871,7 +1116,7 @@ impl CombatWorld {
                     // ECL_DEC_JUMP: decrement the int variable named by arg2;
                     // fall through to ECL_JUMP while it stays above zero.
                     let var = ins.arg_i32(2);
-                    let cur = Self::get_int_var(e, var).wrapping_sub(1);
+                    let cur = Self::get_int_var_value(e, var).wrapping_sub(1);
                     Self::set_int_var(e, var, cur);
                     if cur > 0 {
                         let new_time = ins.arg_i32(0);
@@ -942,13 +1187,13 @@ impl CombatWorld {
                 17 => {
                     // ECL_INC: increment the int variable named by arg0.
                     let var = ins.arg_i32(0);
-                    let cur = Self::get_int_var(e, var).wrapping_add(1);
+                    let cur = Self::get_int_var_value(e, var).wrapping_add(1);
                     Self::set_int_var(e, var, cur);
                 }
                 18 => {
                     // ECL_DEC: decrement the int variable named by arg0.
                     let var = ins.arg_i32(0);
-                    let cur = Self::get_int_var(e, var).wrapping_sub(1);
+                    let cur = Self::get_int_var_value(e, var).wrapping_sub(1);
                     Self::set_int_var(e, var, cur);
                 }
                 19..=23 => {
@@ -1229,6 +1474,27 @@ impl CombatWorld {
                         resolve_f(e, 0, rng),
                         resolve_f(e, 1, rng),
                     ];
+                }
+                79 => {
+                    // ECL_INIT_BULLET_CMD: fill one of the six command slots of
+                    // the persistent `enemy->bulletProps`.
+                    let idx = resolve_i(e, 0, rng).clamp(0, 5) as usize;
+                    let kind = resolve_i(e, 1, rng).max(0) as u32;
+                    let flag = resolve_i(e, 2, rng);
+                    let duration = resolve_i(e, 3, rng);
+                    let loop_count = resolve_i(e, 4, rng);
+                    let speed = resolve_f(e, 5, rng);
+                    let angle = resolve_f(e, 6, rng);
+                    let mut props = e.bullet_props.unwrap_or_default();
+                    props.commands[idx] = BulletCommand {
+                        speed,
+                        angle,
+                        duration,
+                        loop_count,
+                        kind,
+                        flag,
+                    };
+                    e.bullet_props = Some(props);
                 }
                 131 => {
                     // ECL_SET_BULLET_RANK_PARAMS
@@ -1696,8 +1962,19 @@ impl CombatWorld {
             if !b.active {
                 continue;
             }
+            // Per-bullet commands (`ECL_INIT_BULLET_CMD`): activate the next
+            // pending command, then run whichever handlers are active.
+            Self::run_bullet_commands(b);
+            Self::update_bullet_commands(b, player.x, player.y);
+            if b.spawn_delay > 0 {
+                b.spawn_delay -= 1;
+            }
             b.x += b.vx;
             b.y += b.vy;
+            if b.spawn_delay > 0 {
+                // `spawnDelay` bullets are inert: no bounds cull, no collision.
+                continue;
+            }
             if b.x < PLAYFIELD_X - 16.0
                 || b.x > PLAYFIELD_X + PLAYFIELD_W + 16.0
                 || b.y < PLAYFIELD_Y - 16.0
@@ -2463,6 +2740,97 @@ mod tests {
         assert_eq!(e.life_cb_sub, None, "the callback fires once");
         assert_eq!(e.bullet_rank_amount1, [0, 0], "rank params reset");
         assert_eq!(e.shoot_interval, 0, "shoot interval reset");
+    }
+
+    #[test]
+    fn bullet_angle_accel_command_turns_the_bullet() {
+        // ECL_INIT_BULLET_CMD slot 0: type 0x20 (angle accel), duration 300,
+        // no speed delta, +0.05 rad/frame.
+        let init_cmd = ins(
+            79,
+            0,
+            0,
+            &[
+                0,
+                0x20,
+                0,
+                300,
+                0,
+                0.0f32.to_bits() as i32,
+                0.05f32.to_bits() as i32,
+            ],
+        );
+        // RING_ABS with a single bullet, plus `flags = 0x20` so the command is
+        // allowed to run (`moreFlags & cmd->type`).
+        let mut pattern = bullet_ins(67, 0, 0, 1, 1, 2.0, 2.0, 0.0, 0.0);
+        pattern.args.extend_from_slice(&0x20u32.to_le_bytes());
+        assert_eq!(pattern.arg_i32(7) as u32, 0x20);
+
+        let mut world = world_with_sub(vec![init_cmd, pattern]);
+        let mut e = enemy_running(0);
+        e.x = 100.0;
+        e.y = 100.0;
+        world.enemies.push(e);
+
+        let mut player = Player::new(ShotType::ReimuA);
+        let mut state = GameState::default();
+
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(world.bullets.len(), 1);
+        assert_eq!(
+            world.bullets[0].ex_flags & 0x20,
+            0x20,
+            "the command activates at spawn"
+        );
+        // The bullet is already integrated once in its spawn frame.
+        let a0 = world.bullets[0].angle;
+        assert!((a0 - 0.05).abs() < 1e-4, "angle after the spawn frame was {a0}");
+
+        world.update(&mut player, &mut state, false, false);
+        let a1 = world.bullets[0].angle;
+        assert!((a1 - 0.10).abs() < 1e-4, "angle after two frames was {a1}");
+    }
+
+    #[test]
+    fn bullet_burst_command_boosts_the_spawn_speed() {
+        // Type 1 = burst speed: for 16 frames the speed gets +5..+0.
+        let init_cmd = ins(79, 0, 0, &[0, 1, 0, 0, 0, 0, 0]);
+        let mut pattern = bullet_ins(67, 0, 0, 1, 1, 2.0, 2.0, 0.0, 0.0);
+        pattern.args.extend_from_slice(&1u32.to_le_bytes());
+
+        let mut world = world_with_sub(vec![init_cmd, pattern]);
+        let mut e = enemy_running(0);
+        e.x = 100.0;
+        e.y = 100.0;
+        world.enemies.push(e);
+
+        let mut player = Player::new(ShotType::ReimuA);
+        let mut state = GameState::default();
+
+        world.update(&mut player, &mut state, false, false);
+        world.update(&mut player, &mut state, false, false);
+        let vx = world.bullets[0].vx;
+        // timer 0 on the first tick -> 2 + 5 = 7; timer 1 on the second.
+        assert!(vx > 6.0, "burst speed should boost the bullet, vx was {vx}");
+    }
+
+    #[test]
+    fn ecl_writes_can_address_engine_fields() {
+        let world = world_with_sub(vec![
+            ins(5, 0, 0, &[10018, 100.0f32.to_bits() as i32]), // POS_X = 100
+            ins(5, 0, 12, &[10019, 40.0f32.to_bits() as i32]), // POS_Y = 40
+            ins(5, 0, 24, &[10045, 0.0f32.to_bits() as i32]),  // ANGLE = 0
+            ins(4, 0, 36, &[10027, 7]),                        // LIFE = 7
+            ins(4, 0, 48, &[10025, 12]),                       // CUR_TIME = 12
+        ]);
+        let mut e = enemy_running(0);
+        step_enemy(&mut e, &world);
+
+        assert_eq!(e.x, PLAYFIELD_X + 100.0, "ECL_VAR_POS_X writes enemy.x");
+        assert_eq!(e.y, PLAYFIELD_Y + 40.0, "ECL_VAR_POS_Y writes enemy.y");
+        assert_eq!(e.angle, 0.0, "ECL_VAR_ANGLE writes enemy.angle");
+        assert_eq!(e.hp, 7, "ECL_VAR_LIFE writes enemy.hp");
+        assert_eq!(e.timer, 12, "ECL_VAR_CUR_TIME writes enemy.timer");
     }
 
     /// `ECL_SET_ANM` (95) used to re-lock `global_anm()` while `update` already
