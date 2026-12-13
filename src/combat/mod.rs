@@ -87,19 +87,138 @@ pub struct EnemyBullet {
     pub spawn_delay: i32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LaserState {
+    /// `LASER_SPAWNING`: warning beam growing to full width.
+    Spawning = 0,
+    /// `LASER_ACTIVE`: damaging beam.
+    Active = 1,
+    /// `LASER_DESPAWNING`: shrinking beam.
+    Despawning = 2,
+}
+
 #[derive(Clone, Debug)]
 pub struct EnemyLaser {
+    /// Stable id so ECL control ops (`ECL_ADD_LASER_ANGLE`, ...) can address a
+    /// laser across frames even though the vector is compacted.
+    pub id: u32,
     pub x: f32,
     pub y: f32,
     pub angle: f32,
-    pub length: f32,
+    /// `Laser::speed`: per-frame growth of `end_offset` (`speed1`).
+    pub speed: f32,
+    pub start_offset: f32,
+    pub end_offset: f32,
+    pub start_length: f32,
+    /// Target (full) width.
     pub width: f32,
+    pub target_width: f32,
     pub timer: i32,
-    pub active_start: i32,
+    pub start_time: i32,
     pub duration: i32,
+    pub end_time: i32,
+    pub hitbox_start_time: i32,
+    pub hitbox_end_time: i32,
+    pub flags: u32,
+    pub hide_warning: i32,
+    pub state: LaserState,
     pub color: u32,
     pub grazed: bool,
     pub active: bool,
+}
+
+impl EnemyLaser {
+    /// Effective beam length for the current offsets.
+    #[must_use]
+    pub fn length(&self) -> f32 {
+        (self.end_offset - self.start_offset).max(0.0)
+    }
+
+    /// Beam width for the current state (the spawn/despawn ramps).
+    #[must_use]
+    pub fn effective_width(&self) -> f32 {
+        if self.flags & 1 != 0 {
+            // Alpha-fade lasers keep their full width.
+            return self.width;
+        }
+        match self.state {
+            LaserState::Spawning => {
+                let wait = self.start_time.min(30);
+                if self.start_time - wait < self.timer {
+                    self.timer as f32 * self.width / self.start_time.max(1) as f32
+                } else {
+                    1.2
+                }
+            }
+            LaserState::Active => self.width,
+            LaserState::Despawning => {
+                if self.end_time > 0 {
+                    (self.width - self.timer as f32 * self.width / self.end_time as f32).max(0.0)
+                } else {
+                    0.0
+                }
+            }
+        }
+    }
+}
+
+/// `EnemyLaserShooter` (`enemy->laserProps`): the persistent laser template
+/// that `ECL_SPAWN_LASER_PATTERN_FIXED` / `_MOVING` fill in.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LaserProps {
+    pub sprite: i32,
+    pub sprite_offset: i32,
+    pub angle1: f32,
+    pub speed1: f32,
+    pub start_offset: f32,
+    pub end_offset: f32,
+    pub start_length: f32,
+    pub width: f32,
+    pub start_time: i32,
+    pub duration: i32,
+    pub end_time: i32,
+    pub hitbox_start_time: i32,
+    pub hitbox_end_time: i32,
+    pub flags: u32,
+    /// 0 = `ECL_SPAWN_LASER_PATTERN_MOVING` (aims at the player),
+    /// 1 = `..._FIXED`.
+    pub laser_type: i32,
+}
+
+/// Deferred laser operations produced by the ECL VM and applied by
+/// `CombatWorld::update`, which owns the laser array.
+#[derive(Clone, Debug)]
+pub enum LaserOp {
+    Spawn {
+        id: u32,
+        props: LaserProps,
+        x: f32,
+        y: f32,
+    },
+    AddAngle {
+        id: u32,
+        delta: f32,
+    },
+    SetAngle {
+        id: u32,
+        angle: f32,
+    },
+    AimAtPlayer {
+        id: u32,
+        offset: f32,
+    },
+    SetPos {
+        id: u32,
+        x: f32,
+        y: f32,
+    },
+    SetHideWarning {
+        id: u32,
+        value: i32,
+    },
+    Stop {
+        id: u32,
+    },
 }
 
 /// Evaluated `EnemyBulletShooter` (`bulletProps` in the original): the
@@ -179,6 +298,11 @@ pub struct Enemy {
     pub shoot_timer: i32,
     /// Last evaluated bullet pattern (`enemy->bulletProps`).
     pub bullet_props: Option<BulletProps>,
+    /// `enemy->laserProps`: the persistent laser template.
+    pub laser_props: LaserProps,
+    /// `enemy->lasers[32]` as stable ids (`0` = empty).
+    pub laser_ids: [u32; 32],
+    pub laser_idx: usize,
     /// `Enemy::hitboxSize` (`ECL_SET_HITBOX_SIZE`, 101) — shot hitbox.
     pub hitbox: [f32; 3],
     /// `Enemy::grazeSize` (`ECL_SET_GRAZE_SIZE`, 153) — shot graze box.
@@ -237,9 +361,10 @@ pub struct CombatWorld {
     pub clear_timer: i32,
 }
 
+#[derive(Default)]
 struct EclStepOutputs {
     new_bullets: Vec<EnemyBullet>,
-    new_lasers: Vec<EnemyLaser>,
+    laser_ops: Vec<LaserOp>,
     new_items: Vec<Item>,
     new_enemies: Vec<(usize, f32, f32, i32, i32, u64)>,
     clear_bullets: Option<bool>, // Some(true) = spawn items, Some(false) = no items
@@ -247,19 +372,9 @@ struct EclStepOutputs {
     remove_non_boss_enemies: bool,
 }
 
-impl Default for EclStepOutputs {
-    fn default() -> Self {
-        Self {
-            new_bullets: Vec::new(),
-            new_lasers: Vec::new(),
-            new_items: Vec::new(),
-            new_enemies: Vec::new(),
-            clear_bullets: None,
-            clear_lasers: false,
-            remove_non_boss_enemies: false,
-        }
-    }
-}
+/// Monotonic id source for `EnemyLaser`, so deferred ECL laser operations can
+/// address a laser even after the vector is compacted.
+static NEXT_LASER_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
 
 /// Shortest squared distance from point `(px, py)` to segment `(x0, y0)-(x1, y1)`.
 fn point_to_segment_dist_sq(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32) -> f32 {
@@ -365,6 +480,9 @@ impl CombatWorld {
             shoot_interval: 0,
             shoot_timer: 0,
             bullet_props: None,
+            laser_props: LaserProps::default(),
+            laser_ids: [0; 32],
+            laser_idx: 0,
             // `EnemyManager` template defaults: fairies use a 16x16 hitbox and
             // only opt into contact damage / a graze box from ECL (101/102/153).
             hitbox: [16.0, 16.0, 16.0],
@@ -798,6 +916,20 @@ impl CombatWorld {
                 0x2000 => {
                     b.spawn_delay = cmd.duration;
                 }
+                0x400 | 0x800 => {
+                    b.ex_flags |= cmd.kind;
+                    let fallback_speed = b.speed;
+                    b.cmd_states[4] = BulletCmdState {
+                        speed: if cmd.speed >= 0.0 {
+                            cmd.speed
+                        } else {
+                            fallback_speed
+                        },
+                        // `duration` is the bounce counter, `maxTimes` the limit.
+                        max_times: cmd.duration,
+                        ..Default::default()
+                    };
+                }
                 _ => {}
             }
             b.cur_cmd += 1;
@@ -877,6 +1009,115 @@ impl CombatWorld {
             b.vx = b.angle.cos() * step_speed;
             b.vy = b.angle.sin() * step_speed;
             b.cmd_states[3].timer += 1;
+        }
+
+        // 0x400 / 0x800: bounce off the playfield walls.
+        if b.ex_flags & 0xc00 != 0 {
+            Self::update_bullet_bounce(b);
+        }
+    }
+
+    /// Applies the ECL laser operations gathered for this frame.
+    fn apply_laser_ops(lasers: &mut Vec<EnemyLaser>, ops: Vec<LaserOp>, player: &crate::player::Player) {
+        for op in ops {
+            match op {
+                LaserOp::Spawn { id, props, x, y } => {
+                    let angle = if props.laser_type == 0 {
+                        // MOVING: `AngleToPlayer + angle1`.
+                        (player.y - y).atan2(player.x - x) + props.angle1
+                    } else {
+                        props.angle1
+                    };
+                    lasers.push(EnemyLaser {
+                        id,
+                        x,
+                        y,
+                        angle: crate::core::zun_math::reduce_angle(angle),
+                        speed: props.speed1,
+                        start_offset: props.start_offset,
+                        end_offset: props.end_offset.max(props.start_offset),
+                        start_length: props.start_length,
+                        width: props.width.max(1.0),
+                        target_width: props.width.max(1.0),
+                        timer: 0,
+                        start_time: props.start_time.max(0),
+                        duration: props.duration.max(0),
+                        end_time: props.end_time.max(0),
+                        hitbox_start_time: props.hitbox_start_time.max(0),
+                        hitbox_end_time: props.hitbox_end_time.max(0),
+                        flags: props.flags,
+                        hide_warning: 0,
+                        state: LaserState::Spawning,
+                        color: 0xffff_77dd,
+                        grazed: false,
+                        active: true,
+                    });
+                }
+                LaserOp::AddAngle { id, delta } => {
+                    if let Some(l) = lasers.iter_mut().find(|l| l.id == id) {
+                        l.angle = crate::core::zun_math::reduce_angle(l.angle + delta);
+                    }
+                }
+                LaserOp::SetAngle { id, angle } => {
+                    if let Some(l) = lasers.iter_mut().find(|l| l.id == id) {
+                        l.angle = angle;
+                    }
+                }
+                LaserOp::AimAtPlayer { id, offset } => {
+                    if let Some(l) = lasers.iter_mut().find(|l| l.id == id) {
+                        l.angle = (player.y - l.y).atan2(player.x - l.x) + offset;
+                    }
+                }
+                LaserOp::SetPos { id, x, y } => {
+                    if let Some(l) = lasers.iter_mut().find(|l| l.id == id) {
+                        l.x = x;
+                        l.y = y;
+                    }
+                }
+                LaserOp::SetHideWarning { id, value } => {
+                    if let Some(l) = lasers.iter_mut().find(|l| l.id == id) {
+                        l.hide_warning = value;
+                    }
+                }
+                LaserOp::Stop { id } => {
+                    if let Some(l) = lasers.iter_mut().find(|l| l.id == id) {
+                        if l.active && l.state != LaserState::Despawning {
+                            l.state = LaserState::Despawning;
+                            l.timer = 0;
+                            l.width = l.target_width;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// `Bullet::UpdateBulletBounce`: reflects the angle when the bullet leaves
+    /// the playfield, at most `maxTimes` times (`0x800` only bounces on x).
+    fn update_bullet_bounce(b: &mut EnemyBullet) {
+        // `GameManager::IsInBounds` is in playfield-local coordinates.
+        let x = b.x - PLAYFIELD_X;
+        let y = b.y - PLAYFIELD_Y;
+        let half = b.radius.max(2.0);
+        let in_bounds = x - half >= 0.0
+            && x + half <= PLAYFIELD_W
+            && y - half >= 0.0
+            && y + half <= PLAYFIELD_H;
+        if in_bounds {
+            return;
+        }
+        if x < 0.0 || x >= PLAYFIELD_W {
+            b.angle = crate::core::zun_math::reduce_angle(-b.angle - std::f32::consts::PI);
+        }
+        if y < 0.0 || (y >= PLAYFIELD_H && b.ex_flags & 0x400 != 0) {
+            b.angle = -b.angle;
+        }
+        b.speed = b.cmd_states[4].speed;
+        b.vx = b.angle.cos() * b.speed;
+        b.vy = b.angle.sin() * b.speed;
+        b.cmd_states[4].duration += 1;
+        if b.cmd_states[4].duration >= b.cmd_states[4].max_times {
+            b.ex_flags &= !0xc00;
         }
     }
 
@@ -1651,24 +1892,119 @@ impl CombatWorld {
                 }
                 80 => out.clear_bullets = Some(true),
                 82 | 83 => {
-                    // ECL_SPAWN_LASER_PATTERN_FIXED / MOVING
-                    let angle = resolve_f(e, 2, rng);
-                    let length = resolve_f(e, 4, rng).clamp(80.0, 520.0);
-                    let width = resolve_f(e, 5, rng).clamp(6.0, 28.0);
-                    let dur = resolve_i(e, 7, rng).clamp(45, 240);
-                    out.new_lasers.push(EnemyLaser {
-                        x: e.x,
-                        y: e.y,
-                        angle,
-                        length,
-                        width,
-                        timer: 0,
-                        active_start: 30,
-                        duration: dur,
-                        color: 0xffff_77dd,
-                        grazed: false,
-                        active: true,
+                    // ECL_SPAWN_LASER_PATTERN_FIXED (82) / _MOVING (83).
+                    // args[0] = sprite | sprite offset (two i16 halves), then
+                    // angle1, speed1, startOffset, endOffset, startLength,
+                    // width, startTime, duration, endTime, hitboxStart,
+                    // hitboxEnd, flags.
+                    let word0 = if (ins.param_mask & 1) == 0 {
+                        ins.arg_i32(0)
+                    } else {
+                        Self::ecl_int_var(e, ins.arg_i32(0), state, rng)
+                    };
+                    let sprite = (word0 & 0xffff) as i16 as i32;
+                    let offset_raw = (word0 >> 16) as u16 as i16 as i32;
+                    let sprite_offset = if (ins.param_mask & 2) == 0 {
+                        offset_raw
+                    } else {
+                        Self::ecl_int_var(e, offset_raw, state, rng)
+                    };
+                    let props = LaserProps {
+                        sprite,
+                        sprite_offset,
+                        angle1: Self::masked_float(e, ins, 1, 2, player_x, player_y, rng),
+                        speed1: Self::masked_float(e, ins, 2, 3, player_x, player_y, rng),
+                        start_offset: Self::masked_float(e, ins, 3, 4, player_x, player_y, rng),
+                        end_offset: Self::masked_float(e, ins, 4, 5, player_x, player_y, rng),
+                        start_length: Self::masked_float(e, ins, 5, 6, player_x, player_y, rng),
+                        width: ins.arg_f32(6),
+                        start_time: ins.arg_i32(7),
+                        duration: ins.arg_i32(8),
+                        end_time: ins.arg_i32(9),
+                        hitbox_start_time: ins.arg_i32(10),
+                        hitbox_end_time: ins.arg_i32(11),
+                        flags: ins.arg_i32(12) as u32,
+                        // 83 (moving) aims at the player, 82 is fixed.
+                        laser_type: if ins.id == 83 { 0 } else { 1 },
+                    };
+                    e.laser_props = props;
+                    let id = NEXT_LASER_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let slot = e.laser_idx.min(31);
+                    e.laser_ids[slot] = id;
+                    out.laser_ops.push(LaserOp::Spawn {
+                        id,
+                        props,
+                        x: e.x + e.shoot_offset[0],
+                        y: e.y + e.shoot_offset[1],
                     });
+                }
+                84 => {
+                    // ECL_SET_LASER_IDX
+                    e.laser_idx = resolve_i(e, 0, rng).clamp(0, 31) as usize;
+                }
+                85 => {
+                    // ECL_ADD_LASER_ANGLE
+                    let slot = resolve_i(e, 0, rng).clamp(0, 31) as usize;
+                    let delta = resolve_f(e, 1, rng);
+                    if e.laser_ids[slot] != 0 {
+                        out.laser_ops.push(LaserOp::AddAngle {
+                            id: e.laser_ids[slot],
+                            delta,
+                        });
+                    }
+                }
+                86 => {
+                    // ECL_AIM_LASER_ANGLE_AT_PLAYER
+                    let slot = resolve_i(e, 0, rng).clamp(0, 31) as usize;
+                    let offset = resolve_f(e, 1, rng);
+                    if e.laser_ids[slot] != 0 {
+                        out.laser_ops.push(LaserOp::AimAtPlayer {
+                            id: e.laser_ids[slot],
+                            offset,
+                        });
+                    }
+                }
+                87 => {
+                    // ECL_SET_LASER_POS_REL
+                    let slot = resolve_i(e, 0, rng).clamp(0, 31) as usize;
+                    if e.laser_ids[slot] != 0 {
+                        out.laser_ops.push(LaserOp::SetPos {
+                            id: e.laser_ids[slot],
+                            x: e.x + resolve_f(e, 1, rng),
+                            y: e.y + resolve_f(e, 2, rng),
+                        });
+                    }
+                }
+                89 => {
+                    // ECL_STOP_LASER: jump straight to the despawn phase.
+                    let slot = resolve_i(e, 0, rng).clamp(0, 31) as usize;
+                    if e.laser_ids[slot] != 0 {
+                        out.laser_ops.push(LaserOp::Stop {
+                            id: e.laser_ids[slot],
+                        });
+                    }
+                }
+                152 => {
+                    // ECL_SET_LASER_ANGLE
+                    let slot = resolve_i(e, 0, rng).clamp(0, 31) as usize;
+                    let angle = resolve_f(e, 1, rng);
+                    if e.laser_ids[slot] != 0 {
+                        out.laser_ops.push(LaserOp::SetAngle {
+                            id: e.laser_ids[slot],
+                            angle,
+                        });
+                    }
+                }
+                156 => {
+                    // ECL_SET_LASER_HIDE_WARNING
+                    let slot = resolve_i(e, 0, rng).clamp(0, 31) as usize;
+                    let value = resolve_i(e, 1, rng);
+                    if e.laser_ids[slot] != 0 {
+                        out.laser_ops.push(LaserOp::SetHideWarning {
+                            id: e.laser_ids[slot],
+                            value,
+                        });
+                    }
                 }
                 90 => {
                     // ECL_BEGIN_SPELLCARD
@@ -2007,7 +2343,7 @@ impl CombatWorld {
             out.new_bullets.truncate(budget);
         }
         self.bullets.extend(out.new_bullets);
-        self.lasers.extend(out.new_lasers);
+        Self::apply_laser_ops(&mut self.lasers, out.laser_ops, player);
         self.items.extend(out.new_items);
         drop(anm_guard);
 
@@ -2183,26 +2519,62 @@ impl CombatWorld {
             if !l.active {
                 continue;
             }
-            l.timer += 1;
-            if l.timer >= l.duration {
+            // `Laser::OnUpdate`: the beam's far end advances, and `startLength`
+            // keeps a maximum length by pushing the near end along.
+            l.end_offset += l.speed;
+            if l.start_length > 0.0 && l.start_length < l.end_offset - l.start_offset {
+                l.start_offset = l.end_offset - l.start_length;
+            }
+            if l.start_offset < 0.0 {
+                l.start_offset = 0.0;
+            }
+
+            // Phase transitions (the C++ `switch` falls through, so a phase
+            // that ends this frame also runs the next one's logic).
+            if l.state == LaserState::Spawning && l.timer >= l.start_time {
+                l.state = LaserState::Active;
+                l.timer = 0;
+                l.target_width = l.width;
+            }
+            if l.state == LaserState::Active && l.timer >= l.duration {
+                l.state = LaserState::Despawning;
+                l.timer = 0;
+                if l.end_time == 0 {
+                    l.active = false;
+                    continue;
+                }
+            }
+            if l.state == LaserState::Despawning && l.timer >= l.end_time {
                 l.active = false;
                 continue;
             }
-            if l.timer >= l.active_start {
-                let x1 = l.x + l.angle.cos() * l.length;
-                let y1 = l.y + l.angle.sin() * l.length;
-                let d_sq = point_to_segment_dist_sq(player.x, player.y, l.x, l.y, x1, y1);
-                let graze_r = l.width * 0.5 + 16.0;
+
+            let width = l.effective_width();
+            let hitbox_on = match l.state {
+                LaserState::Spawning => l.timer >= l.hitbox_start_time,
+                LaserState::Active => true,
+                LaserState::Despawning => l.timer < l.hitbox_end_time,
+            };
+            if hitbox_on {
+                let (sine, cosine) = l.angle.sin_cos();
+                let x0 = l.x + cosine * l.start_offset;
+                let y0 = l.y + sine * l.start_offset;
+                let x1 = l.x + cosine * l.end_offset;
+                let y1 = l.y + sine * l.end_offset;
+                let d_sq = point_to_segment_dist_sq(player.x, player.y, x0, y0, x1, y1);
+                let graze_r = width * 0.5 + 16.0;
                 if !l.grazed && d_sq < graze_r * graze_r {
                     l.grazed = true;
                     state.graze += 1;
                     state.add_score(500);
                 }
-                let hit_r = (l.width * 0.35).max(2.5);
+                // `CalcLaserHitbox` treats half the beam width as the radius.
+                let hit_r = (width * 0.5).max(2.5);
                 if player.invuln_timer == 0 && d_sq < hit_r * hit_r {
                     hit_player = true;
                 }
             }
+            l.timer += 1;
         }
         self.lasers.retain(|l| l.active);
 
@@ -2357,17 +2729,31 @@ impl CombatWorld {
             }
         }
 
-        // Lasers (rendered as segmented glowing beams)
+        // Lasers (segmented glowing beams; the width follows the laser phase)
         for l in &self.lasers {
-            let active = l.timer >= l.active_start;
-            let w = if active { l.width } else { 2.0 };
-            let col = if active { l.color } else { 0x88ff_ccff };
-            let steps = (l.length / 10.0).ceil().max(1.0) as usize;
+            let w = l.effective_width().max(0.5);
+            let col = if l.state == LaserState::Active {
+                l.color
+            } else {
+                0x88ff_ccff
+            };
+            let len = l.length();
+            let (sine, cosine) = l.angle.sin_cos();
+            let steps = (len / 10.0).ceil().max(1.0) as usize;
             for i in 0..steps {
-                let d = i as f32 * 10.0;
-                let px = l.x + l.angle.cos() * d;
-                let py = l.y + l.angle.sin() * d;
+                let d = l.start_offset + i as f32 * 10.0;
+                if d >= l.end_offset {
+                    break;
+                }
+                let px = l.x + cosine * d;
+                let py = l.y + sine * d;
                 draw_solid_rect(px - w * 0.5, py - w * 0.5, w, w, col, true);
+            }
+            // Warning core while spawning (unless the ECL hid it).
+            if l.state == LaserState::Spawning && l.hide_warning == 0 {
+                let px = l.x + cosine * (l.start_offset + 8.0);
+                let py = l.y + sine * (l.start_offset + 8.0);
+                draw_solid_rect(px - 3.0, py - 3.0, 6.0, 6.0, 0xffff_ffff, true);
             }
         }
 
@@ -3005,6 +3391,73 @@ mod tests {
     }
 
     #[test]
+    fn laser_spawn_state_machine_and_control_ops() {
+        // ECL 82: fixed laser. args = sprite|offset, angle1, speed1,
+        // startOffset, endOffset, startLength, width, then startTime,
+        // duration, endTime, hitboxStart, hitboxEnd, flags.
+        let spawn = ins(
+            82,
+            0,
+            0,
+            &[
+                0x0000_0001,
+                0.5f32.to_bits() as i32,
+                0.0f32.to_bits() as i32,
+                0.0f32.to_bits() as i32,
+                200.0f32.to_bits() as i32,
+                0.0f32.to_bits() as i32,
+                8.0f32.to_bits() as i32,
+                3,
+                4,
+                2,
+                2,
+                1,
+                0,
+            ],
+        );
+        // ECL 85: rotate laser slot 0 by one radian (same frame as the spawn).
+        let add_angle = ins(85, 0, 0, &[0, 1.0f32.to_bits() as i32]);
+
+        let mut world = world_with_sub(vec![spawn, add_angle]);
+        world.enemies.push(enemy_running(0));
+
+        let mut player = Player::new(ShotType::ReimuA);
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+
+        assert_eq!(world.lasers.len(), 1, "the laser should have spawned");
+        {
+            let l = &world.lasers[0];
+            assert_eq!(l.state, LaserState::Spawning);
+            assert!((l.angle - 1.5).abs() < 1e-4, "angle was {}", l.angle);
+            assert!((l.width - 8.0).abs() < 1e-4);
+            assert!((l.length() - 200.0).abs() < 1e-3);
+        }
+
+        // `startTime` = 3 -> the damaging beam is live on the 4th update.
+        for _ in 0..3 {
+            world.update(&mut player, &mut state, false, false);
+        }
+        assert_eq!(world.lasers[0].state, LaserState::Active);
+
+        // `duration` = 4 -> the beam starts despawning 4 updates later.
+        for _ in 0..4 {
+            world.update(&mut player, &mut state, false, false);
+        }
+        assert_eq!(world.lasers[0].state, LaserState::Despawning);
+        assert!(
+            world.lasers[0].effective_width() < 8.0,
+            "the beam should be shrinking"
+        );
+
+        // `endTime` = 2 -> gone two updates later.
+        for _ in 0..2 {
+            world.update(&mut player, &mut state, false, false);
+        }
+        assert!(world.lasers.is_empty(), "the laser should be gone");
+    }
+
+    #[test]
     fn move_pos_time_reaches_the_target_with_easing() {
         // ECL_MOVE_POS_TIME: 10 frames, linear easing, target (200, 150).
         let world_ins = vec![ins(
@@ -3087,6 +3540,38 @@ mod tests {
         let v = world.enemies[0].vars_f[0];
         assert!((v - 10.0).abs() < 0.01, "final value was {v}");
         assert!(!world.enemies[0].interps[0].active);
+    }
+
+    #[test]
+    fn bounce_command_reflects_the_bullet_off_the_wall() {
+        // Command slot 0: type 0x800 (bounce on x), 5 bounces, resume speed 5.
+        let init_cmd = ins(
+            79,
+            0,
+            0,
+            &[0, 0x800, 0, 5, 0, 5.0f32.to_bits() as i32, 0],
+        );
+        let mut pattern = bullet_ins(67, 0, 0, 1, 1, 5.0, 5.0, 0.0, 0.0);
+        pattern.args.extend_from_slice(&0x800u32.to_le_bytes());
+
+        let mut world = world_with_sub(vec![init_cmd, pattern]);
+        let mut e = enemy_running(0);
+        e.x = PLAYFIELD_X + 370.0;
+        e.y = PLAYFIELD_Y + 200.0;
+        world.enemies.push(e);
+
+        let mut player = Player::new(ShotType::ReimuA);
+        let mut state = GameState::default();
+        for _ in 0..5 {
+            world.update(&mut player, &mut state, false, false);
+        }
+
+        assert_eq!(world.bullets.len(), 1, "a bouncing bullet must not despawn");
+        assert!(
+            world.bullets[0].vx < 0.0,
+            "the bullet should have bounced back, vx was {}",
+            world.bullets[0].vx
+        );
     }
 
     /// `ECL_SET_ANM` (95) used to re-lock `global_anm()` while `update` already
