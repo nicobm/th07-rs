@@ -231,6 +231,15 @@ pub enum LaserOp {
     Stop {
         id: u32,
     },
+    SetStartLength {
+        id: u32,
+        length: f32,
+    },
+    SetOffsets {
+        id: u32,
+        start: f32,
+        end: f32,
+    },
 }
 
 /// Evaluated `EnemyBulletShooter` (`bulletProps` in the original): the
@@ -324,6 +333,15 @@ pub struct Enemy {
     /// `flags2.canDie` / `flags2.isHittable`.
     pub can_die: bool,
     pub is_hittable: bool,
+    /// `Enemy::canBeDamaged` (`ECL_SET_CAN_BE_DAMAGED`, 103).
+    pub can_be_damaged: bool,
+    /// `Enemy::deathType` (`ECL_SET_DEATH_TYPE`, 106).
+    pub death_type: i32,
+    /// `Enemy::primaryVmAutoRotate` (`ECL_SET_VM_AUTO_ROTATE`, 120).
+    pub vm_auto_rotate: bool,
+    /// `Enemy::interrupts[32]` + `runInterrupt` (108/109).
+    pub interrupts: [i32; 32],
+    pub run_interrupt: i32,
     pub hp: i32,
     pub max_hp: i32,
     pub invuln_timer: i32,
@@ -521,6 +539,11 @@ impl CombatWorld {
             has_contact_hitbox: false,
             can_die: true,
             is_hittable: true,
+            can_be_damaged: true,
+            death_type: 0,
+            vm_auto_rotate: false,
+            interrupts: [-1; 32],
+            run_interrupt: -1,
             hp: life,
             max_hp: life,
             invuln_timer: 0,
@@ -1162,6 +1185,17 @@ impl CombatWorld {
                             l.timer = 0;
                             l.width = l.target_width;
                         }
+                    }
+                }
+                LaserOp::SetStartLength { id, length } => {
+                    if let Some(l) = lasers.iter_mut().find(|l| l.id == id) {
+                        l.start_length = length;
+                    }
+                }
+                LaserOp::SetOffsets { id, start, end } => {
+                    if let Some(l) = lasers.iter_mut().find(|l| l.id == id) {
+                        l.start_offset = start;
+                        l.end_offset = end;
                     }
                 }
             }
@@ -2093,6 +2127,30 @@ impl CombatWorld {
                         });
                     }
                 }
+                157 => {
+                    // ECL_SET_LASER_START_LEN
+                    let slot = resolve_i(e, 0, rng).clamp(0, 31) as usize;
+                    let length = resolve_f(e, 1, rng);
+                    if e.laser_ids[slot] != 0 {
+                        out.laser_ops.push(LaserOp::SetStartLength {
+                            id: e.laser_ids[slot],
+                            length,
+                        });
+                    }
+                }
+                158 => {
+                    // ECL_SET_LASER_OFFSETS
+                    let slot = resolve_i(e, 0, rng).clamp(0, 31) as usize;
+                    let start = resolve_f(e, 1, rng);
+                    let end = resolve_f(e, 2, rng);
+                    if e.laser_ids[slot] != 0 {
+                        out.laser_ops.push(LaserOp::SetOffsets {
+                            id: e.laser_ids[slot],
+                            start,
+                            end,
+                        });
+                    }
+                }
                 90 => {
                     // ECL_BEGIN_SPELLCARD
                     let (_, default_spell, _) = Self::stage_boss_info(state.stage);
@@ -2159,6 +2217,50 @@ impl CombatWorld {
                     } else {
                         e.sub_vms[slot] = None;
                     }
+                }
+                77 => {
+                    // ECL_SPAWN_PREV_BULLET_PATTERN: re-fire `bulletProps`.
+                    if let Some(props) = e.bullet_props {
+                        Self::emit_bullet_props(e, &props, player_x, player_y, rng, out);
+                    }
+                }
+                103 => {
+                    // ECL_SET_CAN_BE_DAMAGED (`args[0].b[0]`)
+                    e.can_be_damaged = (ins.arg_i32(0) & 0xff) != 0;
+                }
+                104 => {
+                    // ECL_SET_IS_HITTABLE (`args[0].b[0]`)
+                    e.is_hittable = (ins.arg_i32(0) & 0xff) != 0;
+                }
+                106 => e.death_type = ins.arg_i32(0) & 0xff,
+                116 => {
+                    // ECL_SET_ENEMY_CAN_DIE (`args[0].b[0]`)
+                    e.can_die = (ins.arg_i32(0) & 0xff) != 0;
+                }
+                120 => {
+                    // ECL_SET_VM_AUTO_ROTATE (`args[0].b[0]`)
+                    e.vm_auto_rotate = (ins.arg_i32(0) & 0xff) != 0;
+                }
+                108 => {
+                    // ECL_SET_INTERRUPT: store sub `arg0` under index `arg1`.
+                    let slot = resolve_i(e, 1, rng).clamp(0, 31) as usize;
+                    e.interrupts[slot] = resolve_i(e, 0, rng);
+                }
+                109 => {
+                    // ECL_SET_RUN_INTERRUPT: run the stored interrupt now and
+                    // return to the next instruction.
+                    let slot = resolve_i(e, 0, rng).clamp(0, 31) as usize;
+                    let target = e.interrupts[slot];
+                    if target >= 0 && e.call_stack.len() < 8 && (target as usize) < ecl.subs.len()
+                    {
+                        e.call_stack.push((sub_id, e.pc + 1, e.ecl_time));
+                        e.sub_id = Some(target as usize);
+                        e.pc = 0;
+                        e.ecl_time = 0;
+                        e.run_interrupt = -1;
+                        continue;
+                    }
+                    e.run_interrupt = -1;
                 }
                 99 => {
                     let boss_id = resolve_i(e, 0, rng);
@@ -2496,7 +2598,12 @@ impl CombatWorld {
             }
             for e in &mut self.enemies {
                 // `if (enemy->canDie && enemy->isHittable)` in `EnemyManager.cpp`.
-                if !e.active || e.invuln_timer > 0 || !e.can_die || !e.is_hittable {
+                if !e.active
+                    || e.invuln_timer > 0
+                    || !e.can_die
+                    || !e.is_hittable
+                    || !e.can_be_damaged
+                {
                     continue;
                 }
                 let dx = pb.x - e.x;
@@ -2854,7 +2961,18 @@ impl CombatWorld {
                 0
             };
             let drew = anm_guard.as_ref().is_some_and(|anm| {
-                anm.draw_sprite(&self.enm_anm, sp_id, e.x, e.y, 1.0, 1.0, 0.0, 0xffff_ffff, false)
+                let rot = if e.vm_auto_rotate { e.angle } else { 0.0 };
+                anm.draw_sprite(
+                    &self.enm_anm,
+                    sp_id,
+                    e.x,
+                    e.y,
+                    e.vm.scale[0],
+                    e.vm.scale[1],
+                    rot,
+                    0xffff_ffff,
+                    false,
+                )
             });
             if !drew {
                 if e.is_boss {
@@ -2967,6 +3085,19 @@ mod tests {
             timeline_count: 0,
             timelines: Vec::new(),
             subs: vec![sub],
+        });
+        world
+    }
+
+    /// Builds a synthetic world whose ECL has one sub per entry of `subs`.
+    fn world_with_subs(subs: Vec<Vec<EclInstr>>) -> CombatWorld {
+        let mut world = CombatWorld::new(1);
+        world.enemies.clear();
+        world.ecl = Some(EclFile {
+            sub_count: subs.len(),
+            timeline_count: 0,
+            timelines: Vec::new(),
+            subs,
         });
         world
     }
@@ -3663,6 +3794,93 @@ mod tests {
             world.update(&mut player, &mut state, false, false);
         }
         assert!(world.lasers.is_empty(), "the laser should be gone");
+    }
+
+    #[test]
+    fn spawn_prev_bullet_pattern_replays_the_last_pattern() {
+        // ECL 67: a one-bullet ring at frame 0, then 77 re-fires it at frame 1.
+        let ring = bullet_ins(67, 0, 0, 1, 1, 3.0, 3.0, 0.0, 0.0);
+        let replay = ins(77, 1, 0, &[]);
+
+        let mut world = world_with_sub(vec![ring, replay]);
+        world.enemies.push(enemy_running(0));
+
+        let mut player = Player::new(ShotType::ReimuA);
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(world.bullets.len(), 1, "the first pattern fires");
+
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(
+            world.bullets.len(),
+            2,
+            "`ECL_SPAWN_PREV_BULLET_PATTERN` should re-fire the stored pattern"
+        );
+    }
+
+    #[test]
+    fn is_hittable_false_and_can_be_damaged_false_block_damage() {
+        let mut world = world_with_sub(Vec::new());
+        let mut e = enemy_running(0);
+        e.is_hittable = false;
+        e.hitbox = [32.0, 32.0, 32.0];
+        world.enemies.push(e);
+        world.enemies[0].x = 200.0;
+        world.enemies[0].y = 200.0;
+
+        let mut player = Player::new(ShotType::ReimuA);
+        let mut state = GameState::default();
+        player.bullets.push(PlayerBullet {
+            x: 200.0,
+            y: 200.0,
+            vx: 0.0,
+            vy: 0.0,
+            damage: 10,
+            homing: false,
+            color: 0,
+            active: true,
+        });
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(world.enemies[0].hp, 100, "`isHittable` blocks damage");
+
+        // `canBeDamaged = false` blocks it just the same.
+        world.enemies[0].is_hittable = true;
+        world.enemies[0].can_be_damaged = false;
+        player.bullets.push(PlayerBullet {
+            x: 200.0,
+            y: 200.0,
+            vx: 0.0,
+            vy: 0.0,
+            damage: 10,
+            homing: false,
+            color: 0,
+            active: true,
+        });
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(world.enemies[0].hp, 100, "`canBeDamaged` blocks damage");
+    }
+
+    #[test]
+    fn run_interrupt_calls_the_stored_sub() {
+        // Sub 0: store sub 1 as interrupt 0, run it, then set var 10000 = 9.
+        let store = ins(108, 0, 0, &[1, 0]);
+        let run = ins(109, 0, 0, &[0]);
+        let after = ins(4, 0, 0, &[10000, 9]);
+        // Sub 1: set var 10029 = 5 (an interrupt-only marker).
+        let interrupt = ins(4, 0, 0, &[10029, 5]);
+
+        let mut world = world_with_subs(vec![vec![store, run, after], vec![interrupt]]);
+        let mut e = enemy_running(0);
+        e.sub_id = Some(0);
+        world.enemies.push(e);
+
+        let mut player = Player::new(ShotType::ReimuA);
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+
+        let e = &world.enemies[0];
+        assert_eq!(e.vars_i3[0], 5, "the interrupt sub ran");
+        assert_eq!(e.vars_i[0], 9, "control returned to the caller");
     }
 
     #[test]
