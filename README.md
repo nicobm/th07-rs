@@ -59,6 +59,7 @@ cargo run --example check_anm -- "/path/to/TH07 ~ Perfect Cherry Blossom" title0
 
 ## Credits
 
-- **[some100/th07](https://github.com/some100/th07)** and **[Cirno-Labs/th07](https://github.com/Cirno-Labs/th07)** for the matching C++ decompilations of Touhou 07.
+- **[some100/th07](https://github.com/some100/th07)** for the matching C++ decompilations of Touhou 07.
+- **[some100/th06](https://github.com/GensokyoClub/th06)** for the matching C++ decompilations of Touhou 06.
 - **[nicobm/th06-rs](https://github.com/nicobm/th06-rs)** for the pure-Rust Wayland/Vulkan/`oxisound-pulse` engine template.
 - **Team Shanghai Alice (ZUN)** for *Touhou Youyoumu ~ Perfect Cherry Blossom*.
