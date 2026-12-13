@@ -13,6 +13,16 @@ use crate::player::std_parser::StdFile;
 use crate::sound::global_sound;
 use crate::ui::{PLAYFIELD_H, PLAYFIELD_W, PLAYFIELD_X, PLAYFIELD_Y};
 
+/// `Stage.cpp::InterpCubic(p0, p1, p2, p3, t)`: cubic Hermite curve from
+/// `p0` to `p1` with `p2` / `p3` as the start / end tangents.
+fn interp_cubic(p0: f32, p1: f32, p2: f32, p3: f32, t: f32) -> f32 {
+    let v0 = (t - 1.0) * (t - 1.0) * (2.0 * t + 1.0);
+    let v2 = t * t * (3.0 - 2.0 * t);
+    let v1 = (1.0 - t) * (1.0 - t) * t;
+    let v3 = (t - 1.0) * t * t;
+    v0 * p0 + v2 * p1 + v1 * p2 + v3 * p3
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct CamState {
     pos: [f32; 3],
@@ -37,6 +47,10 @@ pub struct Stage {
     pub bg_anm: String,
     pub std_file: Option<StdFile>,
     pub quad_vms: Vec<AnmVm>,
+    /// `Stage::vm1` / `vm2`: screen-space stage background sprites driven by
+    /// `STD_BG_SCRIPT1/2` (script ids `0x300 + arg` in `stg{N}bg.anm`).
+    pub vm1: Option<AnmVm>,
+    pub vm2: Option<AnmVm>,
     pub script_frame: i32,
     pub script_idx: usize,
     /// `StdRawInstr`-driven script reached `STD_HALT`.
@@ -49,6 +63,9 @@ pub struct Stage {
     pub cam: CamState,
     pub cam_start: CamState,
     pub cam_end: CamState,
+    /// `camTangentStart` / `camTangentEnd`: cubic (Bezier) control points.
+    pub cam_tan_start: CamState,
+    pub cam_tan_end: CamState,
     pub cam_timers: [i32; 4],
     pub cam_timers_max: [i32; 4],
     /// `StageEaseMode` per interpolated channel (pos, look-at, up, fov).
@@ -124,6 +141,8 @@ impl Stage {
             bg_anm,
             std_file,
             quad_vms,
+            vm1: None,
+            vm2: None,
             script_frame: 0,
             script_idx: 0,
             script_halted: false,
@@ -135,6 +154,8 @@ impl Stage {
             cam: CamState::default(),
             cam_start: CamState::default(),
             cam_end: CamState::default(),
+            cam_tan_start: CamState::default(),
+            cam_tan_end: CamState::default(),
             cam_timers: [0; 4],
             cam_timers_max: [0; 4],
             cam_ease: [0; 4],
@@ -305,6 +326,70 @@ impl Stage {
                 13 => {
                     // STD_COLOR: backdrop tint, unused by this renderer.
                 }
+                14 => self.cam_start.pos = Self::vec3(ins),
+                15 => self.cam_end.pos = Self::vec3(ins),
+                16 => self.cam_tan_start.pos = Self::vec3(ins),
+                17 => self.cam_tan_end.pos = Self::vec3(ins),
+                18 => {
+                    // STD_CAM_POS_INTERP_BEZIER: arm the cubic camera channel.
+                    self.cam_timers_max[0] = ins.arg_i32(0);
+                    self.cam_timers[0] = 0;
+                    self.cam_ease[0] = 7; // STAGE_EASE_CUBIC_INTERP
+                }
+                19 => self.cam_start.look_at = Self::vec3(ins),
+                20 => self.cam_end.look_at = Self::vec3(ins),
+                21 => self.cam_tan_start.look_at = Self::vec3(ins),
+                22 => self.cam_tan_end.look_at = Self::vec3(ins),
+                23 => {
+                    self.cam_timers_max[1] = ins.arg_i32(0);
+                    self.cam_timers[1] = 0;
+                    self.cam_ease[1] = 7;
+                }
+                24 => self.cam_start.up = Self::vec3(ins),
+                25 => self.cam_end.up = Self::vec3(ins),
+                26 => self.cam_tan_start.up = Self::vec3(ins),
+                27 => self.cam_tan_end.up = Self::vec3(ins),
+                28 => {
+                    self.cam_timers_max[2] = ins.arg_i32(0);
+                    self.cam_timers[2] = 0;
+                    self.cam_ease[2] = 7;
+                }
+                29 => {
+                    // STD_BG_SCRIPT1: `ExecuteAnmIdx(&vm1, arg + 0x300)` or
+                    // `vm1.activeSpriteIdx = -1` when the argument is negative.
+                    let idx = ins.arg_i32(0);
+                    if idx >= 0 {
+                        self.vm1 =
+                            Some(AnmVm::with_script(&self.bg_anm, (idx + 0x300) as u32));
+                        // `ExecuteAnmIdx` runs the script once immediately.
+                        if let Some(vm) = &mut self.vm1 {
+                            if let Ok(mgr) = global_anm().lock() {
+                                vm.tick(&mgr);
+                            }
+                        }
+                    } else if let Some(vm) = &mut self.vm1 {
+                        vm.active_sprite_id = -1;
+                        vm.finished = true;
+                    }
+                }
+                30 => {
+                    // STD_BG_SCRIPT2. The original's negative branch clears
+                    // `vm1` instead of `vm2` (`Stage.cpp`, upstream bug);
+                    // mirrored here for fidelity.
+                    let idx = ins.arg_i32(0);
+                    if idx >= 0 {
+                        self.vm2 =
+                            Some(AnmVm::with_script(&self.bg_anm, (idx + 0x300) as u32));
+                        if let Some(vm) = &mut self.vm2 {
+                            if let Ok(mgr) = global_anm().lock() {
+                                vm.tick(&mgr);
+                            }
+                        }
+                    } else if let Some(vm) = &mut self.vm1 {
+                        vm.active_sprite_id = -1;
+                        vm.finished = true;
+                    }
+                }
                 _ => {}
             }
             self.script_idx += 1;
@@ -342,6 +427,47 @@ impl Stage {
         }
     }
 
+    /// `Stage.cpp::InterpCubic(p0, p1, p2, p3, t)`: cubic Hermite defined by
+    /// `start`, `end` and the two tangents.
+    fn cubic3(
+        out: &mut [f32; 3],
+        start: &[f32; 3],
+        end: &[f32; 3],
+        tan_start: &[f32; 3],
+        tan_end: &[f32; 3],
+        t: f32,
+    ) {
+        for i in 0..3 {
+            out[i] = interp_cubic(start[i], end[i], tan_start[i], tan_end[i], t);
+        }
+    }
+
+    fn vec3(ins: &crate::player::std_parser::StdInstr) -> [f32; 3] {
+        [ins.arg_f32(0), ins.arg_f32(1), ins.arg_f32(2)]
+    }
+
+    fn draw_bg_vms(&self) {
+        let Ok(anm) = global_anm().lock() else {
+            return;
+        };
+        for vm in [self.vm1.as_ref(), self.vm2.as_ref()].into_iter().flatten() {
+            // The original only draws/drives VMs whose `activeSpriteIdx > 0`.
+            if vm.active_sprite_id > 0 && vm.visible && !vm.finished {
+                let _ = anm.draw_sprite(
+                    &vm.anm_key,
+                    vm.active_sprite_id,
+                    vm.pos[0],
+                    vm.pos[1],
+                    vm.scale[0],
+                    vm.scale[1],
+                    vm.rotation[2],
+                    vm.color,
+                    vm.additive,
+                );
+            }
+        }
+    }
+
     pub fn update(&mut self) {
         self.scroll = (self.scroll + 1.2) % 64.0;
         self.step_script();
@@ -372,6 +498,37 @@ impl Stage {
                 1.0
             };
             let t = Self::ease_t(self.cam_ease[idx], t);
+            if self.cam_ease[idx] == 7 {
+                // STAGE_EASE_CUBIC_INTERP: `InterpCubic(start, end, control1,
+                // control2, t)` with the tangent vectors as control points.
+                match idx {
+                    0 => Self::cubic3(
+                        &mut self.cam.pos,
+                        &self.cam_start.pos,
+                        &self.cam_end.pos,
+                        &self.cam_tan_start.pos,
+                        &self.cam_tan_end.pos,
+                        t,
+                    ),
+                    1 => Self::cubic3(
+                        &mut self.cam.look_at,
+                        &self.cam_start.look_at,
+                        &self.cam_end.look_at,
+                        &self.cam_tan_start.look_at,
+                        &self.cam_tan_end.look_at,
+                        t,
+                    ),
+                    _ => Self::cubic3(
+                        &mut self.cam.up,
+                        &self.cam_start.up,
+                        &self.cam_end.up,
+                        &self.cam_tan_start.up,
+                        &self.cam_tan_end.up,
+                        t,
+                    ),
+                }
+                continue;
+            }
             match idx {
                 0 => Self::lerp3(&mut self.cam.pos, &self.cam_start.pos, &self.cam_end.pos, t),
                 1 => Self::lerp3(
@@ -408,12 +565,26 @@ impl Stage {
             for vm in &mut self.quad_vms {
                 vm.tick(&mgr);
             }
+            // `Stage::OnUpdate`: `vm1` / `vm2` run only while a sprite is set.
+            if let Some(vm) = &mut self.vm1 {
+                if vm.active_sprite_id > 0 {
+                    vm.tick(&mgr);
+                }
+            }
+            if let Some(vm) = &mut self.vm2 {
+                if vm.active_sprite_id > 0 {
+                    vm.tick(&mgr);
+                }
+            }
         }
     }
 
     pub fn draw(&self, frame: i32) {
         // Fill playfield with fog color (sky backdrop)
         draw_solid_rect(PLAYFIELD_X, PLAYFIELD_Y, PLAYFIELD_W, PLAYFIELD_H, self.fog_color, false);
+
+        // `OnDrawHighPrio` draws the stage background VMs before the 3D scene.
+        self.draw_bg_vms();
 
         // Render real 3D `.std` geometry using `stg{N}bg.anm`
         let drawn_3d = self.draw_std_3d();
@@ -678,5 +849,127 @@ mod tests {
         stage.step_script();
         assert_eq!(stage.script_idx, 3, "jump lands after the target instruction");
         assert_eq!(stage.script_frame, 6, "script time restarts at args[1]");
+    }
+
+    fn f32_args(x: f32, y: f32, z: f32) -> [u32; 3] {
+        [x.to_bits(), y.to_bits(), z.to_bits()]
+    }
+
+    #[test]
+    fn interp_cubic_matches_the_decompiled_coefficients() {
+        // t=0 -> p0, t=1 -> p1; at t=0.5 the weights are 0.5 / 0.5 / 0.125 / -0.125.
+        assert!((interp_cubic(1.0, 5.0, 9.0, 13.0, 0.0) - 1.0).abs() < 1e-5);
+        assert!((interp_cubic(1.0, 5.0, 9.0, 13.0, 1.0) - 5.0).abs() < 1e-5);
+        let mid = interp_cubic(1.0, 5.0, 9.0, 13.0, 0.5);
+        let expected = 0.5 * (1.0 + 5.0) + 0.125 * (9.0 - 13.0);
+        assert!((mid - expected).abs() < 1e-5, "mid was {mid}");
+    }
+
+    #[test]
+    fn bezier_camera_channel_uses_the_tangents() {
+        let mut stage = Stage::load(1);
+        stage.std_file = Some(synth_std(vec![
+            StdInstr {
+                frame: 0,
+                opcode: 14, // STD_CAM_POS_INTERP_START
+                size: 12,
+                args: f32_args(0.0, 0.0, 0.0),
+            },
+            StdInstr {
+                frame: 0,
+                opcode: 15, // STD_CAM_POS_INTERP_END
+                size: 12,
+                args: f32_args(10.0, 0.0, 0.0),
+            },
+            StdInstr {
+                frame: 0,
+                opcode: 16, // STD_CAM_POS_INTERP_TAN_START
+                size: 12,
+                args: f32_args(0.0, 30.0, 0.0),
+            },
+            StdInstr {
+                frame: 0,
+                opcode: 17, // STD_CAM_POS_INTERP_TAN_END
+                size: 12,
+                args: f32_args(10.0, 0.0, 0.0),
+            },
+            StdInstr {
+                frame: 0,
+                opcode: 18, // STD_CAM_POS_INTERP_BEZIER, 2 frames
+                size: 12,
+                args: [2, 0, 0],
+            },
+        ]));
+        stage.script_idx = 0;
+        stage.script_frame = 0;
+        stage.script_halted = false;
+
+        stage.update(); // executes the setup and evaluates t = 0.5
+        assert_eq!(stage.cam_ease[0], 7, "bezier mode arms the cubic channel");
+        let expected_x = interp_cubic(0.0, 10.0, 0.0, 10.0, 0.5);
+        assert!(
+            (stage.cam.pos[0] - expected_x).abs() < 1e-4,
+            "x was {} (expected {expected_x})",
+            stage.cam.pos[0]
+        );
+        // The asymmetric start tangent bends y away from the straight 0 line.
+        let expected_y = interp_cubic(0.0, 0.0, 30.0, 0.0, 0.5);
+        assert!(
+            (stage.cam.pos[1] - expected_y).abs() < 1e-4,
+            "y was {} (expected {expected_y})",
+            stage.cam.pos[1]
+        );
+        assert!(expected_y.abs() > 1.0, "the curve must leave the straight line");
+    }
+
+    #[test]
+    fn bg_script_opcodes_install_stage_background_vms() {
+        let mut stage = Stage::load(1);
+        stage.std_file = Some(synth_std(vec![
+            StdInstr {
+                frame: 0,
+                opcode: 29, // STD_BG_SCRIPT1
+                size: 12,
+                args: [4, 0, 0],
+            },
+            StdInstr {
+                frame: 0,
+                opcode: 30, // STD_BG_SCRIPT2
+                size: 12,
+                args: [5, 0, 0],
+            },
+        ]));
+        stage.script_idx = 0;
+        stage.script_frame = 0;
+        stage.script_halted = false;
+        stage.step_script();
+        assert_eq!(stage.vm1.as_ref().expect("vm1 installed").script_id, 0x304);
+        assert_eq!(stage.vm2.as_ref().expect("vm2 installed").script_id, 0x305);
+    }
+
+    #[test]
+    fn bg_script_negative_argument_turns_the_vm_off() {
+        let mut stage = Stage::load(1);
+        stage.std_file = Some(synth_std(vec![
+            StdInstr {
+                frame: 0,
+                opcode: 29,
+                size: 12,
+                args: [4, 0, 0],
+            },
+            StdInstr {
+                frame: 0,
+                opcode: 29,
+                size: 12,
+                args: [-1i32 as u32, 0, 0],
+            },
+        ]));
+        stage.script_idx = 0;
+        stage.script_frame = 0;
+        stage.script_halted = false;
+        stage.step_script();
+        let vm = stage.vm1.as_ref().expect("vm1 stays allocated");
+        assert_eq!(vm.active_sprite_id, -1, "negative arg clears the VM sprite");
+        assert!(vm.finished);
     }
 }
