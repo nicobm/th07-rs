@@ -85,6 +85,9 @@ pub struct EnemyBullet {
     pub more_flags: u32,
     /// `Bullet::spawnDelay`: frames the bullet stays inert and uncollidable.
     pub spawn_delay: i32,
+    /// `Bullet::state2`: per-bullet gate reused by the EX instructions
+    /// (Alice's curve bullets and the laser reflections).
+    pub state2: i32,
 }
 
 /// `g_GlobalEclVars`: the four int and four float variables every enemy in a
@@ -516,6 +519,11 @@ pub struct Enemy {
     pub trail_interval: i16,
     pub trail_node_step: i16,
     pub enemy_history: [EnemyHistory; 96],
+    /// `currentContext.func` / `eclExInstr` (`ECL_SET_EX_INS`, 122): an EX
+    /// instruction re-run every frame until cleared with a negative index.
+    pub persistent_ex: Option<(u8, [i32; 8])>,
+    /// Stable identity for deferred operations (EX instructions, `ECL_*BOSS*`).
+    pub uid: u32,
     /// `Enemy::interrupts[32]` + `runInterrupt` (108/109).
     pub interrupts: [i32; 32],
     pub run_interrupt: i32,
@@ -602,7 +610,14 @@ struct EclStepOutputs {
     /// `ECL_SET_BOSS_RUN_INTERRUPT` (145): `(boss_id, runInterrupt)` requests
     /// aimed at another enemy's VM.
     boss_run_interrupts: Vec<(i32, i32)>,
+    /// `ECL_RUN_EX_INS` (121) / `ECL_SET_EX_INS` (122): deferred EX instruction
+    /// calls `(enemy_id, table_index, args)`.
+    ex_requests: Vec<(u32, u8, [i32; 8])>,
 }
+
+/// Monotonic id source for `Enemy`, so deferred EX instruction calls can
+/// address an enemy after the vector is compacted.
+static NEXT_ENEMY_UID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
 
 /// Monotonic id source for `EnemyLaser`, so deferred ECL laser operations can
 /// address a laser even after the vector is compacted.
@@ -748,6 +763,8 @@ impl CombatWorld {
             trail_interval: 0,
             trail_node_step: 1,
             enemy_history: [EnemyHistory::EMPTY; 96],
+            persistent_ex: None,
+            uid: NEXT_ENEMY_UID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             interrupts: [-1; 32],
             run_interrupt: -1,
             hp: life,
@@ -1540,6 +1557,7 @@ impl CombatWorld {
                     ex_flags: 0,
                     more_flags: props.flags,
                     spawn_delay: 0,
+                    state2: 0,
                 };
                 // `SpawnSingleBullet` runs the command list right after the
                 // bullet is initialised.
@@ -1675,6 +1693,15 @@ impl CombatWorld {
         }
     }
 
+    /// Raw EX-instruction arguments (`instr->args[0..7]`).
+    fn ex_args(ins: &crate::combat::ecl_parser::EclInstr) -> [i32; 8] {
+        let mut args = [0i32; 8];
+        for (i, slot) in args.iter_mut().enumerate() {
+            *slot = ins.arg_i32(i);
+        }
+        args
+    }
+
     /// Builds the context the effect manager needs from the ECL VM.
     fn effect_ctx(
         player_x: f32,
@@ -1688,6 +1715,146 @@ impl CombatWorld {
             player_pos: [player_x - PLAYFIELD_X, player_y - PLAYFIELD_Y, 0.0],
             cherry: state.cherry,
             cherry_max: state.cherry_max,
+        }
+    }
+
+    /// `g_EclExInstr[index](enemy, instr)`: the EX instruction table. The
+    /// bullet-internal variants that need sprite slicing, `ScreenEffect`
+    /// shake/pulse, music fades or game-speed changes are not modelled and act
+    /// as explicit no-ops here.
+    fn apply_ex_ins(
+        &mut self,
+        uid: u32,
+        index: u8,
+        args: &[i32; 8],
+        lunatic: bool,
+        mgr: Option<&AnmManager>,
+    ) {
+        let Some(enemy_idx) = self.enemies.iter().position(|x| x.uid == uid) else {
+            return;
+        };
+        match index {
+            0 => {
+                // ExInsSetPosToBoss: copy the boss position/velocity/angle.
+                let boss_idx = self.nth_boss_index(args[1].max(0) as usize);
+                if let Some(boss_idx) = boss_idx {
+                    let (bx, by, bvx, bvy, bang) = {
+                        let b = &self.enemies[boss_idx];
+                        (b.x, b.y, b.vx, b.vy, b.angle)
+                    };
+                    let e = &mut self.enemies[enemy_idx];
+                    e.x = bx;
+                    e.y = by;
+                    e.vx = bvx;
+                    e.vy = bvy;
+                    e.angle = bang;
+                }
+            }
+            1 => self.ex_alice_curve(enemy_idx, args[1], lunatic),
+            3 => {}
+            4 => self.ex_despawn_large_bullet(enemy_idx, mgr),
+            5 => {
+                // ExInsCopyMainBossMovement: adopt the main boss movement.
+                if let Some(boss_idx) = self.nth_boss_index(0) {
+                    let (bx, by, radius, angle_vel) = {
+                        let b = &self.enemies[boss_idx];
+                        (b.x, b.y, b.orbit_radius, b.orbit_angle_vel)
+                    };
+                    let e = &mut self.enemies[enemy_idx];
+                    e.move_interp_start_pos = [bx, by, 0.0];
+                    e.orbit_radius = radius;
+                    e.orbit_angle_vel = angle_vel;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// `g_EnemyManager.bosses[idx]`: the `idx`-th live boss, in spawn order.
+    fn nth_boss_index(&self, idx: usize) -> Option<usize> {
+        self.enemies
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.is_boss && e.active)
+            .nth(idx)
+            .map(|(i, _)| i)
+    }
+
+    /// `ExInsAliceCurveBullets`: slow every live bullet of the selected sprite
+    /// offsets and give it one angular-acceleration command.
+    fn ex_alice_curve(&mut self, _enemy_idx: usize, selector: i32, lunatic: bool) {
+        let duration = if lunatic { 240 } else { 60 };
+        let accel = if lunatic { 1.0 / 190.0 } else { 1.0 / 60.0 };
+        let rng = &mut self.rng;
+        for b in &mut self.bullets {
+            if !b.active || b.state2 != 0 {
+                continue;
+            }
+            let offset = b.sprite_id.rem_euclid(16);
+            if selector == 1 && offset != 8 {
+                continue;
+            }
+            if selector == 2 && offset != 4 {
+                continue;
+            }
+            let sign = match offset {
+                2 | 4 => -1.0f32,
+                6 | 8 => 1.0f32,
+                _ => continue,
+            };
+            let pi = std::f32::consts::PI;
+            let angle = sign * pi / (rng.get_random_f32_in_range(60.0) + 180.0);
+            b.speed = 0.3;
+            b.commands = [BulletCommand::default(); 6];
+            b.commands[0] = BulletCommand {
+                speed: accel,
+                angle,
+                duration,
+                loop_count: 0,
+                kind: 0x20,
+                flag: 0,
+            };
+            b.more_flags |= 0x20;
+            b.cur_cmd = 0;
+            b.cmd_states = [BulletCmdState::default(); 5];
+            b.ex_flags = 0;
+            b.state2 = 1;
+        }
+    }
+
+    /// `ExInsDespawnLargeBulletAndSavePos`: consume the first bullet whose
+    /// sprite is at least 60px tall, store its position in context float
+    /// vars 1/2 and spawn effect 2 there.
+    fn ex_despawn_large_bullet(&mut self, enemy_idx: usize, mgr: Option<&AnmManager>) {
+        self.enemies[enemy_idx].vars_f[0] = -999.0;
+        let mut saved = None;
+        for b in &mut self.bullets {
+            if !b.active {
+                continue;
+            }
+            let tall = mgr
+                .and_then(|m| m.get_entry_sprite("etama.anm", 0, b.sprite_id))
+                .is_some_and(|s| s.height >= 60.0);
+            if tall {
+                saved = Some((b.x, b.y));
+                b.active = false;
+                break;
+            }
+        }
+        if let Some((x, y)) = saved {
+            self.enemies[enemy_idx].vars_f[0] = x - PLAYFIELD_X;
+            self.enemies[enemy_idx].vars_f[1] = y - PLAYFIELD_Y;
+            let ctx = crate::effect::EffectCtx::default();
+            if let Ok(mut fx) = crate::effect::global_effects().lock() {
+                fx.spawn_effect(
+                    2,
+                    [x - PLAYFIELD_X, y - PLAYFIELD_Y, 0.0],
+                    1,
+                    0xffff_ffff,
+                    &ctx,
+                    mgr,
+                );
+            }
         }
     }
 
@@ -1751,6 +1918,12 @@ impl CombatWorld {
         out: &mut EclStepOutputs,
         boss_views: &[Option<EclVarsView>],
     ) {
+        // `currentContext.func` (`ECL_SET_EX_INS`) runs once per frame for as
+        // long as it is registered.
+        if let Some((index, args)) = e.persistent_ex {
+            out.ex_requests.push((e.uid, index, args));
+        }
+
         // `ECL_SET_PERIODIC_CALLBACK` (144): every `periodic_timer` frames the
         // configured sub runs in place of the main script for one frame
         // (`EnemyManager.cpp` calls it from the `restart` label, so it fires
@@ -2661,6 +2834,20 @@ impl CombatWorld {
                     // ECL_SET_VM_AUTO_ROTATE (`args[0].b[0]`)
                     e.vm_auto_rotate = (ins.arg_i32(0) & 0xff) != 0;
                 }
+                121 => {
+                    // ECL_RUN_EX_INS: one-shot EX instruction.
+                    let index = resolve_i(e, 0, rng).clamp(0, 23) as u8;
+                    out.ex_requests.push((e.uid, index, Self::ex_args(ins)));
+                }
+                122 => {
+                    // ECL_SET_EX_INS: register (or clear) the per-frame EX call.
+                    let index = resolve_i(e, 0, rng);
+                    e.persistent_ex = if index >= 0 {
+                        Some((index.clamp(0, 23) as u8, Self::ex_args(ins)))
+                    } else {
+                        None
+                    };
+                }
                 128 => {
                     // ECL_SET_PRIMARY_VM_INTERRUPT
                     e.vm.pending_interrupt = resolve_i(e, 0, rng);
@@ -3244,6 +3431,14 @@ impl CombatWorld {
                 if !e.is_boss && !e.disable_oob_despawn && head_out && tail_out {
                     e.active = false;
                 }
+            }
+        }
+
+        if !out.ex_requests.is_empty() {
+            let requests = std::mem::take(&mut out.ex_requests);
+            let lunatic = state.difficulty as u8 == 3;
+            for (uid, index, args) in requests {
+                self.apply_ex_ins(uid, index, &args, lunatic, mgr);
             }
         }
 
@@ -4434,6 +4629,124 @@ mod tests {
         world.update(&mut player, &mut state, false, false);
         assert_eq!(state.lives, lives - 1, "a trail node damages the player");
         assert!(player.invuln_timer > 0);
+    }
+
+    #[test]
+    fn ex_set_pos_to_boss_copies_position_velocity_and_angle() {
+        let mut world = world_with_subs(vec![
+            vec![ins(121, 0, 0, &[0, 0])], // caster: EX 0, boss 0
+            vec![],                        // boss sub
+        ]);
+        let mut caster = enemy_running(0);
+        caster.x = PLAYFIELD_X + 10.0;
+        let mut boss = enemy_running(1);
+        boss.is_boss = true;
+        boss.boss_id = 0;
+        boss.x = PLAYFIELD_X + 250.0;
+        boss.y = PLAYFIELD_Y + 40.0;
+        boss.vx = 1.5;
+        boss.vy = -0.5;
+        boss.angle = 2.0;
+        world.enemies.push(caster);
+        world.enemies.push(boss);
+
+        let mut player = Player::new(ShotType::ReimuA);
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+
+        let boss_x = world.enemies[1].x;
+        let boss_y = world.enemies[1].y;
+        assert!((world.enemies[0].x - boss_x).abs() < 1e-3, "copies boss x");
+        assert!((world.enemies[0].y - boss_y).abs() < 1e-3, "copies boss y");
+        assert_eq!(world.enemies[0].vx, 1.5);
+        assert_eq!(world.enemies[0].vy, -0.5);
+        assert_eq!(world.enemies[0].angle, 2.0);
+    }
+
+    #[test]
+    fn ex_set_ex_ins_runs_every_frame_until_cleared() {
+        let mut world = world_with_subs(vec![
+            vec![ins(122, 0, 0, &[0, 0])], // register EX 0 (follow boss 0)
+            vec![],
+        ]);
+        let mut caster = enemy_running(0);
+        caster.x = PLAYFIELD_X + 10.0;
+        let mut boss = enemy_running(1);
+        boss.is_boss = true;
+        boss.boss_id = 0;
+        boss.x = PLAYFIELD_X + 250.0;
+        boss.y = PLAYFIELD_Y + 40.0;
+        world.enemies.push(caster);
+        world.enemies.push(boss);
+
+        let mut player = Player::new(ShotType::ReimuA);
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+        assert!(
+            (world.enemies[0].x - (PLAYFIELD_X + 10.0)).abs() < 1e-3,
+            "the persistent call starts the frame after registration"
+        );
+
+        world.enemies[1].x = PLAYFIELD_X + 120.0;
+        world.enemies[1].y = PLAYFIELD_Y + 80.0;
+        world.update(&mut player, &mut state, false, false);
+        assert!(
+            (world.enemies[0].x - world.enemies[1].x).abs() < 1e-3,
+            "the registered EX re-runs every frame"
+        );
+
+        // Clear it with a negative table index.
+        world.enemies[0].persistent_ex = None;
+        world.enemies[0].x = PLAYFIELD_X + 10.0;
+        world.enemies[1].x = PLAYFIELD_X + 300.0;
+        world.update(&mut player, &mut state, false, false);
+        assert!(
+            (world.enemies[0].x - (PLAYFIELD_X + 10.0)).abs() < 1e-3,
+            "no more EX calls once cleared"
+        );
+    }
+
+    #[test]
+    fn ex_alice_curve_slows_and_curves_bullets() {
+        let mut world = world_with_sub(vec![ins(121, 0, 0, &[1, 0])]);
+        let mut e = enemy_running(0);
+        e.x = PLAYFIELD_X + 100.0;
+        e.y = PLAYFIELD_Y + 100.0;
+        world.enemies.push(e);
+        world.bullets.push(EnemyBullet {
+            x: PLAYFIELD_X + 120.0,
+            y: PLAYFIELD_Y + 100.0,
+            vx: 2.0,
+            vy: 0.0,
+            angle: 0.0,
+            speed: 2.0,
+            radius: 4.0,
+            sprite_id: 2,
+            color: 0xffff_ffff,
+            grazed: false,
+            active: true,
+            commands: [BulletCommand::default(); 6],
+            cmd_states: [BulletCmdState::default(); 5],
+            cur_cmd: 0,
+            ex_flags: 0,
+            more_flags: 0,
+            spawn_delay: 0,
+            state2: 0,
+        });
+
+        let mut player = Player::new(ShotType::ReimuA);
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+
+        let b = &world.bullets[0];
+        assert_eq!(b.state2, 1, "the EX instruction marks the bullet");
+        assert!(
+            b.speed >= 0.3 - 1e-6 && b.speed <= 0.32,
+            "speed drops to ~0.3 (one accel tick may already run): {}",
+            b.speed
+        );
+        assert_eq!(b.commands[0].kind, 0x20, "angular accel command fitted");
+        assert_ne!(b.more_flags & 0x20, 0, "the command bit is enabled");
     }
 
     #[test]
