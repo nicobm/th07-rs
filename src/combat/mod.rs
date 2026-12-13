@@ -484,6 +484,15 @@ pub struct Enemy {
     pub periodic_timer: i32,
     pub periodic_sub: Option<usize>,
     pub periodic_counter: i32,
+    /// `Enemy::effects[24]` / `effectsNum` / `effectDistance`: effect slots
+    /// owned by this enemy (`ECL_SPAWN_EFFECT`, 100).
+    pub effects: [Option<usize>; 24],
+    pub effects_num: usize,
+    pub effect_distance: f32,
+    /// `Enemy::specialEffect` (the spell ring) and `customSpecialEffectPos`
+    /// (`ECL_SET_SPECIAL_EFFECT_POS`, 149).
+    pub special_effect: Option<usize>,
+    pub custom_special_effect_pos: bool,
     /// `Enemy::interrupts[32]` + `runInterrupt` (108/109).
     pub interrupts: [i32; 32],
     pub run_interrupt: i32,
@@ -562,6 +571,8 @@ struct EclStepOutputs {
     clear_bullets: Option<bool>, // Some(true) = spawn items, Some(false) = no items
     clear_lasers: bool,
     remove_non_boss_enemies: bool,
+    /// `ECL_END_SPELLCARD` (91): release every boss's special ring effect.
+    clear_special_effects: bool,
     /// `ECL_REMOVE_BULLETS_RADIUS` (143): `(x, y, radius)` circles whose bullets
     /// turn into auto-collected point items (`BulletManager::RemoveBulletsInRadius`).
     remove_bullet_radius: Vec<(f32, f32, f32)>,
@@ -704,6 +715,11 @@ impl CombatWorld {
             periodic_timer: 0,
             periodic_sub: None,
             periodic_counter: 0,
+            effects: [None; 24],
+            effects_num: 0,
+            effect_distance: 0.0,
+            special_effect: None,
+            custom_special_effect_pos: false,
             interrupts: [-1; 32],
             run_interrupt: -1,
             hp: life,
@@ -1631,6 +1647,68 @@ impl CombatWorld {
         }
     }
 
+    /// Builds the context the effect manager needs from the ECL VM.
+    fn effect_ctx(
+        player_x: f32,
+        player_y: f32,
+        state: &GameState,
+    ) -> crate::effect::EffectCtx {
+        let (cam_pos, cam_look) = crate::player::stage::global_camera();
+        crate::effect::EffectCtx {
+            cam_pos,
+            cam_look,
+            player_pos: [player_x - PLAYFIELD_X, player_y - PLAYFIELD_Y, 0.0],
+            cherry: state.cherry,
+            cherry_max: state.cherry_max,
+        }
+    }
+
+    /// `Enemy::UpdateEffects`: keeps the owned effects attached to the enemy.
+    fn update_enemy_effects(e: &mut Enemy) {
+        if e.effects_num == 0 {
+            return;
+        }
+        let pos = [e.x - PLAYFIELD_X, e.y - PLAYFIELD_Y, 0.0];
+        let visible = !e.has_no_collision;
+        if let Ok(mut fx) = crate::effect::global_effects().lock() {
+            for i in 0..e.effects_num {
+                let Some(slot) = e.effects[i] else { continue };
+                if let Some(effect) = fx.effect_mut(slot) {
+                    effect.vm.visible = visible;
+                    effect.emitter_pos = pos;
+                    if effect.radius < e.effect_distance {
+                        effect.radius += 0.3;
+                    }
+                    effect.angle_vel = crate::core::zun_math::reduce_angle(
+                        effect.angle_vel + std::f32::consts::PI / 100.0,
+                    );
+                }
+            }
+        }
+    }
+
+    /// `Enemy::ResetEffectArray`: fades the owned effects out and drops the ring.
+    fn reset_enemy_effects(e: &mut Enemy) {
+        if e.effects_num == 0 && e.special_effect.is_none() {
+            e.effects = [None; 24];
+            e.effects_num = 0;
+            return;
+        }
+        if let Ok(mut fx) = crate::effect::global_effects().lock() {
+            for i in 0..e.effects_num {
+                let Some(slot) = e.effects[i] else { continue };
+                if let Some(effect) = fx.effect_mut(slot) {
+                    effect.is_fading_out = true;
+                }
+            }
+            if let Some(slot) = e.special_effect.take() {
+                fx.clear_effect(slot);
+            }
+        }
+        e.effects = [None; 24];
+        e.effects_num = 0;
+    }
+
     /// Executes one frame of an enemy's `.ecl` subroutine instructions.
     #[allow(clippy::too_many_arguments)]
     fn run_enemy_ecl(
@@ -2449,12 +2527,34 @@ impl CombatWorld {
                     };
                     e.spellcard = Some(name);
                     out.clear_bullets = Some(true);
+                    // `BeginSpellcard` spawns the spell ring (special effect 25)
+                    // whose scale interpolates over the timer threshold.
+                    let pos = [e.x - PLAYFIELD_X, e.y - PLAYFIELD_Y, 0.0];
+                    let ctx = Self::effect_ctx(player_x, player_y, state);
+                    let threshold = e.timer_cb_threshold;
+                    if let Ok(mut fx) = crate::effect::global_effects().lock() {
+                        if let Some(slot) =
+                            fx.spawn_special_effect(25, pos, 1, 0xffff_ffff, &ctx, mgr)
+                        {
+                            if let Some(effect) = fx.effect_mut(slot) {
+                                effect.vm.interp_start[4] = 0;
+                                effect.vm.interp_end[4] = threshold;
+                                effect.vm.interp_ease[4] = 0;
+                                effect.vm.scale_interp_initial = effect.vm.scale;
+                                effect.vm.scale_interp_final = [1.0 / 8.0, 1.0 / 8.0];
+                                effect.pos = pos;
+                            }
+                            e.special_effect = Some(slot);
+                            e.custom_special_effect_pos = false;
+                        }
+                    }
                 }
                 91 => {
                     // ECL_END_SPELLCARD
                     e.spellcard = None;
                     state.add_score(100_000);
                     out.clear_bullets = Some(true);
+                    out.clear_special_effects = true;
                     if let Ok(snd) = global_sound().lock() {
                         snd.play_sfx(sfx::ENEMY_SPELLCARD_END);
                     }
@@ -2596,6 +2696,89 @@ impl CombatWorld {
                         e.spellcard = Some(spell.to_owned());
                         if let Ok(mut snd) = global_sound().lock() {
                             snd.play_bgm_by_name(bgm);
+                        }
+                    }
+                }
+                100 => {
+                    // ECL_SPAWN_EFFECT: attach effect 13 (orbit aura) to this
+                    // enemy; args 1..3 = orbit axis, arg 4 = radius target.
+                    let color = crate::effect::BULLET_COLORS
+                        [resolve_i(e, 0, rng).rem_euclid(28) as usize];
+                    let ctx = Self::effect_ctx(player_x, player_y, state);
+                    let pos = [e.x - PLAYFIELD_X, e.y - PLAYFIELD_Y, 0.0];
+                    let mut spawned = None;
+                    if let Ok(mut fx) = crate::effect::global_effects().lock() {
+                        spawned = fx.spawn_effect(13, pos, 1, color, &ctx, mgr);
+                        if let Some(slot) = spawned {
+                            if let Some(effect) = fx.effect_mut(slot) {
+                                effect.direction =
+                                    [ins.arg_f32(1), ins.arg_f32(2), ins.arg_f32(3)];
+                            }
+                        }
+                    }
+                    if let Some(slot) = spawned {
+                        e.effect_distance = ins.arg_f32(4);
+                        if e.effects_num < e.effects.len() {
+                            e.effects[e.effects_num] = Some(slot);
+                            e.effects_num += 1;
+                        }
+                    }
+                }
+                117 => {
+                    // ECL_SPAWN_PARTICLES: effect id, count, colour.
+                    let id = resolve_i(e, 0, rng);
+                    let count = resolve_i(e, 1, rng);
+                    let color = resolve_i(e, 2, rng) as u32;
+                    let ctx = Self::effect_ctx(player_x, player_y, state);
+                    let pos = [e.x - PLAYFIELD_X, e.y - PLAYFIELD_Y, 0.0];
+                    if let Ok(mut fx) = crate::effect::global_effects().lock() {
+                        fx.spawn_effect(id, pos, count, color, &ctx, mgr);
+                    }
+                }
+                118 => {
+                    // ECL_SPAWN_MOVING_PARTICLES: id, count, colour, then the
+                    // per-particle velocity in args 3..5.
+                    let id = resolve_i(e, 0, rng);
+                    let count = resolve_i(e, 1, rng);
+                    let color = resolve_i(e, 2, rng) as u32;
+                    let custom = [
+                        resolve_f(e, 3, rng),
+                        resolve_f(e, 4, rng),
+                        resolve_f(e, 5, rng),
+                    ];
+                    let ctx = Self::effect_ctx(player_x, player_y, state);
+                    let pos = [e.x - PLAYFIELD_X, e.y - PLAYFIELD_Y, 0.0];
+                    if let Ok(mut fx) = crate::effect::global_effects().lock() {
+                        fx.spawn_effect_ex(id, pos, custom, count, color, &ctx, mgr);
+                    }
+                }
+                140 => {
+                    // ECL_SET_GLOBAL_EFFECT_COLOR_MUL
+                    let rgba = [
+                        resolve_f(e, 0, rng),
+                        resolve_f(e, 1, rng),
+                        resolve_f(e, 2, rng),
+                        resolve_f(e, 3, rng),
+                    ];
+                    if let Ok(mut fx) = crate::effect::global_effects().lock() {
+                        fx.global_color_mul = rgba;
+                    }
+                }
+                149 => {
+                    // ECL_SET_SPECIAL_EFFECT_POS: arg0 != 0 keeps the ring on the
+                    // enemy; 0 pins it to the given position.
+                    let custom = resolve_i(e, 0, rng) != 0;
+                    e.custom_special_effect_pos = custom;
+                    if !custom {
+                        if let Some(slot) = e.special_effect {
+                            let pos = [
+                                resolve_f(e, 1, rng),
+                                resolve_f(e, 2, rng),
+                                resolve_f(e, 3, rng),
+                            ];
+                            if let Ok(mut fx) = crate::effect::global_effects().lock() {
+                                fx.set_effect_pos(slot, pos);
+                            }
                         }
                     }
                 }
@@ -2927,6 +3110,7 @@ impl CombatWorld {
                     }
                 }
                 Self::update_interps(e);
+                Self::update_enemy_effects(e);
                 let prev_x = e.x;
                 let prev_y = e.y;
                 e.x += e.vx;
@@ -3027,7 +3211,24 @@ impl CombatWorld {
             }
         }
         if out.remove_non_boss_enemies {
-            self.enemies.retain(|e| e.is_boss);
+            self.enemies.retain_mut(|e| {
+                if e.is_boss {
+                    true
+                } else {
+                    Self::reset_enemy_effects(e);
+                    false
+                }
+            });
+        }
+        if out.clear_special_effects {
+            // `EndSpellcard` releases every boss's special ring.
+            for e in &mut self.enemies {
+                if let Some(slot) = e.special_effect.take() {
+                    if let Ok(mut fx) = crate::effect::global_effects().lock() {
+                        fx.clear_effect(slot);
+                    }
+                }
+            }
         }
         for (sub, sx, sy, life, drop_id, sc) in out.new_enemies {
             let mut enemy = Self::make_enemy(&self.enm_anm, mgr, sub, sx, sy, life, drop_id, sc);
@@ -3163,7 +3364,14 @@ impl CombatWorld {
                 }
             }
         }
-        self.enemies.retain(|e| e.active);
+        self.enemies.retain_mut(|e| {
+            if e.active {
+                true
+            } else {
+                Self::reset_enemy_effects(e);
+                false
+            }
+        });
         if boss_defeated {
             self.cancel_all_bullets(state);
             self.stage_cleared = true;

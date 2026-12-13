@@ -125,9 +125,23 @@ impl Supervisor {
         self.game = GameState::new(difficulty, shot_type, stage_num, practice);
         self.player = Player::new(shot_type);
         self.stage = Some(Stage::load(stage_num));
+        Self::reset_stage_effects(stage_num);
         self.combat = Some(CombatWorld::new(stage_num));
         self.dialogue = Some(DialogueVm::load(stage_num, shot_type));
         self.state = SupervisorState::InGame;
+    }
+
+    /// `EffectManager::Reset`/`AddedCallback`: clear the pool and load the
+    /// per-stage effect ANM (plus `etama.anm`, which holds the effect scripts).
+    fn reset_stage_effects(stage_num: i32) {
+        // Lock order everywhere is ANM -> effects; keep it here too.
+        if let Ok(mut anm) = crate::anm::global_anm().lock() {
+            let _ = anm.load_anm(crate::effect::stage_effect_anm(stage_num));
+            let _ = anm.load_anm("etama.anm");
+        }
+        if let Ok(mut fx) = crate::effect::global_effects().lock() {
+            fx.reset_for_stage(stage_num);
+        }
     }
 
     fn advance_next_stage(&mut self) {
@@ -146,6 +160,7 @@ impl Supervisor {
         self.game.stage = next;
         self.game.stage_frame = 0;
         self.stage = Some(Stage::load(next));
+        Self::reset_stage_effects(next);
         self.combat = Some(CombatWorld::new(next));
         self.dialogue = Some(DialogueVm::load(next, self.game.shot_type));
     }
@@ -196,6 +211,25 @@ impl Supervisor {
                     };
                     if let Some(st) = &mut self.stage {
                         st.update();
+                    }
+                    // `EffectManager::OnUpdate` runs after the stage camera is
+                    // published and before combat, so this frame's spawns draw.
+                    let (cam_pos, cam_look) = crate::player::stage::global_camera();
+                    let fx_ctx = crate::effect::EffectCtx {
+                        cam_pos,
+                        cam_look,
+                        player_pos: [
+                            self.player.x - crate::ui::PLAYFIELD_X,
+                            self.player.y - crate::ui::PLAYFIELD_Y,
+                            0.0,
+                        ],
+                        cherry: self.game.cherry,
+                        cherry_max: self.game.cherry_max,
+                    };
+                    if let Ok(anm) = crate::anm::global_anm().lock() {
+                        if let Ok(mut fx) = crate::effect::global_effects().lock() {
+                            fx.update(&anm, &fx_ctx);
+                        }
                     }
                     let mut game_over = false;
                     let mut stage_done = false;
@@ -278,6 +312,11 @@ impl Supervisor {
             SupervisorState::InGame | SupervisorState::Paused | SupervisorState::GameOver => {
                 if let Some(st) = &self.stage {
                     st.draw(self.frame);
+                }
+                if let Ok(anm) = crate::anm::global_anm().lock() {
+                    if let Ok(fx) = crate::effect::global_effects().lock() {
+                        fx.draw(&anm);
+                    }
                 }
                 if let Some(combat) = &self.combat {
                     combat.draw();

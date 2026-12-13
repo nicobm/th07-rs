@@ -1,0 +1,1023 @@
+//! `EffectManager` from `some100/th07/src/th07/EffectManager.cpp`.
+//!
+//! A pool of 400 normal + 8 special effects, each an `effect.anm` /
+//! `etama.anm` / `stg{N}bg.anm` script plus per-type physics. ECL opcodes
+//! `ECL_SPAWN_EFFECT` (100), `ECL_SPAWN_PARTICLES` (117),
+//! `ECL_SPAWN_MOVING_PARTICLES` (118), `ECL_SET_GLOBAL_EFFECT_COLOR_MUL` (140)
+//! and `ECL_SET_SPECIAL_EFFECT_POS` (149) drive it, and `ECL_BEGIN_SPELLCARD`
+//! (90) spawns the spell ring (effect 25).
+//!
+//! Drawing is 2D through the shared `AnmManager`. Layer 0/3 effects use the
+//! original playfield offset; the billboard/weather layers (1/2) are drawn as
+//! 2D sprites at their playfield-local position as an approximation because the
+//! port has no D3D billboard path yet.
+
+use crate::anm::{AnmManager, AnmVm};
+use crate::core::{zun_math, Rng};
+use crate::ui::{PLAYFIELD_X, PLAYFIELD_Y};
+
+pub const MAX_NORMAL_EFFECTS: usize = 400;
+pub const MAX_SPECIAL_EFFECTS: usize = 8;
+pub const MAX_EFFECTS: usize = MAX_NORMAL_EFFECTS + MAX_SPECIAL_EFFECTS;
+
+/// `g_BulletColorsArray` (`BulletManager.cpp`), indexed by the ECL 100 colour
+/// argument.
+pub const BULLET_COLORS: [u32; 28] = [
+    0xFF00_0000,
+    0xFF30_3030,
+    0xFF60_6060,
+    0xFF50_0000,
+    0xFF90_0000,
+    0xFFFF_2020,
+    0xFF40_0040,
+    0xFF80_0080,
+    0xFFFF_30FF,
+    0xFF00_0050,
+    0xFF00_0090,
+    0xFF20_20FF,
+    0xFF20_3060,
+    0xFF30_4090,
+    0xFF30_80FF,
+    0xFF00_5000,
+    0xFF00_9000,
+    0xFF20_FF20,
+    0xFF20_6000,
+    0xFF40_9010,
+    0xFF80_FF20,
+    0xFF50_5000,
+    0xFF90_9000,
+    0xFFFF_FF20,
+    0xFF60_3000,
+    0xFF90_4010,
+    0xFFF0_8020,
+    0xFFFF_FFFF,
+];
+
+/// Which `.anm` file an effect script lives in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnmSource {
+    /// `etama.anm`, loaded at sprite/script offset `0x200`.
+    Etama,
+    /// Per-stage `eff01..eff08.anm`, loaded at offset `0x2dc`.
+    Eff,
+    /// Per-stage `stg{N}bg.anm`, loaded at offset `0x300`.
+    StageBg,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpdateKind {
+    None,
+    Physics,
+    Orbit,
+    Gather60,
+    Gather240,
+    BurstEaseOut30,
+    AttachCamera,
+    AttachPlayer,
+    Weather,
+    Burst30,
+    NoOp,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InitKind {
+    None,
+    DeceleratingBurst,
+    DeceleratingBurstFast,
+    TwoD,
+    RandomDir,
+    RandomDirWithSpeed,
+    WeatherForward,
+    WeatherVortex,
+    WeatherBackward,
+    WeatherSlow,
+    WeatherFalling,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct EffectTypeInfo {
+    pub anm: AnmSource,
+    /// Script id **local to the file** (global id minus the load offset).
+    pub script: u32,
+    pub update: UpdateKind,
+    pub init: InitKind,
+}
+
+const ETAMA: u32 = 0x200;
+const EFF: u32 = 0x2dc;
+const STAGE_BG: u32 = 0x300;
+
+const fn etama(id: u32, update: UpdateKind, init: InitKind) -> EffectTypeInfo {
+    EffectTypeInfo {
+        anm: AnmSource::Etama,
+        script: id - ETAMA,
+        update,
+        init,
+    }
+}
+
+const fn eff(id: u32, update: UpdateKind, init: InitKind) -> EffectTypeInfo {
+    EffectTypeInfo {
+        anm: AnmSource::Eff,
+        script: id - EFF,
+        update,
+        init,
+    }
+}
+
+const fn stage_bg(id: u32, update: UpdateKind, init: InitKind) -> EffectTypeInfo {
+    EffectTypeInfo {
+        anm: AnmSource::StageBg,
+        script: id - STAGE_BG,
+        update,
+        init,
+    }
+}
+
+/// `ANM_SPRITE_BULLETS_CHERRY_PETAL` (global), local to `etama.anm`.
+pub const CHERRY_PETAL_SPRITE: i32 = 0x2d8 - 0x200;
+
+/// Context the init/update callbacks need from the rest of the game.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EffectCtx {
+    pub cam_pos: [f32; 3],
+    pub cam_look: [f32; 3],
+    pub player_pos: [f32; 3],
+    pub cherry: i32,
+    pub cherry_max: i32,
+}
+
+/// `g_EffectMapping[34]` (`EffectManager.cpp`).
+pub const EFFECT_MAPPING: [EffectTypeInfo; 34] = [
+    // 0: ENEMY_DEATH_EXPLOSION
+    etama(0x2ab, UpdateKind::None, InitKind::None),
+    // 1: ENEMY_UNK1
+    etama(0x2ac, UpdateKind::None, InitKind::None),
+    // 2: ENEMY_UNK2
+    etama(0x2ad, UpdateKind::None, InitKind::None),
+    // 3: ENEMY_UNK3 — decelerating burst
+    etama(0x2ae, UpdateKind::Physics, InitKind::DeceleratingBurst),
+    // 4..11: UNK8..UNK15 — fast decelerating burst
+    etama(0x2b3, UpdateKind::Physics, InitKind::DeceleratingBurstFast),
+    etama(0x2b4, UpdateKind::Physics, InitKind::DeceleratingBurstFast),
+    etama(0x2b5, UpdateKind::Physics, InitKind::DeceleratingBurstFast),
+    etama(0x2b6, UpdateKind::Physics, InitKind::DeceleratingBurstFast),
+    etama(0x2b7, UpdateKind::Physics, InitKind::DeceleratingBurstFast),
+    etama(0x2b8, UpdateKind::Physics, InitKind::DeceleratingBurstFast),
+    etama(0x2b9, UpdateKind::Physics, InitKind::DeceleratingBurstFast),
+    etama(0x2ba, UpdateKind::Physics, InitKind::DeceleratingBurstFast),
+    // 12: UNK16
+    etama(0x2bb, UpdateKind::None, InitKind::None),
+    // 13..15: UNK17 — orbiting 2D effect
+    etama(0x2bc, UpdateKind::Orbit, InitKind::TwoD),
+    etama(0x2bc, UpdateKind::Orbit, InitKind::TwoD),
+    etama(0x2bc, UpdateKind::Orbit, InitKind::TwoD),
+    // 16: SPELLCARD_BG_ARRAY (eff0X.anm script 0)
+    eff(0x2dc, UpdateKind::None, InitKind::None),
+    // 17: UNK4 — gather over 60 frames
+    etama(0x2af, UpdateKind::Gather60, InitKind::RandomDir),
+    // 18: UNK5 — gather over 240 frames
+    etama(0x2b0, UpdateKind::Gather240, InitKind::RandomDir),
+    // 19: UNK18
+    etama(0x2bd, UpdateKind::NoOp, InitKind::None),
+    // 20: FALLING_WEATHER — forward
+    etama(0x2bf, UpdateKind::Weather, InitKind::WeatherForward),
+    // 21: UNK21
+    etama(0x2c3, UpdateKind::None, InitKind::None),
+    // 22: UNK19 — burst easing out over 30 frames
+    etama(0x2c0, UpdateKind::BurstEaseOut30, InitKind::RandomDirWithSpeed),
+    // 23: STAGE_BG_SHOW_CRESCENT_ST3 — follows the camera
+    stage_bg(0x304, UpdateKind::AttachCamera, InitKind::None),
+    // 24: UNK20 — follows the player
+    etama(0x2c2, UpdateKind::AttachPlayer, InitKind::None),
+    // 25: SHOW_SPELL_RING
+    etama(0x2da, UpdateKind::NoOp, InitKind::None),
+    // 26: FALLING_WEATHER — vortex
+    etama(0x2bf, UpdateKind::Weather, InitKind::WeatherVortex),
+    // 27: FALLING_WEATHER — backward
+    etama(0x2bf, UpdateKind::Weather, InitKind::WeatherBackward),
+    // 28: SHOW_BORDER
+    etama(0x2db, UpdateKind::NoOp, InitKind::None),
+    // 29: UNK7 — burst over 30 frames
+    etama(0x2b2, UpdateKind::Burst30, InitKind::RandomDir),
+    // 30: FALLING_WEATHER — slow
+    etama(0x2bf, UpdateKind::Weather, InitKind::WeatherSlow),
+    // 31: FALLING_WEATHER — falling
+    etama(0x2bf, UpdateKind::Weather, InitKind::WeatherFalling),
+    // 32: RANDOM_CHERRY_PETAL
+    etama(
+        0x2c1,
+        UpdateKind::BurstEaseOut30,
+        InitKind::RandomDirWithSpeed,
+    ),
+    // 33: UNK6 — gather over 60 frames
+    etama(0x2b1, UpdateKind::Gather60, InitKind::RandomDir),
+];
+
+/// Per-stage effect `.anm` loaded at `ANM_OFFSET_EFFECTS` (`AddedCallback`).
+#[must_use]
+pub fn stage_effect_anm(stage: i32) -> &'static str {
+    match stage {
+        1 => "eff01.anm",
+        2 => "eff02.anm",
+        3 => "eff03.anm",
+        4 => "eff04.anm",
+        5 | 6 => "eff05.anm",
+        7 => "eff02.anm",  // EXTRASTAGE
+        8 => "eff07.anm",  // PHANTASM
+        _ => "eff01.anm",
+    }
+}
+
+/// One `Effect` slot.
+#[derive(Clone, Debug)]
+pub struct Effect {
+    pub vm: AnmVm,
+    pub pos: [f32; 3],
+    pub custom: [f32; 3],
+    pub velocity: [f32; 3],
+    pub accel: [f32; 3],
+    pub base_pos: [f32; 3],
+    pub emitter_pos: [f32; 3],
+    pub direction: [f32; 3],
+    pub radius: f32,
+    pub angle_vel: f32,
+    pub timer: i32,
+    pub update: UpdateKind,
+    pub in_use: bool,
+    pub effect_id: i32,
+    pub is_fading_out: bool,
+    pub fade_out_time: i8,
+    pub draw_type: i32,
+    pub anm_key: String,
+}
+
+impl Effect {
+    fn empty() -> Self {
+        Self {
+            vm: AnmVm::default(),
+            pos: [0.0; 3],
+            custom: [0.0; 3],
+            velocity: [0.0; 3],
+            accel: [0.0; 3],
+            base_pos: [0.0; 3],
+            emitter_pos: [0.0; 3],
+            direction: [0.0; 3],
+            radius: 0.0,
+            angle_vel: 0.0,
+            timer: 0,
+            update: UpdateKind::None,
+            in_use: false,
+            effect_id: 0,
+            is_fading_out: false,
+            fade_out_time: 0,
+            draw_type: 0,
+            anm_key: String::new(),
+        }
+    }
+}
+
+
+/// `EffectManager`: the effect pool, its RNG and the per-frame draw layers.
+pub struct EffectManager {
+    pub effects: Vec<Effect>,
+    next_index: usize,
+    pub active_effects: i32,
+    /// Effect slots per draw layer (0 = normal 2D, 1 = 3D/billboard weather,
+    /// 2 = billboard 2D, 3 = additive 2D), rebuilt every update.
+    pub layer: [Vec<usize>; 4],
+    pub frame_counter: i32,
+    /// `globalColorMultiplier{R,G,B,A}` (`ECL_SET_GLOBAL_EFFECT_COLOR_MUL`, 140).
+    pub global_color_mul: [f32; 4],
+    pub rng: Rng,
+    pub stage_num: i32,
+    pub stage_eff_anm: String,
+    pub stage_bg_anm: String,
+}
+
+impl Default for EffectManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl EffectManager {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            effects: (0..MAX_EFFECTS).map(|_| Effect::empty()).collect(),
+            next_index: 0,
+            active_effects: 0,
+            layer: [Vec::new(), Vec::new(), Vec::new(), Vec::new()],
+            frame_counter: 0,
+            global_color_mul: [1.0; 4],
+            rng: Rng::new(0x7e57),
+            stage_num: 1,
+            stage_eff_anm: stage_effect_anm(1).to_owned(),
+            stage_bg_anm: "stg1bg.anm".to_owned(),
+        }
+    }
+
+    /// `EffectManager::Reset` + `AddedCallback`: clears the pool and picks the
+    /// per-stage effect/bg ANM files.
+    pub fn reset_for_stage(&mut self, stage_num: i32) {
+        for effect in &mut self.effects {
+            *effect = Effect::empty();
+        }
+        self.next_index = 0;
+        self.active_effects = 0;
+        self.layer = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+        self.frame_counter = 0;
+        self.global_color_mul = [1.0; 4];
+        self.stage_num = stage_num;
+        self.stage_eff_anm = stage_effect_anm(stage_num).to_owned();
+        self.stage_bg_anm = format!("stg{stage_num}bg.anm");
+    }
+
+    fn anm_key_for(&self, src: AnmSource) -> &str {
+        match src {
+            AnmSource::Etama => "etama.anm",
+            AnmSource::Eff => self.stage_eff_anm.as_str(),
+            AnmSource::StageBg => self.stage_bg_anm.as_str(),
+        }
+    }
+
+    /// Finds a free normal slot with the original cyclic scan.
+    fn take_slot(&mut self) -> Option<usize> {
+        for _ in 0..MAX_NORMAL_EFFECTS {
+            let idx = self.next_index;
+            self.next_index = (self.next_index + 1) % MAX_NORMAL_EFFECTS;
+            if !self.effects[idx].in_use {
+                return Some(idx);
+            }
+        }
+        None
+    }
+
+    pub fn effect_mut(&mut self, slot: usize) -> Option<&mut Effect> {
+        self.effects.get_mut(slot)
+    }
+
+    pub fn set_effect_pos(&mut self, slot: usize, pos: [f32; 3]) {
+        if let Some(effect) = self.effects.get_mut(slot) {
+            effect.pos = pos;
+        }
+    }
+
+    pub fn clear_effect(&mut self, slot: usize) {
+        if let Some(effect) = self.effects.get_mut(slot) {
+            effect.in_use = false;
+        }
+    }
+
+    fn prepare(
+        &mut self,
+        slot: usize,
+        id: i32,
+        pos: [f32; 3],
+        custom: [f32; 3],
+        color: u32,
+        ctx: &EffectCtx,
+        mgr: Option<&AnmManager>,
+        special: bool,
+    ) {
+        let info = EFFECT_MAPPING[id.clamp(0, 33) as usize];
+        let key = self.anm_key_for(info.anm).to_owned();
+        {
+            let effect = &mut self.effects[slot];
+            effect.vm = AnmVm::with_script(&key, info.script);
+            // `SetAnmIdxAndExecuteScript` runs the script once immediately.
+            if let Some(mgr) = mgr {
+                effect.vm.tick(mgr);
+            }
+            if !special {
+                effect.vm.z_write_disable = true;
+            }
+            effect.vm.color = color;
+            effect.anm_key = key;
+            effect.update = info.update;
+            effect.in_use = true;
+            effect.effect_id = id;
+            effect.pos = pos;
+            effect.custom = custom;
+            effect.velocity = [0.0; 3];
+            effect.accel = [0.0; 3];
+            effect.base_pos = [0.0; 3];
+            effect.emitter_pos = [0.0; 3];
+            effect.direction = [0.0; 3];
+            effect.radius = 0.0;
+            effect.angle_vel = 0.0;
+            effect.timer = 0;
+            effect.is_fading_out = false;
+            effect.fade_out_time = 0;
+            effect.draw_type = 0;
+        }
+        self.run_init(slot, info.init, ctx);
+    }
+
+    fn run_init(&mut self, slot: usize, kind: InitKind, ctx: &EffectCtx) {
+        let effect = &mut self.effects[slot];
+        let rng = &mut self.rng;
+        match kind {
+            InitKind::None => {}
+            InitKind::DeceleratingBurst => {
+                effect.velocity = [
+                    (rng.get_random_f32_in_range(256.0) - 128.0) * 4.0 / 33.0,
+                    (rng.get_random_f32_in_range(256.0) - 128.0) * 4.0 / 33.0,
+                    0.0,
+                ];
+                effect.accel = [
+                    -effect.velocity[0] / 20.0,
+                    -effect.velocity[1] / 20.0,
+                    -effect.velocity[2] / 20.0,
+                ];
+            }
+            InitKind::DeceleratingBurstFast => {
+                effect.velocity = [
+                    (rng.get_random_f32_in_range(256.0) - 128.0) / 12.0,
+                    (rng.get_random_f32_in_range(256.0) - 128.0) / 12.0,
+                    0.0,
+                ];
+                effect.accel = [
+                    -effect.velocity[0] / 19.0,
+                    -effect.velocity[1] / 19.0,
+                    -effect.velocity[2] / 19.0,
+                ];
+            }
+            InitKind::TwoD => effect.draw_type = 2,
+            InitKind::RandomDir => {
+                effect.emitter_pos = [effect.pos[0], effect.pos[1], 0.0];
+                let angle = rng.get_random_f32_in_range(std::f32::consts::TAU)
+                    - std::f32::consts::PI;
+                effect.direction = [angle.cos(), angle.sin(), 0.0];
+            }
+            InitKind::RandomDirWithSpeed => {
+                let angle = if effect.custom[0] > -990.0 {
+                    zun_math::reduce_angle(effect.custom[0])
+                } else {
+                    rng.get_random_f32_in_range(std::f32::consts::TAU)
+                        - std::f32::consts::PI
+                };
+                effect.emitter_pos = [effect.pos[0], effect.pos[1], 0.0];
+                let speed = rng.get_random_f32_in_range(1.5) + 1.0;
+                effect.direction = [angle.cos() * speed, angle.sin() * speed, 0.0];
+            }
+            InitKind::WeatherForward => {
+                weather_forward_init(effect, rng, ctx);
+            }
+            InitKind::WeatherVortex | InitKind::WeatherBackward
+            | InitKind::WeatherSlow | InitKind::WeatherFalling => {
+                weather_spin_init(effect, kind, rng, ctx);
+            }
+        }
+    }
+
+    /// `SpawnEffect`: up to `count` copies of effect `id`.
+    pub fn spawn_effect(
+        &mut self,
+        id: i32,
+        pos: [f32; 3],
+        count: i32,
+        color: u32,
+        ctx: &EffectCtx,
+        mgr: Option<&AnmManager>,
+    ) -> Option<usize> {
+        if id < 0 || id as usize >= EFFECT_MAPPING.len() {
+            return None;
+        }
+        let mut last = None;
+        for _ in 0..count.max(0) {
+            let slot = self.take_slot()?;
+            self.prepare(slot, id, pos, [0.0; 3], color, ctx, mgr, false);
+            last = Some(slot);
+        }
+        last
+    }
+
+    /// `SpawnEffectEx`: same, with a per-particle `custom` vector.
+    pub fn spawn_effect_ex(
+        &mut self,
+        id: i32,
+        pos: [f32; 3],
+        custom: [f32; 3],
+        count: i32,
+        color: u32,
+        ctx: &EffectCtx,
+        mgr: Option<&AnmManager>,
+    ) -> Option<usize> {
+        if id < 0 || id as usize >= EFFECT_MAPPING.len() {
+            return None;
+        }
+        let mut last = None;
+        for _ in 0..count.max(0) {
+            let slot = self.take_slot()?;
+            self.prepare(slot, id, pos, custom, color, ctx, mgr, false);
+            last = Some(slot);
+        }
+        last
+    }
+
+    /// `SpawnSpecialEffect`: fixed slot `special_idx` in the 8-slot special bank.
+    pub fn spawn_special_effect(
+        &mut self,
+        id: i32,
+        pos: [f32; 3],
+        special_idx: i32,
+        color: u32,
+        ctx: &EffectCtx,
+        mgr: Option<&AnmManager>,
+    ) -> Option<usize> {
+        if id < 0 || id as usize >= EFFECT_MAPPING.len() {
+            return None;
+        }
+        let slot = MAX_NORMAL_EFFECTS + special_idx.clamp(0, 7) as usize;
+        self.prepare(slot, id, pos, [0.0; 3], color, ctx, mgr, true);
+        Some(slot)
+    }
+
+    /// `EffectManager::OnUpdate`: run the per-type callback and the ANM script,
+    /// retire finished effects and rebuild the draw layers.
+    pub fn update(&mut self, mgr: &AnmManager, ctx: &EffectCtx) {
+        self.layer = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+        self.active_effects = 0;
+        for i in 0..MAX_EFFECTS {
+            if !self.effects[i].in_use {
+                continue;
+            }
+            self.active_effects += 1;
+            let kind = self.effects[i].update;
+            let keep = update_effect(&mut self.effects[i], kind, ctx, &mut self.rng);
+            if !keep {
+                self.effects[i].in_use = false;
+                continue;
+            }
+            self.effects[i].vm.tick(mgr);
+            if self.effects[i].vm.finished {
+                self.effects[i].in_use = false;
+                continue;
+            }
+            self.effects[i].timer += 1;
+            let draw_type = self.effects[i].draw_type;
+            let blend = self.effects[i].vm.blend_mode;
+            let layer = if draw_type == 1 || draw_type == 3 {
+                1
+            } else if draw_type == 0 {
+                if blend != 0 {
+                    3
+                } else {
+                    0
+                }
+            } else {
+                2
+            };
+            self.layer[layer].push(i);
+        }
+        self.frame_counter += 1;
+    }
+
+    /// `EffectManager::OnDraw` (2D approximation): layers 0/2/3 with the
+    /// playfield offset. The 3D weather layer (1) is not drawn.
+    pub fn draw(&self, mgr: &AnmManager) {
+        for layer in [0usize, 2, 3] {
+            for &i in &self.layer[layer] {
+                let e = &self.effects[i];
+                if e.vm.active_sprite_id < 0 || !e.vm.visible {
+                    continue;
+                }
+                let _ = mgr.draw_sprite(
+                    &e.anm_key,
+                    e.vm.active_sprite_id,
+                    e.pos[0] + PLAYFIELD_X,
+                    e.pos[1] + PLAYFIELD_Y,
+                    e.vm.scale[0],
+                    e.vm.scale[1],
+                    e.vm.rotation[2],
+                    e.vm.color,
+                    e.vm.additive,
+                );
+            }
+        }
+    }
+}
+
+
+
+fn normalize3(v: [f32; 3]) -> [f32; 3] {
+    let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if len > 1e-12 {
+        [v[0] / len, v[1] / len, v[2] / len]
+    } else {
+        [0.0; 3]
+    }
+}
+
+/// `EffectManager::InitWeatherForward`.
+fn weather_forward_init(e: &mut Effect, rng: &mut Rng, ctx: &EffectCtx) {
+    let inv = [-ctx.cam_look[0], -ctx.cam_look[1], -ctx.cam_look[2]];
+    e.base_pos = [
+        ctx.cam_look[0] + ctx.cam_pos[0] + rng.get_random_f32_in_range(120.0) - 60.0
+            + inv[0] / 2.0,
+        ctx.cam_look[1] + ctx.cam_pos[1] + rng.get_random_f32_in_range(200.0) - 100.0
+            + inv[1] / 2.0,
+        ctx.cam_look[2] + ctx.cam_pos[2] + rng.get_random_f32_in_range(100.0) - 100.0
+            + inv[2] / 2.0,
+    ];
+    e.velocity = [
+        rng.get_random_f32_in_range(0.06) - 0.03 + e.custom[0],
+        rng.get_random_f32_in_range(0.06) - 0.03 + e.custom[1],
+        rng.get_random_f32_in_range(0.1) + 0.03 + e.custom[2],
+    ];
+    e.accel = [
+        rng.get_random_f32_in_range(0.0002) - 0.0001,
+        rng.get_random_f32_in_range(0.0002) - 0.0001,
+        0.0,
+    ];
+    e.draw_type = 1;
+    e.vm.rotation[2] =
+        rng.get_random_f32_in_range(std::f32::consts::TAU) - std::f32::consts::PI;
+    e.vm.rotation[0] =
+        rng.get_random_f32_in_range(std::f32::consts::PI / 100.0) - std::f32::consts::PI / 200.0;
+    weather_sprite(e, rng, ctx);
+}
+
+/// `InitWeather{Vortex,Backward,Slow,Falling}`: shared setup + per-variant
+/// velocity.
+fn weather_spin_init(e: &mut Effect, kind: InitKind, rng: &mut Rng, ctx: &EffectCtx) {
+    match kind {
+        InitKind::WeatherVortex => {
+            e.base_pos = [
+                rng.get_random_f32_in_range(160.0) - 80.0,
+                rng.get_random_f32_in_range(160.0) - 80.0,
+                rng.get_random_f32_in_range(100.0) - 50.0,
+            ];
+            let div = if e.custom[0].abs() > 1e-6 {
+                e.custom[0]
+            } else {
+                1.0
+            };
+            e.velocity = [
+                -e.base_pos[1] / div,
+                e.base_pos[0] / div,
+                rng.get_random_f32_in_range(0.1) + 0.09,
+            ];
+        }
+        InitKind::WeatherBackward => {
+            e.base_pos = [
+                rng.get_random_f32_in_range(160.0) - 80.0,
+                rng.get_random_f32_in_range(160.0) - 80.0,
+                rng.get_random_f32_in_range(100.0) - 50.0,
+            ];
+            let div = if e.custom[0].abs() > 1e-6 {
+                e.custom[0]
+            } else {
+                1.0
+            };
+            e.velocity = [
+                -e.base_pos[1] / div,
+                e.base_pos[0] / div,
+                -rng.get_random_f32_in_range(0.2) - 0.06,
+            ];
+        }
+        InitKind::WeatherSlow => {
+            e.base_pos = [
+                rng.get_random_f32_in_range(160.0) - 80.0,
+                rng.get_random_f32_in_range(160.0) - 80.0,
+                rng.get_random_f32_in_range(100.0) - 100.0,
+            ];
+            e.velocity = [
+                rng.get_random_f32_in_range(0.06) - 0.03 + e.custom[0],
+                rng.get_random_f32_in_range(0.06) - 0.03 + e.custom[1],
+                rng.get_random_f32_in_range(0.02) + 0.01 + e.custom[2],
+            ];
+        }
+        _ => {
+            // WeatherFalling
+            e.base_pos = [
+                rng.get_random_f32_in_range(160.0) - 80.0,
+                rng.get_random_f32_in_range(160.0) - 80.0,
+                rng.get_random_f32_in_range(200.0),
+            ];
+            e.velocity = [
+                rng.get_random_f32_in_range(0.06) - 0.03 + e.custom[0],
+                rng.get_random_f32_in_range(0.06) - 0.03 + e.custom[1],
+                -rng.get_random_f32_in_range(0.1) + e.custom[2],
+            ];
+        }
+    }
+    e.base_pos[0] += ctx.cam_look[0] / 2.0 + ctx.cam_pos[0];
+    e.base_pos[1] += ctx.cam_look[1] / 2.0 + ctx.cam_pos[1];
+    e.base_pos[2] += ctx.cam_look[2] / 2.0 + ctx.cam_pos[2];
+    e.draw_type = 1;
+    e.vm.rotation[2] =
+        rng.get_random_f32_in_range(std::f32::consts::TAU) - std::f32::consts::PI;
+    e.vm.rotation[0] =
+        rng.get_random_f32_in_range(std::f32::consts::PI / 50.0) - std::f32::consts::PI / 100.0;
+    e.accel = [0.0; 3];
+    if matches!(kind, InitKind::WeatherFalling) {
+        e.vm.angle_vel[2] *= 2.0;
+        e.accel[2] = -0.015;
+    }
+    if matches!(
+        kind,
+        InitKind::WeatherBackward | InitKind::WeatherSlow | InitKind::WeatherFalling
+    ) {
+        e.vm.active_sprite_id = CHERRY_PETAL_SPRITE;
+        e.vm.color = 0xffff_ffff;
+    } else {
+        weather_sprite(e, rng, ctx);
+    }
+}
+
+/// Cherry-ratio chance that a weather particle is drawn as a petal.
+fn weather_sprite(e: &mut Effect, rng: &mut Rng, ctx: &EffectCtx) {
+    let chance = if ctx.cherry_max > 0 {
+        ctx.cherry * 100 / ctx.cherry_max
+    } else {
+        0
+    };
+    if chance as u32 >= rng.get_random_u32_in_range(100) {
+        e.vm.active_sprite_id = CHERRY_PETAL_SPRITE;
+        e.vm.color = 0xffff_ffff;
+    }
+}
+
+
+/// Runs one effect's `updateCallback`. `false` retires the effect.
+fn update_effect(e: &mut Effect, kind: UpdateKind, ctx: &EffectCtx, rng: &mut Rng) -> bool {
+    let _ = rng;
+    match kind {
+        UpdateKind::None | UpdateKind::NoOp => true,
+        UpdateKind::Physics => {
+            for k in 0..3 {
+                e.pos[k] += e.velocity[k];
+                e.velocity[k] += e.accel[k];
+            }
+            true
+        }
+        UpdateKind::Orbit => orbit_update(e),
+        UpdateKind::Gather60 => {
+            let distance = 256.0 - e.timer as f32 * 256.0 / 60.0;
+            e.pos = [
+                e.direction[0] * distance + e.emitter_pos[0],
+                e.direction[1] * distance + e.emitter_pos[1],
+                0.0,
+            ];
+            true
+        }
+        UpdateKind::Gather240 => {
+            let distance = 256.0 - e.timer as f32 * 256.0 / 240.0;
+            e.pos = [
+                e.direction[0] * distance + e.emitter_pos[0],
+                e.direction[1] * distance + e.emitter_pos[1],
+                e.direction[2] * distance + e.emitter_pos[2],
+            ];
+            true
+        }
+        UpdateKind::Burst30 => {
+            let distance = e.timer as f32 * 256.0 / 30.0;
+            e.pos = [
+                e.direction[0] * distance + e.emitter_pos[0],
+                e.direction[1] * distance + e.emitter_pos[1],
+                e.direction[2] * distance + e.emitter_pos[2],
+            ];
+            true
+        }
+        UpdateKind::BurstEaseOut30 => {
+            let mut t = e.timer as f32 / 90.0;
+            t = 1.0 - (1.0 - t) * (1.0 - t);
+            e.pos = [
+                e.direction[0] * t * 128.0 + e.emitter_pos[0],
+                e.direction[1] * t * 128.0 + e.emitter_pos[1],
+                0.0,
+            ];
+            true
+        }
+        UpdateKind::AttachCamera => {
+            e.draw_type = 1;
+            e.base_pos = [
+                ctx.cam_look[0] + ctx.cam_pos[0],
+                ctx.cam_look[1] + ctx.cam_pos[1],
+                ctx.cam_look[2] + ctx.cam_pos[2],
+            ];
+            e.pos = e.base_pos;
+            e.pos[2] = 0.0;
+            e.draw_type = 3;
+            true
+        }
+        UpdateKind::AttachPlayer => {
+            if e.vm.finished {
+                return false;
+            }
+            e.pos = [ctx.player_pos[0], ctx.player_pos[1], 0.0];
+            true
+        }
+        UpdateKind::Weather => weather_update(e, ctx),
+    }
+}
+
+/// `EffectManager::UpdateOrbitEffect` (Rodrigues rotation around `direction`).
+fn orbit_update(e: &mut Effect) -> bool {
+    let axis = normalize3(e.direction);
+    let theta = 2.0 * e.angle_vel;
+    let (sin_t, cos_t) = theta.sin_cos();
+
+    let mut offset = [axis[1], -axis[0], 0.0];
+    if offset[0] * offset[0] + offset[1] * offset[1] < 0.00001 {
+        offset = [1.0, 0.0, 0.0];
+    } else {
+        offset = normalize3(offset);
+    }
+    let v = [
+        offset[0] * e.radius,
+        offset[1] * e.radius,
+        offset[2] * e.radius,
+    ];
+    let k = axis;
+    let kxv = [
+        k[1] * v[2] - k[2] * v[1],
+        k[2] * v[0] - k[0] * v[2],
+        k[0] * v[1] - k[1] * v[0],
+    ];
+    let kdv = k[0] * v[0] + k[1] * v[1] + k[2] * v[2];
+    let rot = [
+        v[0] * cos_t + kxv[0] * sin_t + k[0] * kdv * (1.0 - cos_t),
+        v[1] * cos_t + kxv[1] * sin_t + k[1] * kdv * (1.0 - cos_t),
+        v[2] * cos_t + kxv[2] * sin_t + k[2] * kdv * (1.0 - cos_t),
+    ];
+    e.pos = [
+        rot[0] + e.emitter_pos[0],
+        rot[1] + e.emitter_pos[1],
+        rot[2] * 6.0 + e.emitter_pos[2],
+    ];
+
+    if e.is_fading_out {
+        e.fade_out_time += 1;
+        if e.fade_out_time >= 16 {
+            return false;
+        }
+        let ratio = 1.0 - e.fade_out_time as f32 / 16.0;
+        let alpha = (ratio * 255.0) as u32;
+        e.vm.color = (e.vm.color & 0x00ff_ffff) | (alpha << 24);
+        let scale = 2.0 - ratio;
+        e.vm.scale = [scale, scale];
+    }
+    true
+}
+
+/// `EffectManager::UpdateWeatherPhysics`.
+fn weather_update(e: &mut Effect, ctx: &EffectCtx) -> bool {
+    for k in 0..3 {
+        e.velocity[k] += e.accel[k];
+        e.base_pos[k] += e.velocity[k];
+    }
+    e.pos = e.base_pos;
+    let dir = normalize3([
+        e.pos[0] - ctx.cam_pos[0],
+        e.pos[1] - ctx.cam_pos[1],
+        e.pos[2] - ctx.cam_pos[2],
+    ]);
+    let look = normalize3(ctx.cam_look);
+    let dot = look[0] * dir[0] + look[1] * dir[1] + look[2] * dir[2];
+    if dot < 0.94 {
+        return false;
+    }
+    e.vm.rotation[2] = zun_math::reduce_angle(e.vm.rotation[2] + e.vm.rotation[0]);
+    e.pos[2] < 0.0
+}
+
+/// The global `g_EffectManager`.
+pub fn global_effects() -> &'static std::sync::Mutex<EffectManager> {
+    static FX: std::sync::OnceLock<std::sync::Mutex<EffectManager>> = std::sync::OnceLock::new();
+    FX.get_or_init(|| std::sync::Mutex::new(EffectManager::new()))
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::anm::{AnmInstr, LoadedAnm};
+    use std::collections::HashMap;
+
+    fn instr(opcode: i16, time: i16, args: &[i32]) -> AnmInstr {
+        let mut bytes = Vec::new();
+        for a in args {
+            bytes.extend_from_slice(&a.to_le_bytes());
+        }
+        AnmInstr {
+            opcode,
+            size: 8 + bytes.len() as u16,
+            time,
+            flags: 0,
+            offset: 0,
+            args: bytes,
+        }
+    }
+
+    /// `AnmManager` with `etama.anm` holding the given scripts.
+    fn manager_with_etama(scripts: Vec<(u32, Vec<AnmInstr>)>) -> AnmManager {
+        let mut mgr = AnmManager::new();
+        let mut anm = LoadedAnm {
+            name: "etama.anm".to_owned(),
+            sprites: HashMap::new(),
+            scripts: HashMap::new(),
+            entries: Vec::new(),
+            texture_ids: Vec::new(),
+        };
+        for (id, instrs) in scripts {
+            anm.scripts.insert(id, instrs);
+        }
+        mgr.loaded.insert("etama.anm".to_owned(), anm);
+        mgr
+    }
+
+    fn ctx() -> EffectCtx {
+        EffectCtx::default()
+    }
+
+    #[test]
+    fn mapping_uses_file_local_script_ids() {
+        assert_eq!(EFFECT_MAPPING[0].anm, AnmSource::Etama);
+        assert_eq!(EFFECT_MAPPING[0].script, 0x2ab - 0x200);
+        assert_eq!(EFFECT_MAPPING[16].anm, AnmSource::Eff);
+        assert_eq!(EFFECT_MAPPING[16].script, 0);
+        assert_eq!(EFFECT_MAPPING[23].anm, AnmSource::StageBg);
+        assert_eq!(EFFECT_MAPPING[23].script, 4);
+        assert_eq!(EFFECT_MAPPING[25].script, 0x2da - 0x200);
+        assert_eq!(EFFECT_MAPPING[3].update, UpdateKind::Physics);
+        assert_eq!(EFFECT_MAPPING[3].init, InitKind::DeceleratingBurst);
+    }
+
+    #[test]
+    fn spawn_initialises_physics_and_fills_the_pool() {
+        // etama script 0xae (global 0x2ae) = sprite 1 then ANM_STOP.
+        let mgr = manager_with_etama(vec![(0xae, vec![instr(3, 0, &[1]), instr(20, 0, &[])])]);
+        let mut fx = EffectManager::new();
+        fx.reset_for_stage(1);
+        let slot = fx
+            .spawn_effect(3, [10.0, 20.0, 0.0], 2, 0xffff_ffff, &ctx(), Some(&mgr))
+            .expect("two slots");
+        assert_eq!(slot, 1, "the second particle lands in slot 1");
+        assert!(fx.effects[0].in_use && fx.effects[1].in_use);
+        assert_eq!(fx.effects[0].effect_id, 3);
+        assert_eq!(fx.effects[0].anm_key, "etama.anm");
+        assert!(fx.effects[0].velocity[0].abs() > 0.0, "burst velocity set");
+
+        let vx = fx.effects[0].velocity[0];
+        fx.update(&mgr, &ctx());
+        assert_eq!(fx.active_effects, 2);
+        assert!(
+            (fx.effects[0].pos[0] - (10.0 + vx)).abs() < 1e-4,
+            "physics integrates pos += velocity"
+        );
+        assert!(
+            fx.effects[0].velocity[0].abs() < vx.abs(),
+            "accel decelerates the burst"
+        );
+        assert_eq!(fx.layer[0].len(), 2, "both draw in the 2D layer");
+    }
+
+    #[test]
+    fn special_effects_use_the_fixed_bank() {
+        let mgr = manager_with_etama(vec![(0xda, vec![instr(3, 0, &[1]), instr(20, 0, &[])])]);
+        let mut fx = EffectManager::new();
+        fx.reset_for_stage(1);
+        let slot = fx
+            .spawn_special_effect(25, [0.0; 3], 1, 0xffff_ffff, &ctx(), Some(&mgr))
+            .expect("special slot");
+        assert_eq!(slot, MAX_NORMAL_EFFECTS + 1);
+        assert!(fx.effects[slot].in_use);
+        fx.clear_effect(slot);
+        assert!(!fx.effects[slot].in_use);
+    }
+
+    #[test]
+    fn exited_script_retires_the_effect() {
+        let mgr = manager_with_etama(vec![(0xae, vec![instr(3, 0, &[1]), instr(2, 0, &[])])]);
+        let mut fx = EffectManager::new();
+        fx.reset_for_stage(1);
+        let slot = fx
+            .spawn_effect(3, [0.0; 3], 1, 0xffff_ffff, &ctx(), Some(&mgr))
+            .expect("slot");
+        assert!(fx.effects[slot].vm.finished, "spawn executed ANM_EXIT");
+        fx.update(&mgr, &ctx());
+        assert!(!fx.effects[slot].in_use, "finished effects leave the pool");
+    }
+
+    #[test]
+    fn pool_exhaustion_returns_none() {
+        let mgr = manager_with_etama(vec![(0xae, vec![instr(3, 0, &[1]), instr(20, 0, &[])])]);
+        let mut fx = EffectManager::new();
+        fx.reset_for_stage(1);
+        for _ in 0..MAX_NORMAL_EFFECTS {
+            assert!(fx
+                .spawn_effect(3, [0.0; 3], 1, 0xffff_ffff, &ctx(), Some(&mgr))
+                .is_some());
+        }
+        assert!(
+            fx.spawn_effect(3, [0.0; 3], 1, 0xffff_ffff, &ctx(), Some(&mgr))
+                .is_none(),
+            "the normal bank is full"
+        );
+    }
+}
+

@@ -753,7 +753,7 @@ impl AnmVm {
 }
 
 pub struct AnmManager {
-    loaded: HashMap<String, LoadedAnm>,
+    pub(crate) loaded: HashMap<String, LoadedAnm>,
     next_tex_id: i32,
     texture_generations: HashMap<i32, u64>,
     textures_rgba: HashMap<i32, AnmTextureData>,

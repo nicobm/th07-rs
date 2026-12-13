@@ -8,6 +8,7 @@ pub mod audio;
 pub mod combat;
 pub mod compat;
 pub mod core;
+pub mod effect;
 pub mod game;
 pub mod installer;
 pub mod pbg4;

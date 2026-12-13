@@ -84,6 +84,28 @@ pub struct Stage {
 /// combat VM arms it and the stage script consumes it at `STD_HALT`.
 static STAGE_SCRIPT_WAIT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
+/// Last stage camera (`pos`, `look_at`) copied for the effect manager, which
+/// runs outside `Stage` (weather effects read the camera).
+static STAGE_CAMERA: std::sync::OnceLock<std::sync::Mutex<([f32; 3], [f32; 3])>> =
+    std::sync::OnceLock::new();
+
+fn camera_slot() -> &'static std::sync::Mutex<([f32; 3], [f32; 3])> {
+    STAGE_CAMERA.get_or_init(|| std::sync::Mutex::new(([0.0; 3], [0.0, 0.0, 1.0])))
+}
+
+/// Publishes the current stage camera for other managers.
+pub fn set_global_camera(pos: [f32; 3], look_at: [f32; 3]) {
+    if let Ok(mut slot) = camera_slot().lock() {
+        *slot = (pos, look_at);
+    }
+}
+
+/// Returns the camera last published by [`Stage::update`].
+#[must_use]
+pub fn global_camera() -> ([f32; 3], [f32; 3]) {
+    camera_slot().lock().map_or(([0.0; 3], [0.0, 0.0, 1.0]), |c| *c)
+}
+
 /// Adds to `g_Stage.scriptWaitTime` (`ECL_SET_SCRIPT_WAIT_TIME`).
 pub fn add_stage_script_wait(amount: i32) {
     STAGE_SCRIPT_WAIT.fetch_add(amount, std::sync::atomic::Ordering::Relaxed);
@@ -560,6 +582,9 @@ impl Stage {
                 self.fog_duration = 0;
             }
         }
+
+        // Publish the camera for the effect manager (weather reads it).
+        set_global_camera(self.cam.pos, self.cam.look_at);
 
         if let Ok(mgr) = global_anm().lock() {
             for vm in &mut self.quad_vms {
