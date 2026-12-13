@@ -13,6 +13,11 @@ use crate::sound::{global_sound, sfx};
 use crate::ui::{PLAYFIELD_H, PLAYFIELD_W, PLAYFIELD_X, PLAYFIELD_Y};
 pub use ecl_parser::EclFile;
 
+/// `MAX_BULLETS` from `BulletManager.cpp`: the original stops spawning once
+/// its bullet array is full. The port keeps the same ceiling so a runaway
+/// script cannot grow the bullet vector without bound.
+const MAX_BULLETS: usize = 2048;
+
 #[derive(Clone, Debug)]
 pub struct EnemyBullet {
     pub x: f32,
@@ -40,6 +45,23 @@ pub struct EnemyLaser {
     pub color: u32,
     pub grazed: bool,
     pub active: bool,
+}
+
+/// Evaluated `EnemyBulletShooter` (`bulletProps` in the original): the
+/// parameters of the last bullet pattern, kept on the enemy so that
+/// `ECL_SET_SHOOT_INTERVAL` can re-fire it every N frames.
+#[derive(Clone, Copy, Debug)]
+pub struct BulletProps {
+    pub sprite_id: i32,
+    pub radius: f32,
+    pub color: u32,
+    pub count1: i32,
+    pub count2: i32,
+    pub speed1: f32,
+    pub speed2: f32,
+    pub angle1: f32,
+    pub angle2: f32,
+    pub aim_mode: i16,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,6 +98,30 @@ pub struct Enemy {
     pub has_move_bounds: bool,
     pub lower_move_limit: [f32; 2],
     pub upper_move_limit: [f32; 2],
+    /// `Enemy::shootOffset` (`ECL_SET_SHOOT_OFFSET`, 78).
+    pub shoot_offset: [f32; 2],
+    /// `Enemy::disableBullets` (`ECL_DISABLE_BULLETS` / `ECL_ENABLE_BULLETS`).
+    pub bullets_disabled: bool,
+    /// `Enemy::bulletRankSpeed{Low,High}` (`ECL_SET_BULLET_RANK_PARAMS`, 131).
+    pub bullet_rank_speed: [f32; 2],
+    /// `Enemy::bulletRankAmount1{Low,High}` — extra bullets per rank step.
+    pub bullet_rank_amount1: [i32; 2],
+    /// `Enemy::bulletRankAmount2{Low,High}` — extra layers per rank step.
+    pub bullet_rank_amount2: [i32; 2],
+    /// `ECL_SET_SHOOT_INTERVAL`: re-fire `bullet_props` every N frames.
+    pub shoot_interval: i32,
+    pub shoot_timer: i32,
+    /// Last evaluated bullet pattern (`enemy->bulletProps`).
+    pub bullet_props: Option<BulletProps>,
+    /// `Enemy::hitboxSize` (`ECL_SET_HITBOX_SIZE`, 101) — shot hitbox.
+    pub hitbox: [f32; 3],
+    /// `Enemy::grazeSize` (`ECL_SET_GRAZE_SIZE`, 153) — shot graze box.
+    pub graze_box: [f32; 3],
+    /// `ECL_SET_HAS_CONTACT_HITBOX` (102).
+    pub has_contact_hitbox: bool,
+    /// `flags2.canDie` / `flags2.isHittable`.
+    pub can_die: bool,
+    pub is_hittable: bool,
     pub hp: i32,
     pub max_hp: i32,
     pub invuln_timer: i32,
@@ -237,6 +283,22 @@ impl CombatWorld {
             has_move_bounds: false,
             lower_move_limit: [0.0, 0.0],
             upper_move_limit: [0.0, 0.0],
+            shoot_offset: [0.0, 0.0],
+            bullets_disabled: false,
+            // `Enemy::Initialize`: speed scale -0.5 .. +0.5, amounts 0.
+            bullet_rank_speed: [-0.5, 0.5],
+            bullet_rank_amount1: [0, 0],
+            bullet_rank_amount2: [0, 0],
+            shoot_interval: 0,
+            shoot_timer: 0,
+            bullet_props: None,
+            // `EnemyManager` template defaults: fairies use a 16x16 hitbox and
+            // only opt into contact damage / a graze box from ECL (101/102/153).
+            hitbox: [16.0, 16.0, 16.0],
+            graze_box: [0.0, 0.0, 0.0],
+            has_contact_hitbox: false,
+            can_die: true,
+            is_hittable: true,
             hp: life,
             max_hp: life,
             invuln_timer: 0,
@@ -357,6 +419,313 @@ impl CombatWorld {
         }
     }
 
+    /// `EclManager::GetVarValue`: resolves an ECL int variable id.
+    fn ecl_int_var(e: &Enemy, var_id: i32, state: &GameState, rng: &mut Rng) -> i32 {
+        match var_id {
+            10000..=10003 => e.vars_i[(var_id - 10000) as usize],
+            10012..=10015 => e.vars_i[(var_id - 10012 + 4) as usize],
+            10016 => state.difficulty as i32,
+            10017 => state.rank,
+            10025 => e.ecl_time,
+            10027 => e.hp,
+            10028 => state.shot_type as i32,
+            10055 => i32::from(rng.get_random_u16()),
+            other => other,
+        }
+    }
+
+    /// `EclManager::GetFloatVarValue`: resolves an ECL float variable id.
+    fn ecl_float_var(e: &Enemy, var_id: i32, player_x: f32, player_y: f32, rng: &mut Rng) -> f32 {
+        match var_id {
+            10004..=10011 => e.vars_f[(var_id - 10004) as usize],
+            10018 => e.x - PLAYFIELD_X,
+            10019 => e.y - PLAYFIELD_Y,
+            10021 => player_x - PLAYFIELD_X,
+            10022 => player_y - PLAYFIELD_Y,
+            10024 => (player_y - e.y).atan2(player_x - e.x),
+            10026 => ((player_x - e.x).powi(2) + (player_y - e.y).powi(2)).sqrt(),
+            10045 => e.angle,
+            10047 => e.speed,
+            10060 => rng.get_random_f32() * std::f32::consts::TAU - std::f32::consts::PI,
+            other => f32::from_bits(other as u32),
+        }
+    }
+
+    /// `GET_INT_VALUE_D`: argument `idx`, whose "is a variable" bit is `bit`.
+    fn masked_int(
+        e: &Enemy,
+        ins: &ecl_parser::EclInstr,
+        idx: usize,
+        bit: usize,
+        state: &GameState,
+        rng: &mut Rng,
+    ) -> i32 {
+        let raw = ins.arg_i32(idx);
+        if (ins.param_mask & (1 << bit)) == 0 {
+            raw
+        } else {
+            Self::ecl_int_var(e, raw, state, rng)
+        }
+    }
+
+    /// `GET_FLOAT_VALUE_D`: argument `idx`, whose "is a variable" bit is `bit`.
+    fn masked_float(
+        e: &Enemy,
+        ins: &ecl_parser::EclInstr,
+        idx: usize,
+        bit: usize,
+        player_x: f32,
+        player_y: f32,
+        rng: &mut Rng,
+    ) -> f32 {
+        if (ins.param_mask & (1 << bit)) == 0 {
+            ins.arg_f32(idx)
+        } else {
+            Self::ecl_float_var(e, ins.arg_i32(idx), player_x, player_y, rng)
+        }
+    }
+
+    /// `Enemy::BulletRankAmountInner` / `BulletRankSpeedInner`:
+    /// `scale * (high - low) / 32 + low`.
+    fn rank_scale_i32(low: i32, high: i32, rank: i32) -> i32 {
+        rank * (high - low) / 32 + low
+    }
+
+    fn rank_scale_f32(low: f32, high: f32, rank: i32) -> f32 {
+        rank as f32 * (high - low) / 32.0 + low
+    }
+
+    /// Bullet hitbox radius from the `grazeSize` table in `BulletManager.cpp`
+    /// (this port uses a circle instead of the original rotated rectangle).
+    fn bullet_graze_radius(mgr: Option<&AnmManager>, type_idx: i32, sprite_id: i32) -> f32 {
+        let height = mgr
+            .and_then(|m| m.get_entry_sprite("etama.anm", 0, sprite_id))
+            .map_or(8.0, |sp| sp.height.max(sp.width));
+        if height <= 8.0 {
+            4.0
+        } else if height <= 16.0 {
+            // Rice / kunai / arrowhead / shard keep a small hitbox.
+            if matches!(type_idx, 2 | 4 | 5 | 6) {
+                4.0
+            } else {
+                6.0
+            }
+        } else if height <= 32.0 {
+            if type_idx == 8 {
+                5.0 // butterfly
+            } else if type_idx == 9 {
+                8.0 // knife
+            } else {
+                10.0
+            }
+        } else {
+            24.0
+        }
+    }
+
+    /// Evaluates a bullet-pattern instruction (`SpawnBulletPattern` argument
+    /// decoding + rank scaling) and stores it on the enemy as
+    /// `enemy->bulletProps`, then fires it.
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_bullet_pattern(
+        e: &mut Enemy,
+        ins: &ecl_parser::EclInstr,
+        mgr: Option<&AnmManager>,
+        player_x: f32,
+        player_y: f32,
+        state: &GameState,
+        rng: &mut Rng,
+        out: &mut EclStepOutputs,
+    ) {
+        // `if (enemy->life <= 0) break;`
+        if e.hp <= 0 {
+            return;
+        }
+
+        // args[0].s[0] = bullet type, args[0].s[1] = sprite/colour offset.
+        let word0 = if (ins.param_mask & 1) == 0 {
+            ins.arg_i32(0)
+        } else {
+            Self::ecl_int_var(e, ins.arg_i32(0), state, rng)
+        };
+        let bullet_type = (word0 & 0xffff) as i16 as i32;
+        let offset_raw = (word0 >> 16) as u16 as i16 as i32;
+        let sprite_offset = if (ins.param_mask & 2) == 0 {
+            offset_raw
+        } else {
+            Self::ecl_int_var(e, offset_raw, state, rng)
+        };
+
+        let mut count1 = Self::masked_int(e, ins, 1, 2, state, rng);
+        let mut count2 = Self::masked_int(e, ins, 2, 3, state, rng);
+        let mut speed1 = Self::masked_float(e, ins, 3, 4, player_x, player_y, rng);
+        let mut speed2 = Self::masked_float(e, ins, 4, 5, player_x, player_y, rng);
+        let angle1 = Self::masked_float(e, ins, 5, 6, player_x, player_y, rng);
+        let angle2 = Self::masked_float(e, ins, 6, 7, player_x, player_y, rng);
+
+        // `if (!g_EnemyManager.spellcardInfo.isActive)` — the global spellcard
+        // flag is approximated by "this enemy declared a spellcard".
+        if e.spellcard.is_none() {
+            let rank = state.rank;
+            count1 += Self::rank_scale_i32(
+                e.bullet_rank_amount1[0],
+                e.bullet_rank_amount1[1],
+                rank,
+            );
+            if count1 <= 0 {
+                count1 = 1;
+            }
+            count2 += Self::rank_scale_i32(
+                e.bullet_rank_amount2[0],
+                e.bullet_rank_amount2[1],
+                rank,
+            );
+            if count2 <= 0 {
+                count2 = 1;
+            }
+            let speed_scale =
+                Self::rank_scale_f32(e.bullet_rank_speed[0], e.bullet_rank_speed[1], rank);
+            if speed1 != 0.0 {
+                speed1 += speed_scale;
+                if speed1 < 0.3 {
+                    speed1 = 0.3;
+                }
+            }
+            speed2 += speed_scale / 2.0;
+            if speed2 < 0.3 {
+                speed2 = 0.3;
+            }
+        }
+
+        if e.bullets_disabled || count1 <= 0 || count2 <= 0 {
+            return;
+        }
+
+        let sprite_id = (bullet_type * 16 + sprite_offset).max(0);
+        let radius = Self::bullet_graze_radius(mgr, bullet_type, sprite_id);
+        let color = match sprite_offset.rem_euclid(4) {
+            0 => 0xffff_6688,
+            1 => 0xff66_bbff,
+            2 => 0xff88_ffaa,
+            _ => 0xffff_ee77,
+        };
+        let props = BulletProps {
+            sprite_id,
+            radius,
+            color,
+            count1,
+            count2,
+            speed1,
+            speed2,
+            angle1,
+            angle2,
+            aim_mode: ins.id - 64,
+        };
+        // The original keeps the evaluated props on the enemy so that
+        // `ECL_SET_SHOOT_INTERVAL` can replay the pattern later.
+        e.bullet_props = Some(props);
+        Self::emit_bullet_props(e, &props, player_x, player_y, rng, out);
+    }
+
+    /// `SpawnBulletPattern` + `SpawnSingleBullet`: emits the bullets of an
+    /// already-evaluated pattern from the enemy's current position plus its
+    /// `shootOffset`.
+    fn emit_bullet_props(
+        e: &Enemy,
+        props: &BulletProps,
+        player_x: f32,
+        player_y: f32,
+        rng: &mut Rng,
+        out: &mut EclStepOutputs,
+    ) {
+        let angle_to_player = (player_y - e.y).atan2(player_x - e.x);
+        let origin_x = e.x + e.shoot_offset[0];
+        let origin_y = e.y + e.shoot_offset[1];
+        let two_pi = std::f32::consts::TAU;
+        let count1_f = props.count1 as f32;
+
+        // Outer loop = count2 (`layer` picks the interpolated speed), inner
+        // loop = count1 (the ring/spread slot).
+        for layer in 0..props.count2 {
+            let layer_speed = if props.count2 > 1 {
+                props.speed1
+                    - (props.speed1 - props.speed2) * layer as f32 / props.count2 as f32
+            } else {
+                props.speed1
+            };
+            for slot in 0..props.count1 {
+                let mut speed = layer_speed;
+                let mut angle = 0.0f32;
+                match props.aim_mode {
+                    // BULLET_AIM_SPREAD_AIMED / _ABSOLUTE
+                    0 | 1 => {
+                        if props.count1 & 1 != 0 {
+                            angle += props.angle2 * ((slot + 1) / 2) as f32;
+                        } else {
+                            angle += (slot / 2) as f32 * props.angle2 + props.angle2 * 0.5;
+                        }
+                        if slot & 1 != 0 {
+                            angle = -angle;
+                        }
+                        if props.aim_mode == 0 {
+                            angle += angle_to_player;
+                        }
+                        angle += props.angle1;
+                    }
+                    // BULLET_AIM_RING_AIMED / _ABSOLUTE
+                    2 | 3 => {
+                        if props.aim_mode == 2 {
+                            angle += angle_to_player;
+                        }
+                        angle += slot as f32 * two_pi / count1_f;
+                        angle += layer as f32 * props.angle2 + props.angle1;
+                    }
+                    // BULLET_AIM_RING_SHIFTED_AIMED / _ABSOLUTE
+                    4 | 5 => {
+                        if props.aim_mode == 4 {
+                            angle += angle_to_player;
+                        }
+                        angle += std::f32::consts::PI / count1_f;
+                        angle += slot as f32 * two_pi / count1_f;
+                        angle += props.angle1;
+                    }
+                    // BULLET_AIM_ANGLE_RANDOM
+                    6 => {
+                        angle =
+                            rng.get_random_f32_in_range(props.angle1 - props.angle2) + props.angle2;
+                    }
+                    // BULLET_AIM_RING_SPEED_RANDOM
+                    7 => {
+                        speed =
+                            rng.get_random_f32_in_range(props.speed1 - props.speed2) + props.speed2;
+                        angle += slot as f32 * two_pi / count1_f;
+                        angle += layer as f32 * props.angle2 + props.angle1;
+                    }
+                    // BULLET_AIM_RANDOM
+                    _ => {
+                        angle =
+                            rng.get_random_f32_in_range(props.angle1 - props.angle2) + props.angle2;
+                        speed =
+                            rng.get_random_f32_in_range(props.speed1 - props.speed2) + props.speed2;
+                    }
+                }
+
+                out.new_bullets.push(EnemyBullet {
+                    x: origin_x,
+                    y: origin_y,
+                    vx: angle.cos() * speed,
+                    vy: angle.sin() * speed,
+                    angle: crate::core::zun_math::reduce_angle(angle),
+                    radius: props.radius,
+                    sprite_id: props.sprite_id,
+                    color: props.color,
+                    grazed: false,
+                    active: true,
+                });
+            }
+        }
+    }
+
     /// `Enemy::ClampPos()` — clamps to `ECL_SET_MOVEMENT_BOUNDS` when armed.
     fn clamp_pos(e: &mut Enemy) {
         if !e.has_move_bounds {
@@ -415,10 +784,18 @@ impl CombatWorld {
         // Trigger life / timer callbacks
         if let Some(sub) = e.life_cb_sub {
             if e.hp <= e.life_cb_threshold {
+                // `EnemyManager.cpp`: clamp life up to the threshold and reset
+                // the per-phase bullet parameters before calling the sub.
+                e.hp = e.life_cb_threshold;
                 e.life_cb_sub = None;
                 e.sub_id = Some(sub);
                 e.pc = 0;
                 e.ecl_time = 0;
+                e.call_stack.clear();
+                e.bullet_rank_speed = [-0.5, 0.5];
+                e.bullet_rank_amount1 = [0, 0];
+                e.bullet_rank_amount2 = [0, 0];
+                e.shoot_interval = 0;
             }
         }
         if let Some(sub) = e.timer_cb_sub {
@@ -468,37 +845,13 @@ impl CombatWorld {
                 if (ins.param_mask & (1 << idx)) == 0 {
                     return raw;
                 }
-                match raw {
-                    10000..=10003 => enemy.vars_i[(raw - 10000) as usize],
-                    10012..=10015 => enemy.vars_i[(raw - 10012 + 4) as usize],
-                    10016 => state.difficulty as i32,
-                    10017 => state.rank,
-                    10025 => enemy.ecl_time,
-                    10027 => enemy.hp,
-                    10028 => state.shot_type as i32,
-                    10055 => rng.get_random_u16() as i32,
-                    _ => raw,
-                }
+                Self::ecl_int_var(enemy, raw, state, rng)
             };
             let resolve_f = |enemy: &Enemy, idx: usize, rng: &mut Rng| -> f32 {
-                let raw_i = ins.arg_i32(idx);
-                let raw_f = ins.arg_f32(idx);
                 if (ins.param_mask & (1 << idx)) == 0 {
-                    return raw_f;
+                    return ins.arg_f32(idx);
                 }
-                match raw_i {
-                    10004..=10011 => enemy.vars_f[(raw_i - 10004) as usize],
-                    10018 => enemy.x - PLAYFIELD_X,
-                    10019 => enemy.y - PLAYFIELD_Y,
-                    10021 => player_x - PLAYFIELD_X,
-                    10022 => player_y - PLAYFIELD_Y,
-                    10024 => (player_y - enemy.y).atan2(player_x - enemy.x),
-                    10026 => ((player_x - enemy.x).powi(2) + (player_y - enemy.y).powi(2)).sqrt(),
-                    10045 => enemy.angle,
-                    10047 => enemy.speed,
-                    10060 => rng.get_random_f32() * std::f32::consts::TAU - std::f32::consts::PI,
-                    _ => raw_f,
-                }
+                Self::ecl_float_var(enemy, ins.arg_i32(idx), player_x, player_y, rng)
             };
 
             let cur_off = ins.byte_offset;
@@ -839,64 +1192,49 @@ impl CombatWorld {
                     e.timer = resolve_i(e, 0, rng);
                 }
                 64..=72 => {
-                    let sprite_type = ins.arg_i32(0).clamp(0, 15);
-                    let color_idx = ins.arg_i32(1).clamp(0, 15);
-                    let count1 = resolve_i(e, 2, rng).clamp(1, 32);
-                    let count2 = resolve_i(e, 3, rng).clamp(1, 6);
-                    let spd1 = resolve_f(e, 4, rng).clamp(0.6, 8.0);
-                    let spd2 = resolve_f(e, 5, rng).clamp(0.4, 8.0);
-                    let ang1 = resolve_f(e, 6, rng);
-                    let ang2 = resolve_f(e, 7, rng);
-
-                    let aimed = matches!(ins.id, 64 | 66 | 68);
-                    let ring = matches!(ins.id, 66 | 67 | 68 | 69 | 71);
-                    let base = if aimed {
-                        (player_y - e.y).atan2(player_x - e.x) + ang1
+                    Self::spawn_bullet_pattern(
+                        e, ins, mgr, player_x, player_y, state, rng, out,
+                    );
+                }
+                75 => e.bullets_disabled = true,
+                76 => e.bullets_disabled = false,
+                73 => {
+                    // ECL_SET_SHOOT_INTERVAL: auto-repeat the last pattern.
+                    // `enemy->shootInterval += ShootInterval(rank)` where
+                    // `ShootInterval` interpolates `interval/5 .. -interval/5`.
+                    let raw = resolve_i(e, 0, rng);
+                    if raw != 0 {
+                        let spread = Self::rank_scale_i32(raw / 5, -(raw / 5), state.rank);
+                        e.shoot_interval = (raw + spread).max(1);
+                        e.shoot_timer = 0;
                     } else {
-                        ang1
-                    };
-                    let sprite_id = (sprite_type * 16 + color_idx).clamp(0, 167);
-                    let col = match color_idx % 4 {
-                        0 => 0xffff_6688,
-                        1 => 0xff66_bbff,
-                        2 => 0xff88_ffaa,
-                        _ => 0xffff_ee77,
-                    };
-
-                    for layer in 0..count2 {
-                        let t = if count2 > 1 {
-                            layer as f32 / (count2 - 1) as f32
-                        } else {
-                            0.0
-                        };
-                        let spd = spd1 + (spd2 - spd1) * t;
-                        for k in 0..count1 {
-                            let a = if ring {
-                                base + (k as f32 / count1 as f32) * std::f32::consts::TAU
-                                    + if matches!(ins.id, 68 | 69) {
-                                        std::f32::consts::PI / count1 as f32
-                                    } else {
-                                        0.0
-                                    }
-                            } else if ins.id == 70 || ins.id == 72 {
-                                base + (rng.get_random_f32() - 0.5) * ang2.max(0.6)
-                            } else {
-                                base + (k as f32 - (count1 - 1) as f32 * 0.5) * ang2
-                            };
-                            out.new_bullets.push(EnemyBullet {
-                                x: e.x,
-                                y: e.y,
-                                vx: a.cos() * spd,
-                                vy: a.sin() * spd,
-                                angle: a,
-                                radius: 4.0,
-                                sprite_id,
-                                color: col,
-                                grazed: false,
-                                active: true,
-                            });
-                        }
+                        e.shoot_interval = 0;
                     }
+                }
+                74 => {
+                    // ECL_SET_SHOOT_INTERVAL_RAND: same, with a random phase.
+                    let raw = resolve_i(e, 0, rng);
+                    if raw != 0 {
+                        let spread = Self::rank_scale_i32(raw / 5, -(raw / 5), state.rank);
+                        e.shoot_interval = (raw + spread).max(1);
+                        e.shoot_timer =
+                            rng.get_random_u32_in_range(e.shoot_interval as u32) as i32;
+                    } else {
+                        e.shoot_interval = 0;
+                    }
+                }
+                78 => {
+                    // ECL_SET_SHOOT_OFFSET
+                    e.shoot_offset = [
+                        resolve_f(e, 0, rng),
+                        resolve_f(e, 1, rng),
+                    ];
+                }
+                131 => {
+                    // ECL_SET_BULLET_RANK_PARAMS
+                    e.bullet_rank_speed = [resolve_f(e, 0, rng), resolve_f(e, 1, rng)];
+                    e.bullet_rank_amount1 = [resolve_i(e, 2, rng), resolve_i(e, 3, rng)];
+                    e.bullet_rank_amount2 = [resolve_i(e, 4, rng), resolve_i(e, 5, rng)];
                 }
                 80 => out.clear_bullets = Some(true),
                 82 | 83 => {
@@ -1035,6 +1373,18 @@ impl CombatWorld {
                 134 => out.clear_lasers = true,
                 142 => e.invuln_timer = resolve_i(e, 0, rng).max(0),
                 146 => out.clear_bullets = Some(false),
+                101 => {
+                    // ECL_SET_HITBOX_SIZE
+                    e.hitbox = [resolve_f(e, 0, rng), resolve_f(e, 1, rng), resolve_f(e, 2, rng)];
+                }
+                102 => {
+                    // ECL_SET_HAS_CONTACT_HITBOX (`instr->args[0].b[0]`)
+                    e.has_contact_hitbox = (ins.arg_i32(0) & 0xff) != 0;
+                }
+                153 => {
+                    // ECL_SET_GRAZE_SIZE
+                    e.graze_box = [resolve_f(e, 0, rng), resolve_f(e, 1, rng), resolve_f(e, 2, rng)];
+                }
                 148 => {
                     e.life_cb_threshold = resolve_i(e, 0, rng);
                     e.life_cb_sub = Some(resolve_i(e, 1, rng).max(0) as usize);
@@ -1090,6 +1440,11 @@ impl CombatWorld {
         let mgr = anm_guard.as_deref();
 
         self.step_ecl_timeline(dialogue_active, mgr);
+
+        // Contact damage (`CheckBulletPlayerCollision` with the enemy hitbox)
+        // is collected while the enemies are updated and folded into the
+        // player-hit check below.
+        let mut contact_hit = false;
 
         {
             // Borrow the ECL script without deep-cloning it every frame.
@@ -1158,6 +1513,28 @@ impl CombatWorld {
                 e.y += e.vy;
                 Self::clamp_pos(e);
 
+                // `shootInterval` (`ECL_SET_SHOOT_INTERVAL`): re-fire the last
+                // pattern every N frames while the enemy is alive.
+                if e.hp > 0 && e.shoot_interval > 0 {
+                    e.shoot_timer += 1;
+                    if e.shoot_timer >= e.shoot_interval {
+                        if let Some(props) = e.bullet_props {
+                            Self::emit_bullet_props(e, &props, player.x, player.y, rng, &mut out);
+                        }
+                        e.shoot_timer = 0;
+                    }
+                }
+
+                // Enemy body contact damage.
+                if e.has_contact_hitbox && e.can_die {
+                    let r = e.hitbox[0].max(e.hitbox[1]).max(0.1);
+                    let dx = player.x - e.x;
+                    let dy = player.y - e.y;
+                    if dx * dx + dy * dy <= r * r {
+                        contact_hit = true;
+                    }
+                }
+
                 if !e.is_boss
                     && (e.y > PLAYFIELD_Y + PLAYFIELD_H + 40.0
                         || e.y < PLAYFIELD_Y - 80.0
@@ -1186,6 +1563,12 @@ impl CombatWorld {
             let enemy = Self::make_enemy(&self.enm_anm, mgr, sub, sx, sy, life, drop_id, sc);
             self.enemies.push(enemy);
         }
+        // `MAX_BULLETS` guard: the original refuses to spawn past its array
+        // capacity, so cap before appending this frame's new bullets.
+        let budget = MAX_BULLETS.saturating_sub(self.bullets.len());
+        if out.new_bullets.len() > budget {
+            out.new_bullets.truncate(budget);
+        }
         self.bullets.extend(out.new_bullets);
         self.lasers.extend(out.new_lasers);
         self.items.extend(out.new_items);
@@ -1204,15 +1587,31 @@ impl CombatWorld {
                 }
             }
             for e in &mut self.enemies {
-                if !e.active || e.invuln_timer > 0 {
+                // `if (enemy->canDie && enemy->isHittable)` in `EnemyManager.cpp`.
+                if !e.active || e.invuln_timer > 0 || !e.can_die || !e.is_hittable {
                     continue;
                 }
-                let hit_r = if e.is_boss { 28.0 } else { 16.0 };
                 let dx = pb.x - e.x;
                 let dy = pb.y - e.y;
-                if dx * dx + dy * dy <= hit_r * hit_r {
+                let dist_sq = dx * dx + dy * dy;
+
+                // `CalcDamageToEnemy(&pos, &hitboxSize)` first, then the
+                // `grazeSize` box for half damage (`/2.5` in the original).
+                let hit_r = e.hitbox[0].max(e.hitbox[1]).max(0.1);
+                let mut damage = if dist_sq <= hit_r * hit_r {
+                    pb.damage
+                } else {
+                    0
+                };
+                if damage == 0 && e.graze_box[0] > 0.0 {
+                    let graze_r = e.graze_box[0].max(e.graze_box[1]);
+                    if dist_sq <= graze_r * graze_r {
+                        damage = (pb.damage as f32 / 2.5) as i32;
+                    }
+                }
+                if damage > 0 {
                     pb.active = false;
-                    e.hp -= pb.damage;
+                    e.hp -= damage;
                     state.add_score(100);
                     state.add_cherry(20);
                     if state.add_cherry_plus(35) {
@@ -1292,7 +1691,7 @@ impl CombatWorld {
         }
 
         // Update bullets, lasers, graze, and player hit detection
-        let mut hit_player = false;
+        let mut hit_player = contact_hit;
         for b in &mut self.bullets {
             if !b.active {
                 continue;
@@ -1543,6 +1942,7 @@ mod tests {
     use super::*;
     use crate::combat::ecl_parser::EclInstr;
     use crate::game::{Difficulty, ShotType};
+    use crate::player::PlayerBullet;
     use std::sync::mpsc;
     use std::time::Duration;
 
@@ -1763,6 +2163,306 @@ mod tests {
             "upper bound must clamp x (got {})",
             e.x
         );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn bullet_ins(
+        id: i16,
+        type_idx: i32,
+        offset: i32,
+        count1: i32,
+        count2: i32,
+        speed1: f32,
+        speed2: f32,
+        angle1: f32,
+        angle2: f32,
+    ) -> EclInstr {
+        let word0 = ((offset & 0xffff) << 16) | (type_idx & 0xffff);
+        ins(
+            id,
+            0,
+            0,
+            &[
+                word0,
+                count1,
+                count2,
+                speed1.to_bits() as i32,
+                speed2.to_bits() as i32,
+                angle1.to_bits() as i32,
+                angle2.to_bits() as i32,
+            ],
+        )
+    }
+
+    /// Runs one ECL frame with the player parked at (300, 100) and returns the
+    /// bullets/lasers/items the instruction produced.
+    fn run_pattern(e: &Enemy, ins: &EclInstr, state: &mut GameState) -> EclStepOutputs {
+        let ecl = EclFile {
+            sub_count: 1,
+            timeline_count: 0,
+            timelines: Vec::new(),
+            subs: vec![vec![ins.clone()]],
+        };
+        let mut enemy = e.clone();
+        enemy.sub_id = Some(0);
+        enemy.pc = 0;
+        enemy.ecl_time = 0;
+        let mut rng = Rng::new(1);
+        let mut out = EclStepOutputs::default();
+        CombatWorld::run_enemy_ecl(
+            &mut enemy,
+            &ecl,
+            "stg1enm.anm",
+            None,
+            300.0,
+            100.0,
+            state,
+            &mut rng,
+            &mut out,
+        );
+        out
+    }
+
+    fn close(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1e-3
+    }
+
+    #[test]
+    fn absolute_ring_places_bullets_evenly_on_the_circle() {
+        let mut e = enemy_running(0);
+        e.x = 100.0;
+        e.y = 100.0;
+        let mut state = GameState::default();
+        // ECL_SPAWN_BULLET_PATTERN_RING_ABS (67), 4 bullets, speed 2, angle 0.
+        let out = run_pattern(
+            &e,
+            &bullet_ins(67, 3, 0, 4, 1, 2.0, 2.0, 0.0, 0.0),
+            &mut state,
+        );
+        assert_eq!(out.new_bullets.len(), 4);
+        let expected = [(2.0, 0.0), (0.0, 2.0), (-2.0, 0.0), (0.0, -2.0)];
+        for (b, (ex, ey)) in out.new_bullets.iter().zip(expected) {
+            assert!(
+                close(b.vx, ex) && close(b.vy, ey),
+                "bullet velocity ({}, {}) != ({ex}, {ey})",
+                b.vx,
+                b.vy
+            );
+        }
+    }
+
+    #[test]
+    fn spread_pattern_is_symmetric_around_the_base_angle() {
+        let mut e = enemy_running(0);
+        e.x = 100.0;
+        e.y = 100.0;
+        let mut state = GameState::default();
+        let step = std::f32::consts::PI / 8.0;
+        // ECL_SPAWN_BULLET_PATTERN_SPREAD_ABS (65), 4 bullets.
+        let out = run_pattern(
+            &e,
+            &bullet_ins(65, 0, 0, 4, 1, 2.0, 2.0, 0.0, step),
+            &mut state,
+        );
+        let mut angles: Vec<f32> = out.new_bullets.iter().map(|b| b.angle).collect();
+        angles.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        for (got, want) in angles.iter().zip([-1.5 * step, -0.5 * step, 0.5 * step, 1.5 * step]) {
+            assert!(close(*got, want), "angle {got} != {want}");
+        }
+    }
+
+    #[test]
+    fn ring_layers_interpolate_speed_with_count2() {
+        let mut e = enemy_running(0);
+        e.x = 100.0;
+        e.y = 100.0;
+        let mut state = GameState::default();
+        // 2 layers: `speed1 - (speed1 - speed2) * layer / count2`.
+        let out = run_pattern(
+            &e,
+            &bullet_ins(67, 0, 0, 1, 2, 4.0, 2.0, 0.0, 0.0),
+            &mut state,
+        );
+        assert_eq!(out.new_bullets.len(), 2);
+        assert!(close(out.new_bullets[0].vx, 4.0));
+        assert!(close(out.new_bullets[1].vx, 3.0));
+    }
+
+    #[test]
+    fn aimed_ring_points_at_the_player() {
+        let mut e = enemy_running(0);
+        e.x = 100.0;
+        e.y = 100.0;
+        let mut state = GameState::default();
+        // ECL_SPAWN_BULLET_PATTERN_RING_AIMED (66), single bullet: the player is
+        // straight above at (300, 100) -> +x, angle 0.
+        let out = run_pattern(
+            &e,
+            &bullet_ins(66, 0, 0, 1, 1, 2.0, 2.0, 0.0, 0.0),
+            &mut state,
+        );
+        assert_eq!(out.new_bullets.len(), 1);
+        assert!(close(out.new_bullets[0].vx, 2.0));
+        assert!(close(out.new_bullets[0].vy, 0.0));
+    }
+
+    #[test]
+    fn rank_scaling_adds_bullets_and_speed() {
+        let mut e = enemy_running(0);
+        e.x = 100.0;
+        e.y = 100.0;
+        e.bullet_rank_amount1 = [0, 8];
+        e.bullet_rank_speed = [-1.0, 1.0];
+        // Lunatic: rank 24 -> amount1 = 24 * 8 / 32 = 6, speed = -1 + 1.5.
+        let mut state = GameState::new(Difficulty::Lunatic, ShotType::ReimuA, 1, false);
+        let out = run_pattern(
+            &e,
+            &bullet_ins(67, 0, 0, 4, 1, 2.0, 2.0, 0.0, 0.0),
+            &mut state,
+        );
+        assert_eq!(out.new_bullets.len(), 10);
+        let speed = out.new_bullets[0].vx;
+        assert!(close(speed, 2.5), "rank-scaled speed was {speed}");
+    }
+
+    #[test]
+    fn shoot_offest_and_disabled_bullets_are_honoured() {
+        let mut e = enemy_running(0);
+        e.x = 100.0;
+        e.y = 100.0;
+        e.shoot_offset = [10.0, -5.0];
+        let mut state = GameState::default();
+        let out = run_pattern(
+            &e,
+            &bullet_ins(67, 0, 0, 1, 1, 2.0, 2.0, 0.0, 0.0),
+            &mut state,
+        );
+        assert_eq!(out.new_bullets.len(), 1);
+        assert!(close(out.new_bullets[0].x, 110.0));
+        assert!(close(out.new_bullets[0].y, 95.0));
+
+        e.bullets_disabled = true;
+        let out = run_pattern(
+            &e,
+            &bullet_ins(67, 0, 0, 1, 1, 2.0, 2.0, 0.0, 0.0),
+            &mut state,
+        );
+        assert!(out.new_bullets.is_empty());
+    }
+
+    #[test]
+    fn shoot_interval_replays_the_last_pattern() {
+        let world_ins = vec![
+            bullet_ins(67, 0, 0, 2, 1, 2.0, 2.0, 0.0, 0.0),
+            ins(73, 0, 12, &[3]),
+        ];
+        let mut world = world_with_sub(world_ins);
+        let mut e = enemy_running(0);
+        e.x = 100.0;
+        e.y = 100.0;
+        world.enemies.push(e);
+
+        let mut player = Player::new(ShotType::ReimuA);
+        let mut state = GameState::default();
+
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(world.bullets.len(), 2, "first volley fires immediately");
+        assert_eq!(world.enemies[0].shoot_interval, 3);
+
+        // The interval is armed on the same frame and counts up from there.
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(world.bullets.len(), 2, "no volley before the interval");
+
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(world.bullets.len(), 4, "interval re-fired the pattern");
+    }
+
+    #[test]
+    fn player_shots_use_the_enemy_hitbox() {
+        let mut world = world_with_sub(Vec::new());
+        let mut e = enemy_running(0);
+        e.sub_id = None;
+        e.x = 200.0;
+        e.y = 200.0;
+        e.hitbox = [8.0, 8.0, 8.0];
+        world.enemies.push(e);
+
+        let mut player = Player::new(ShotType::ReimuA);
+        player.invuln_timer = 0;
+        player.bullets.clear();
+        player.bullets.push(PlayerBullet {
+            x: 220.0,
+            y: 200.0,
+            vx: 0.0,
+            vy: 0.0,
+            damage: 10,
+            homing: false,
+            color: 0,
+            active: true,
+        });
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(
+            world.enemies[0].hp, 100,
+            "a shot 20px out must miss an 8px hitbox"
+        );
+
+        // Widen the hitbox; the same shot must now connect.
+        world.enemies[0].hitbox = [32.0, 32.0, 32.0];
+        player.bullets.push(PlayerBullet {
+            x: 220.0,
+            y: 200.0,
+            vx: 0.0,
+            vy: 0.0,
+            damage: 10,
+            homing: false,
+            color: 0,
+            active: true,
+        });
+        world.update(&mut player, &mut state, false, false);
+        assert!(
+            world.enemies[0].hp < 100,
+            "the same shot must hit the widened hitbox"
+        );
+    }
+
+    #[test]
+    fn contact_hitbox_damages_the_player() {
+        let mut world = world_with_sub(Vec::new());
+        let mut player = Player::new(ShotType::ReimuA);
+        player.invuln_timer = 0;
+
+        let mut e = enemy_running(0);
+        e.sub_id = None;
+        e.has_contact_hitbox = true;
+        e.hitbox = [16.0, 16.0, 16.0];
+        e.x = player.x;
+        e.y = player.y;
+        world.enemies.push(e);
+
+        let mut state = GameState::default();
+        let lives = state.lives;
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(state.lives, lives - 1, "contact damage costs a life");
+        assert!(player.invuln_timer > 0, "the player is invulnerable afterwards");
+    }
+
+    #[test]
+    fn life_callback_clamps_hp_and_resets_bullet_rank() {
+        let world = world_with_sub(Vec::new());
+        let mut e = enemy_running(0);
+        e.hp = 40;
+        e.life_cb_threshold = 50;
+        e.life_cb_sub = Some(0);
+        e.bullet_rank_amount1 = [2, 4];
+        e.shoot_interval = 30;
+
+        step_enemy(&mut e, &world);
+
+        assert_eq!(e.hp, 50, "life is clamped up to the callback threshold");
+        assert_eq!(e.life_cb_sub, None, "the callback fires once");
+        assert_eq!(e.bullet_rank_amount1, [0, 0], "rank params reset");
+        assert_eq!(e.shoot_interval, 0, "shoot interval reset");
     }
 
     /// `ECL_SET_ANM` (95) used to re-lock `global_anm()` while `update` already

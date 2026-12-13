@@ -64,8 +64,9 @@ The code path the game actually uses for audio is the safe, pure-Rust
 | Title / Extra / Phantasm / Practice / Replay / Result / Music Room / Options menus | complete |
 | `.std` 3D stage backdrop: position keyframes, `STD_JUMP` (instruction index + time), camera pos / look-at / up / fov interpolation with `StageEaseMode`, `STD_HALT` + `ECL_SET_SCRIPT_WAIT_TIME`, fog | complete, except the tangent/bezier camera opcodes (14–28) and `STD_BG_SCRIPT1/2` |
 | ECL enemy VM: jumps, sub calls, arithmetic, RNG, comparisons, `ECL_SET_WAIT_TIMER`, `ECL_ADD_TIME`, movement modes (`AXIS` / `POLAR` / `ORBIT`) with movement bounds, bullet/laser spawn, spellcards, life/timer callbacks, items, cherry+ | substantial |
-| Bullet engine | simplified: patterns are emitted directly from the ECL instruction; the per-bullet command list (`ECL_INIT_BULLET_CMD`, 79) and bullet rank scaling are not wired yet |
-| Effects (`ECL_SPAWN_EFFECT`), enemy trails, secondary enemy VMs (`ECL_SET_SUB_ANM`, 96/97), hitbox sizes | not translated yet |
+| Bullet engine | `SpawnBulletPattern`/`SpawnSingleBullet` argument layout, all 9 aim modes, `count2` speed layering, rank-scaled counts/speeds, `ECL_SET_SHOOT_INTERVAL`(+rand), shoot offset, bullet enable/disable, sprite-height hitboxes; missing: the per-bullet command list (`ECL_INIT_BULLET_CMD`, 79) and spawn effects |
+| Enemy collision | player shots use `hitboxSize` + half-damage `grazeSize`, contact hitboxes, `canDie`/`isHittable`; enemy trails not implemented |
+| Effects (`ECL_SPAWN_EFFECT`), enemy trails, secondary enemy VMs (`ECL_SET_SUB_ANM`, 96/97), directional sprite ANMs (96) | not translated yet |
 | Replay recording/playback, `score.dat` history, endings | partial (data + screens exist, TH07 replay bytes are not emitted) |
 
 Two hangs that made the first in-game frame freeze have been fixed:
