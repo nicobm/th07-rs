@@ -99,6 +99,122 @@ pub struct EclGlobals {
 /// holds a clone, so `ECL_SET_INT_VAR` on one enemy is visible to the rest.
 pub type EclGlobalsHandle = std::sync::Arc<std::sync::Mutex<EclGlobals>>;
 
+/// Snapshot of the ECL-visible state of one enemy. `ECL_GET_BOSS_INT` (43) and
+/// `ECL_GET_BOSS_FLOAT` (44) read a variable out of *another* enemy
+/// (`g_EnemyManager.bosses[idx]`), which the per-enemy VM cannot borrow while it
+/// is mutating the current one, so the combat update snapshots every boss once
+/// per frame into these views.
+#[derive(Clone, Copy, Debug, Default)]
+struct EclVarsView {
+    vars_i: [i32; 8],
+    vars_f: [f32; 8],
+    vars_i3: [i32; 4],
+    vars_f3: [f32; 4],
+    x: f32,
+    y: f32,
+    angle: f32,
+    speed: f32,
+    timer: i32,
+    hp: i32,
+    boss_id: i32,
+    item_drop: i32,
+    score_value: u64,
+    last_damage: f32,
+    delta_pos: [f32; 3],
+    move_interp_start_pos: [f32; 3],
+    move_interp: [f32; 3],
+    life_cb_thresholds: [i32; 4],
+    globals_i: [i32; 4],
+    globals_f: [f32; 4],
+}
+
+impl EclVarsView {
+    fn of(e: &Enemy) -> Self {
+        let (globals_i, globals_f) = e
+            .ecl_globals
+            .lock()
+            .map_or(([0; 4], [0.0; 4]), |g| (g.ints, g.floats));
+        Self {
+            vars_i: e.vars_i,
+            vars_f: e.vars_f,
+            vars_i3: e.vars_i3,
+            vars_f3: e.vars_f3,
+            x: e.x,
+            y: e.y,
+            angle: e.angle,
+            speed: e.speed,
+            timer: e.timer,
+            hp: e.hp,
+            boss_id: e.boss_id,
+            item_drop: e.item_drop,
+            score_value: e.score_value,
+            last_damage: e.last_damage,
+            delta_pos: e.delta_pos,
+            move_interp_start_pos: e.move_interp_start_pos,
+            move_interp: e.move_interp,
+            life_cb_thresholds: e.life_cb_thresholds,
+            globals_i,
+            globals_f,
+        }
+    }
+
+    /// `EclManager::GetVarValue` for the snapshotted enemy.
+    fn int_var(&self, var_id: i32, state: &GameState, rng: &mut Rng) -> i32 {
+        match var_id {
+            10000..=10003 => self.vars_i[(var_id - 10000) as usize],
+            10012..=10015 => self.vars_i[(var_id - 10012 + 4) as usize],
+            10029..=10032 => self.vars_i3[(var_id - 10029) as usize],
+            10037..=10040 => self.globals_i[(var_id - 10037) as usize],
+            10016 => state.difficulty as i32,
+            10017 => state.rank,
+            10025 => self.timer,
+            10027 => self.hp,
+            10028 => state.shot_type as i32,
+            10055 => i32::from(rng.get_random_u16()),
+            10061 => self.last_damage as i32,
+            10062 => self.boss_id,
+            10070 => self.item_drop,
+            10071 => self.score_value as i32,
+            other => other,
+        }
+    }
+
+    /// `EclManager::GetFloatVarValue` for the snapshotted enemy.
+    fn float_var(&self, var_id: i32, player_x: f32, player_y: f32, rng: &mut Rng) -> f32 {
+        match var_id {
+            10004..=10011 => self.vars_f[(var_id - 10004) as usize],
+            10033..=10036 => self.vars_f3[(var_id - 10033) as usize],
+            10041..=10044 => self.globals_f[(var_id - 10041) as usize],
+            10020 => 0.0,
+            10018 => self.x - PLAYFIELD_X,
+            10019 => self.y - PLAYFIELD_Y,
+            10021 => player_x - PLAYFIELD_X,
+            10022 => player_y - PLAYFIELD_Y,
+            10024 => (player_y - self.y).atan2(player_x - self.x),
+            10026 => ((player_x - self.x).powi(2) + (player_y - self.y).powi(2)).sqrt(),
+            10045 => self.angle,
+            10047 => self.speed,
+            10050 => self.move_interp_start_pos[0] - PLAYFIELD_X,
+            10051 => self.move_interp_start_pos[1] - PLAYFIELD_Y,
+            10052 => self.move_interp_start_pos[2],
+            10057 => self.move_interp[0] - PLAYFIELD_X,
+            10058 => self.move_interp[1] - PLAYFIELD_Y,
+            10059 => self.move_interp[2],
+            10023 => 0.0,
+            10063 => self.delta_pos[0],
+            10064 => self.delta_pos[1],
+            10065 => self.delta_pos[2],
+            10066 => self.life_cb_thresholds[0] as f32,
+            10067 => self.life_cb_thresholds[1] as f32,
+            10068 => self.life_cb_thresholds[2] as f32,
+            10069 => self.life_cb_thresholds[3] as f32,
+            10072 | 10073 => 0.0,
+            10060 => rng.get_random_f32() * std::f32::consts::TAU - std::f32::consts::PI,
+            other => f32::from_bits(other as u32),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LaserState {
     /// `LASER_SPAWNING`: warning beam growing to full width.
@@ -259,6 +375,10 @@ pub struct BulletProps {
     pub aim_mode: i16,
     /// `EnemyBulletShooter::flags` — gating for the per-bullet commands.
     pub flags: u32,
+    /// `EnemyBulletShooter::soundIdx` / `soundOverride`
+    /// (`ECL_SET_BULLET_SOUND`, 81).
+    pub sound_idx: i32,
+    pub sound_override: i32,
     /// `EnemyBulletShooter::commands`, filled by `ECL_INIT_BULLET_CMD` (79).
     pub commands: [BulletCommand; 6],
 }
@@ -339,6 +459,31 @@ pub struct Enemy {
     pub death_type: i32,
     /// `Enemy::primaryVmAutoRotate` (`ECL_SET_VM_AUTO_ROTATE`, 120).
     pub vm_auto_rotate: bool,
+    /// `Enemy::deathAnm[3]` (`ECL_SET_DEATH_ANM`, 98).
+    pub death_anm: [i32; 3],
+    /// `Enemy::hasNoCollision` (`ECL_SET_HAS_NO_COLLISION`, 132). The original
+    /// skips contact damage, player-shot hits and the collision z-layers.
+    pub has_no_collision: bool,
+    /// `Enemy::isProjectile` (`ECL_SET_IS_PROJECTILE`, 136): the enemy behaves
+    /// like a bullet — it grazes, loses 10 life to the player hitbox instead of
+    /// killing the player, and drops point items when cleared.
+    pub is_projectile: bool,
+    /// `Enemy::isSurvivalSpellcard` (`ECL_SET_IS_SURVIVAL_SPELLCARD`, 135).
+    pub is_survival_spellcard: bool,
+    /// `Enemy::disableOOBDespawn` (`ECL_SET_DESPAWN_ON_OOB`, 137).
+    pub disable_oob_despawn: bool,
+    /// `Enemy::freezeEclDuringBombs` (`ECL_FREEZE_ECL_DURING_BOMB`, 161).
+    pub freeze_ecl_during_bombs: bool,
+    /// `Enemy::noStackRet` (`ECL_SET_NO_STACK_RET`, 130): sub calls do not push
+    /// a return frame (`EnemyManager.cpp` tail-call style).
+    pub no_stack_ret: bool,
+    /// `EnemyContext::laserNotInUse` (`ECL_TEST_LASER_NOT_IN_USE`, 88).
+    pub laser_not_in_use: bool,
+    /// `Enemy::periodicTimer` / `periodicCallbackSub` / `periodicCounter`
+    /// (`ECL_SET_PERIODIC_CALLBACK`, 144).
+    pub periodic_timer: i32,
+    pub periodic_sub: Option<usize>,
+    pub periodic_counter: i32,
     /// `Enemy::interrupts[32]` + `runInterrupt` (108/109).
     pub interrupts: [i32; 32],
     pub run_interrupt: i32,
@@ -417,6 +562,12 @@ struct EclStepOutputs {
     clear_bullets: Option<bool>, // Some(true) = spawn items, Some(false) = no items
     clear_lasers: bool,
     remove_non_boss_enemies: bool,
+    /// `ECL_REMOVE_BULLETS_RADIUS` (143): `(x, y, radius)` circles whose bullets
+    /// turn into auto-collected point items (`BulletManager::RemoveBulletsInRadius`).
+    remove_bullet_radius: Vec<(f32, f32, f32)>,
+    /// `ECL_SET_BOSS_RUN_INTERRUPT` (145): `(boss_id, runInterrupt)` requests
+    /// aimed at another enemy's VM.
+    boss_run_interrupts: Vec<(i32, i32)>,
 }
 
 /// Monotonic id source for `EnemyLaser`, so deferred ECL laser operations can
@@ -542,6 +693,17 @@ impl CombatWorld {
             can_be_damaged: true,
             death_type: 0,
             vm_auto_rotate: false,
+            death_anm: [0, 0, 0],
+            has_no_collision: false,
+            is_projectile: false,
+            is_survival_spellcard: false,
+            disable_oob_despawn: false,
+            freeze_ecl_during_bombs: false,
+            no_stack_ret: false,
+            laser_not_in_use: false,
+            periodic_timer: 0,
+            periodic_sub: None,
+            periodic_counter: 0,
             interrupts: [-1; 32],
             run_interrupt: -1,
             hp: life,
@@ -927,6 +1089,7 @@ impl CombatWorld {
             2 => 0xff88_ffaa,
             _ => 0xffff_ee77,
         };
+        let prev_props = e.bullet_props;
         let props = BulletProps {
             sprite_id,
             radius,
@@ -941,10 +1104,11 @@ impl CombatWorld {
             flags,
             // The original writes only these fields into the persistent
             // `enemy->bulletProps`; `commands` set by `ECL_INIT_BULLET_CMD`
-            // survive until the enemy is re-initialised.
-            commands: e
-                .bullet_props
-                .map_or([BulletCommand::default(); 6], |p| p.commands),
+            // (and the sound set by `ECL_SET_BULLET_SOUND`) survive until the
+            // enemy is re-initialised.
+            sound_idx: prev_props.map_or(0, |p| p.sound_idx),
+            sound_override: prev_props.map_or(0, |p| p.sound_override),
+            commands: prev_props.map_or([BulletCommand::default(); 6], |p| p.commands),
         };
         // The original keeps the evaluated props on the enemy so that
         // `ECL_SET_SHOOT_INTERVAL` can replay the pattern later.
@@ -1479,9 +1643,33 @@ impl CombatWorld {
         state: &mut GameState,
         rng: &mut Rng,
         out: &mut EclStepOutputs,
+        boss_views: &[Option<EclVarsView>],
     ) {
-        // `ECL_SET_WAIT_TIMER` (45) holds the context time for N frames.
-        if e.wait_timer > 0 {
+        // `ECL_SET_PERIODIC_CALLBACK` (144): every `periodic_timer` frames the
+        // configured sub runs in place of the main script for one frame
+        // (`EnemyManager.cpp` calls it from the `restart` label, so it fires
+        // even while the main context is waiting).
+        let mut periodic_fired = false;
+        if let Some(sub) = e.periodic_sub {
+            e.periodic_counter = e.periodic_counter.saturating_add(1);
+            if e.periodic_counter >= e.periodic_timer {
+                e.periodic_counter = 0;
+                if let Some(cur_sub) = e.sub_id {
+                    if e.call_stack.len() < 8 {
+                        e.call_stack.push((cur_sub, e.pc, e.ecl_time));
+                        e.sub_id = Some(sub);
+                        e.pc = 0;
+                        e.ecl_time = 0;
+                        periodic_fired = true;
+                    }
+                }
+            }
+        }
+
+        // `ECL_SET_WAIT_TIMER` (45) holds the context time for N frames. The
+        // waiting context is not held while its periodic sub runs that frame
+        // (the original saves and restores the whole context around the call).
+        if e.wait_timer > 0 && !periodic_fired {
             e.wait_timer -= 1;
             return;
         }
@@ -1662,6 +1850,32 @@ impl CombatWorld {
                     let cur = Self::get_int_var_value(e, var).wrapping_sub(1);
                     Self::set_int_var(e, var, cur);
                 }
+                43 | 44 => {
+                    // ECL_GET_BOSS_INT / _FLOAT: copy a variable of
+                    // `g_EnemyManager.bosses[args[2]]` into a variable of the
+                    // current enemy. The boss is read through this frame's
+                    // snapshot (the VM cannot borrow another enemy).
+                    let boss_idx = resolve_i(e, 2, rng).max(0) as usize;
+                    let target = ins.arg_i32(0);
+                    let boss = boss_views.get(boss_idx).and_then(Option::as_ref);
+                    if ins.id == 43 {
+                        let var = ins.arg_i32(1);
+                        let value = if (ins.param_mask & (1 << 1)) == 0 {
+                            var
+                        } else {
+                            boss.map_or(0, |b| b.int_var(var, state, rng))
+                        };
+                        Self::set_int_var(e, target, value);
+                    } else {
+                        let var = ins.arg_i32(1);
+                        let value = if (ins.param_mask & (1 << 1)) == 0 {
+                            ins.arg_f32(1)
+                        } else {
+                            boss.map_or(0.0, |b| b.float_var(var, player_x, player_y, rng))
+                        };
+                        Self::set_float_var(e, target, value);
+                    }
+                }
                 19..=23 => {
                     let var = ins.arg_i32(0);
                     let a = resolve_f(e, 1, rng);
@@ -1757,15 +1971,26 @@ impl CombatWorld {
                     let amount = resolve_i(e, 0, rng).max(0);
                     e.ecl_time = e.ecl_time.saturating_add(amount);
                 }
+                126 => {
+                    // ECL_SET_NUM_BOSS_LIFE_MARKERS: the marker count the boss
+                    // gauge draws (`g_Gui.bossLifeMarkers`). The original also
+                    // adds 1800 to `totalPlayTime` here.
+                    state.boss_life_markers = resolve_i(e, 0, rng);
+                }
                 125 => {
                     // ECL_SET_SCRIPT_WAIT_TIME: `g_Stage.scriptWaitTime`.
                     crate::player::stage::add_stage_script_wait(resolve_i(e, 0, rng));
                 }
                 41 => {
-                    // ECL_SUB_CALL
+                    // ECL_SUB_CALL. `ECL_SET_NO_STACK_RET` (130) turns this into
+                    // a tail call: no return frame is pushed.
                     let target_sub = resolve_i(e, 0, rng).max(0) as usize;
-                    if e.call_stack.len() < 8 && target_sub < ecl.subs.len() {
-                        e.call_stack.push((sub_id, e.pc + 1, e.ecl_time));
+                    let can_call =
+                        target_sub < ecl.subs.len() && (e.no_stack_ret || e.call_stack.len() < 8);
+                    if can_call {
+                        if !e.no_stack_ret {
+                            e.call_stack.push((sub_id, e.pc + 1, e.ecl_time));
+                        }
                         e.sub_id = Some(target_sub);
                         e.pc = 0;
                         e.ecl_time = 0;
@@ -1886,6 +2111,40 @@ impl CombatWorld {
                             m1,
                         };
                     }
+                }
+                52 => {
+                    // ECL_GET_EXIT_ANGLE: a random "fly away" angle that points
+                    // out of the field, bounced off the movement bounds.
+                    use std::f32::consts::PI;
+                    let mut exit_angle = if player_x < e.x {
+                        crate::core::zun_math::reduce_angle(
+                            rng.get_random_f32() * (PI / 2.0) + 3.0 * PI / 4.0,
+                        )
+                    } else {
+                        rng.get_random_f32() * (PI / 2.0) - PI / 4.0
+                    };
+                    if e.x < e.lower_move_limit[0] + 96.0 {
+                        if exit_angle > PI / 2.0 {
+                            exit_angle = PI - exit_angle;
+                        } else if exit_angle < -PI / 2.0 {
+                            exit_angle = -PI - exit_angle;
+                        }
+                    }
+                    if e.upper_move_limit[0] - 96.0 < e.x {
+                        if exit_angle < PI / 2.0 && exit_angle >= 0.0 {
+                            exit_angle = PI - e.angle;
+                        } else if exit_angle > -PI / 2.0 && exit_angle <= 0.0 {
+                            exit_angle = -PI - exit_angle;
+                        }
+                    }
+                    if e.lower_move_limit[1] + 48.0 > e.y && exit_angle < 0.0 {
+                        exit_angle = -exit_angle;
+                    }
+                    if e.upper_move_limit[1] - 48.0 < e.y && exit_angle > 0.0 {
+                        exit_angle = -exit_angle;
+                    }
+                    let var = ins.arg_i32(0);
+                    Self::set_float_var(e, var, exit_angle);
                 }
                 56 => {
                     // ECL_MOVE_ORBIT → `ENEMY_MOVE_ORBIT`
@@ -2011,6 +2270,20 @@ impl CombatWorld {
                     e.bullet_rank_amount1 = [resolve_i(e, 2, rng), resolve_i(e, 3, rng)];
                     e.bullet_rank_amount2 = [resolve_i(e, 4, rng), resolve_i(e, 5, rng)];
                 }
+                81 => {
+                    // ECL_SET_BULLET_SOUND: `bulletProps.soundIdx` plus the
+                    // `0x200` "has sound" flag, and the per-bullet override.
+                    let mut props = e.bullet_props.unwrap_or_default();
+                    let sound = resolve_i(e, 0, rng);
+                    if sound >= 0 {
+                        props.sound_idx = sound;
+                        props.flags |= 0x200;
+                    } else {
+                        props.flags &= 0xffff_fdff;
+                    }
+                    props.sound_override = resolve_i(e, 1, rng);
+                    e.bullet_props = Some(props);
+                }
                 80 => out.clear_bullets = Some(true),
                 82 | 83 => {
                     // ECL_SPAWN_LASER_PATTERN_FIXED (82) / _MOVING (83).
@@ -2095,6 +2368,14 @@ impl CombatWorld {
                             y: e.y + resolve_f(e, 2, rng),
                         });
                     }
+                }
+                88 => {
+                    // ECL_TEST_LASER_NOT_IN_USE: records whether the addressed
+                    // laser slot is free. The laser objects live in the combat
+                    // world, so the slot id is the best view the per-enemy VM
+                    // has; nothing in the current script set reads the flag.
+                    let slot = resolve_i(e, 0, rng).clamp(0, 31) as usize;
+                    e.laser_not_in_use = e.laser_ids[slot] == 0;
                 }
                 89 => {
                     // ECL_STOP_LASER: jump straight to the despawn phase.
@@ -2218,6 +2499,17 @@ impl CombatWorld {
                         e.sub_vms[slot] = None;
                     }
                 }
+                98 => {
+                    // ECL_SET_DEATH_ANM: three signed bytes naming the death
+                    // effect ANMs (`enemy->deathAnm[3]`, consumed by the effect
+                    // manager when the enemy dies).
+                    let word = ins.arg_i32(0);
+                    e.death_anm = [
+                        (word & 0xff) as u8 as i8 as i32,
+                        ((word >> 8) & 0xff) as u8 as i8 as i32,
+                        ((word >> 16) & 0xff) as u8 as i8 as i32,
+                    ];
+                }
                 77 => {
                     // ECL_SPAWN_PREV_BULLET_PATTERN: re-fire `bulletProps`.
                     if let Some(props) = e.bullet_props {
@@ -2241,6 +2533,21 @@ impl CombatWorld {
                     // ECL_SET_VM_AUTO_ROTATE (`args[0].b[0]`)
                     e.vm_auto_rotate = (ins.arg_i32(0) & 0xff) != 0;
                 }
+                130 => e.no_stack_ret = (ins.arg_i32(0) & 0xff) != 0,
+                132 => e.has_no_collision = (ins.arg_i32(0) & 0xff) != 0,
+                133 => {
+                    // ECL_BIND_TIMER_CALLBACK_TO_DEATH: the death callback also
+                    // becomes the timer callback, and the timer restarts.
+                    e.timer_cb_sub = e.death_cb_sub;
+                    e.timer = 0;
+                }
+                135 => e.is_survival_spellcard = (ins.arg_i32(0) & 0xff) != 0,
+                136 => {
+                    // ECL_SET_IS_PROJECTILE: the enemy behaves like a bullet
+                    // (`zLayer = 2` in the original; the port has no z layers).
+                    e.is_projectile = (ins.arg_i32(0) & 0xff) != 0;
+                }
+                137 => e.disable_oob_despawn = (ins.arg_i32(0) & 0xff) != 0,
                 108 => {
                     // ECL_SET_INTERRUPT: store sub `arg0` under index `arg1`.
                     let slot = resolve_i(e, 1, rng).clamp(0, 31) as usize;
@@ -2251,9 +2558,13 @@ impl CombatWorld {
                     // return to the next instruction.
                     let slot = resolve_i(e, 0, rng).clamp(0, 31) as usize;
                     let target = e.interrupts[slot];
-                    if target >= 0 && e.call_stack.len() < 8 && (target as usize) < ecl.subs.len()
-                    {
-                        e.call_stack.push((sub_id, e.pc + 1, e.ecl_time));
+                    let can_call = target >= 0
+                        && (target as usize) < ecl.subs.len()
+                        && (e.no_stack_ret || e.call_stack.len() < 8);
+                    if can_call {
+                        if !e.no_stack_ret {
+                            e.call_stack.push((sub_id, e.pc + 1, e.ecl_time));
+                        }
                         e.sub_id = Some(target as usize);
                         e.pc = 0;
                         e.ecl_time = 0;
@@ -2325,6 +2636,34 @@ impl CombatWorld {
                         active: true,
                     });
                 }
+                143 => {
+                    // ECL_REMOVE_BULLETS_RADIUS: every bullet inside the circle
+                    // becomes an auto-collected point item. Deferred to the end
+                    // of the frame because the bullets live in the world.
+                    out.remove_bullet_radius.push((
+                        e.x,
+                        e.y,
+                        resolve_f(e, 0, rng).max(0.0),
+                    ));
+                }
+                144 => {
+                    // ECL_SET_PERIODIC_CALLBACK: run `sub` every `timer` frames.
+                    let timer = resolve_i(e, 0, rng);
+                    let sub = resolve_i(e, 1, rng);
+                    e.periodic_timer = timer;
+                    e.periodic_sub = if sub >= 0 { Some(sub as usize) } else { None };
+                    e.periodic_counter = 0;
+                }
+                145 => {
+                    // ECL_SET_BOSS_RUN_INTERRUPT: arm another boss's interrupt
+                    // (`g_EnemyManager.bosses[args[0]]->runInterrupt = args[1]`).
+                    out.boss_run_interrupts
+                        .push((resolve_i(e, 0, rng), resolve_i(e, 1, rng)));
+                }
+                147 => {
+                    // ECL_IDFK: writes the unused `g_EnemyManager.unused_9545f0`
+                    // slot in the original; nothing reads it.
+                }
                 134 => out.clear_lasers = true,
                 142 => e.invuln_timer = resolve_i(e, 0, rng).max(0),
                 146 => out.clear_bullets = Some(false),
@@ -2353,6 +2692,42 @@ impl CombatWorld {
                             snd.play_sfx(sfx::BORDER_ACTIVATE);
                         }
                     }
+                }
+                150 => {
+                    // ECL_SET_PRIMARY_VM_ROT_Z: `enemy->primaryVm.rotation.z`
+                    // (this port rotates the enemy sprite with the same field).
+                    e.vm.rotation[2] = resolve_f(e, 0, rng);
+                }
+                151 => {
+                    // ECL_VEC_FROM_ANGLE_MAG: writes `(cos, sin) * magnitude`
+                    // into the two float variables named by args 0 and 1
+                    // (`sinf(angle) * mag` into args[1] first, as in the original).
+                    let out_y = ins.arg_i32(1);
+                    let out_x = ins.arg_i32(0);
+                    let angle = resolve_f(e, 2, rng);
+                    let mag = resolve_f(e, 3, rng);
+                    Self::set_float_var(e, out_y, angle.sin() * mag);
+                    Self::set_float_var(e, out_x, angle.cos() * mag);
+                }
+                155 => {
+                    // ECL_RAND_EXIT_ANGLE: a random "fly away" angle biased away
+                    // from the player near the horizontal edges of the field.
+                    use std::f32::consts::PI;
+                    let px = player_x - PLAYFIELD_X;
+                    let ex = e.x - PLAYFIELD_X;
+                    let angle = if (px < ex && ex > 96.0) || ex > 288.0 {
+                        crate::core::zun_math::reduce_angle(
+                            rng.get_random_f32() * (PI / 2.0) + 3.0 * PI / 4.0,
+                        )
+                    } else {
+                        rng.get_random_f32() * (PI / 2.0) - PI / 4.0
+                    };
+                    Self::set_float_var(e, ins.arg_i32(0), angle);
+                }
+                161 => {
+                    // ECL_FREEZE_ECL_DURING_BOMB: skip this enemy's script while
+                    // a bomb is running (`EnemyManager.cpp`).
+                    e.freeze_ecl_during_bombs = resolve_i(e, 0, rng) != 0;
                 }
                 _ => {}
             }
@@ -2417,6 +2792,22 @@ impl CombatWorld {
         // player-hit check below.
         let mut contact_hit = false;
 
+        // `ECL_GET_BOSS_INT` / `_FLOAT` (43/44) read another enemy's variables;
+        // snapshot the bosses once per frame so the VM can consult them.
+        let boss_views: Vec<Option<EclVarsView>> = {
+            let mut slots: Vec<Option<EclVarsView>> = Vec::new();
+            for e in &self.enemies {
+                if e.is_boss && e.boss_id >= 0 {
+                    let idx = e.boss_id as usize;
+                    if slots.len() <= idx {
+                        slots.resize(idx + 1, None);
+                    }
+                    slots[idx] = Some(EclVarsView::of(e));
+                }
+            }
+            slots
+        };
+
         {
             // Borrow the ECL script without deep-cloning it every frame.
             let Self {
@@ -2434,6 +2825,13 @@ impl CombatWorld {
                 if e.invuln_timer > 0 {
                     e.invuln_timer -= 1;
                 }
+                // `ECL_FREEZE_ECL_DURING_BOMB` (161): while a bomb runs the
+                // original skips this enemy's script, movement and collisions,
+                // undoing the timer increment it just did.
+                if e.freeze_ecl_during_bombs && player.bomb_timer > 0 {
+                    e.timer -= 1;
+                    continue;
+                }
                 if let Some(ecl) = ecl.as_ref() {
                     Self::run_enemy_ecl(
                         e,
@@ -2445,6 +2843,7 @@ impl CombatWorld {
                         state,
                         rng,
                         &mut out,
+                        &boss_views,
                     );
                 }
                 if let Some(mgr) = mgr {
@@ -2534,17 +2933,34 @@ impl CombatWorld {
                     }
                 }
 
-                // Enemy body contact damage.
-                if e.has_contact_hitbox && e.can_die {
+                // Enemy body contact damage (`CheckBulletPlayerCollision`).
+                // `ECL_SET_HAS_NO_COLLISION` (132) removes the enemy from every
+                // collision. `ECL_SET_IS_PROJECTILE` (136) makes it behave like a
+                // bullet: it grazes every 6 frames and the player hitbox costs
+                // it 10 life instead of killing the player.
+                if !e.has_no_collision && e.can_die && e.has_contact_hitbox {
                     let r = e.hitbox[0].max(e.hitbox[1]).max(0.1);
                     let dx = player.x - e.x;
                     let dy = player.y - e.y;
-                    if dx * dx + dy * dy <= r * r {
+                    let dist_sq = dx * dx + dy * dy;
+                    if e.is_projectile {
+                        if e.timer % 6 == 0 {
+                            let graze_r = (r / 0.7).max(0.1);
+                            if dist_sq <= graze_r * graze_r {
+                                state.graze += 1;
+                            }
+                        }
+                        if dist_sq <= r * r {
+                            e.hp -= 10;
+                            e.last_damage = 10.0;
+                        }
+                    } else if dist_sq <= r * r {
                         contact_hit = true;
                     }
                 }
 
                 if !e.is_boss
+                    && !e.disable_oob_despawn
                     && (e.y > PLAYFIELD_Y + PLAYFIELD_H + 40.0
                         || e.y < PLAYFIELD_Y - 80.0
                         || e.x < PLAYFIELD_X - 64.0
@@ -2564,6 +2980,38 @@ impl CombatWorld {
         }
         if out.clear_lasers {
             self.lasers.clear();
+        }
+        // `ECL_REMOVE_BULLETS_RADIUS` (143): each cleared bullet becomes an
+        // auto-collected point item (`BulletManager::RemoveBulletsInRadius`).
+        for (cx, cy, radius) in out.remove_bullet_radius {
+            let r2 = radius * radius;
+            let mut cleared = Vec::new();
+            self.bullets.retain(|b| {
+                if (b.x - cx) * (b.x - cx) + (b.y - cy) * (b.y - cy) <= r2 {
+                    cleared.push((b.x, b.y));
+                    false
+                } else {
+                    true
+                }
+            });
+            for (x, y) in cleared {
+                self.items.push(Item {
+                    kind: ItemKind::Point,
+                    x,
+                    y,
+                    vy: -1.5,
+                    auto_collect: true,
+                    active: true,
+                });
+            }
+        }
+        // `ECL_SET_BOSS_RUN_INTERRUPT` (145): arm a matching boss's interrupt.
+        for (boss_id, value) in out.boss_run_interrupts {
+            for e in &mut self.enemies {
+                if e.is_boss && e.boss_id == boss_id {
+                    e.run_interrupt = value;
+                }
+            }
         }
         if out.remove_non_boss_enemies {
             self.enemies.retain(|e| e.is_boss);
@@ -2598,11 +3046,14 @@ impl CombatWorld {
             }
             for e in &mut self.enemies {
                 // `if (enemy->canDie && enemy->isHittable)` in `EnemyManager.cpp`.
+                // `hasNoCollision` removes the enemy from the collision layers, so
+                // player shots pass through it.
                 if !e.active
                     || e.invuln_timer > 0
                     || !e.can_die
                     || !e.is_hittable
                     || !e.can_be_damaged
+                    || e.has_no_collision
                 {
                     continue;
                 }
@@ -3109,6 +3560,10 @@ mod tests {
     }
 
     fn step_enemy(e: &mut Enemy, world: &CombatWorld) {
+        step_enemy_at(e, world, 0.0, 0.0);
+    }
+
+    fn step_enemy_at(e: &mut Enemy, world: &CombatWorld, px: f32, py: f32) {
         let ecl = world.ecl.as_ref().expect("synthetic ecl");
         let mut state = GameState::default();
         let mut rng = Rng::new(1);
@@ -3118,11 +3573,12 @@ mod tests {
             ecl,
             "stg1enm.anm",
             None,
-            0.0,
-            0.0,
+            px,
+            py,
             &mut state,
             &mut rng,
             &mut out,
+            &[],
         );
     }
 
@@ -3186,6 +3642,7 @@ mod tests {
             &mut state,
             &mut rng,
             &mut out,
+            &[],
         );
         assert_eq!(
             e.vars_i[0], 0,
@@ -3206,6 +3663,7 @@ mod tests {
             &mut state,
             &mut rng,
             &mut out,
+            &[],
         );
         assert_eq!(e.vars_i[0], 7);
     }
@@ -3346,6 +3804,7 @@ mod tests {
             state,
             &mut rng,
             &mut out,
+            &[],
         );
         out
     }
@@ -3884,6 +4343,37 @@ mod tests {
     }
 
     #[test]
+    fn exit_angle_points_away_from_the_field() {
+        // ECL 52: write the exit angle into float var 1 (10004). With the
+        // player to the right of a centred enemy the angle is in [-pi/4, pi/4].
+        let mut world = world_with_sub(vec![ins(52, 0, 0, &[10004])]);
+        let mut e = enemy_running(0);
+        e.x = PLAYFIELD_X + 192.0;
+        e.y = PLAYFIELD_Y + 224.0;
+        // A real script that uses this opcode has established its bounds; with
+        // the zero-initialised template every edge check would fire, so arm the
+        // playfield-sized box the bounce logic expects.
+        e.has_move_bounds = true;
+        e.lower_move_limit = [PLAYFIELD_X, PLAYFIELD_Y];
+        e.upper_move_limit = [PLAYFIELD_X + PLAYFIELD_W, PLAYFIELD_Y + PLAYFIELD_H];
+        world.enemies.push(e);
+
+        let mut player = Player::new(ShotType::ReimuA);
+        player.x = PLAYFIELD_X + 300.0;
+        player.y = PLAYFIELD_Y + 224.0;
+        let mut state = GameState::default();
+        for _ in 0..8 {
+            world.update(&mut player, &mut state, false, false);
+            let angle = world.enemies[0].vars_f[0];
+            assert!(angle.is_finite(), "exit angle was {angle}");
+            assert!(
+                angle.abs() <= std::f32::consts::FRAC_PI_4 + 1e-4,
+                "exit angle {angle} should stay in [-pi/4, pi/4]"
+            );
+        }
+    }
+
+    #[test]
     fn move_pos_time_reaches_the_target_with_easing() {
         // ECL_MOVE_POS_TIME: 10 frames, linear easing, target (200, 150).
         let world_ins = vec![ins(
@@ -4056,5 +4546,220 @@ mod tests {
                  (non-reentrant std::sync::Mutex)"
             ),
         }
+    }
+
+    #[test]
+    fn vec_from_angle_mag_splits_into_cos_and_sin() {
+        // ECL 151: cos(angle)*mag into args[0], sin(angle)*mag into args[1].
+        let angle = std::f32::consts::FRAC_PI_6;
+        let world = world_with_sub(vec![ins(
+            151,
+            0,
+            0,
+            &[
+                10004,
+                10005,
+                angle.to_bits() as i32,
+                10.0f32.to_bits() as i32,
+            ],
+        )]);
+        let mut e = enemy_running(0);
+        step_enemy(&mut e, &world);
+        assert!(
+            close(e.vars_f[0], angle.cos() * 10.0),
+            "x component was {}",
+            e.vars_f[0]
+        );
+        assert!(
+            close(e.vars_f[1], angle.sin() * 10.0),
+            "y component was {}",
+            e.vars_f[1]
+        );
+    }
+
+    #[test]
+    fn set_primary_vm_rot_z_writes_the_sprite_rotation() {
+        let world = world_with_sub(vec![ins(
+            150,
+            0,
+            0,
+            &[std::f32::consts::FRAC_PI_2.to_bits() as i32],
+        )]);
+        let mut e = enemy_running(0);
+        step_enemy(&mut e, &world);
+        assert!(close(e.vm.rotation[2], std::f32::consts::FRAC_PI_2));
+    }
+
+    #[test]
+    fn rand_exit_angle_points_away_from_the_player_at_the_edge() {
+        // ECL 155: with the player to the left of a centred enemy the random
+        // angle points left (|angle| >= pi/2 after normalisation).
+        let world = world_with_sub(vec![ins(155, 0, 0, &[10004])]);
+        let mut e = enemy_running(0);
+        e.x = PLAYFIELD_X + 192.0;
+        e.y = PLAYFIELD_Y + 200.0;
+        step_enemy_at(&mut e, &world, PLAYFIELD_X + 100.0, PLAYFIELD_Y + 200.0);
+        let a = e.vars_f[0];
+        assert!(a.is_finite(), "exit angle was {a}");
+        assert!(
+            a.abs() >= std::f32::consts::FRAC_PI_2,
+            "angle {a} should point away from the player"
+        );
+    }
+
+    #[test]
+    fn periodic_callback_runs_its_sub_every_n_frames() {
+        let world = world_with_subs(vec![
+            vec![ins(144, 0, 0, &[2, 1])],
+            vec![ins(4, 0, 0, &[10001, 42])],
+        ]);
+        let mut e = enemy_running(0);
+        step_enemy(&mut e, &world); // arms the callback
+        assert_eq!(e.vars_i[1], 0);
+        step_enemy(&mut e, &world); // counter = 1
+        assert_eq!(e.vars_i[1], 0);
+        step_enemy(&mut e, &world); // counter = 2 -> runs sub 1
+        assert_eq!(e.vars_i[1], 42, "the periodic sub should have run");
+    }
+
+    #[test]
+    fn no_stack_ret_turns_sub_calls_into_tail_calls() {
+        let world = world_with_subs(vec![
+            vec![ins(130, 0, 0, &[1]), ins(41, 0, 0, &[1])],
+            vec![ins(4, 0, 0, &[10000, 7])],
+        ]);
+        let mut e = enemy_running(0);
+        step_enemy(&mut e, &world);
+        assert_eq!(e.vars_i[0], 7);
+        assert!(
+            e.call_stack.is_empty(),
+            "ECL_SET_NO_STACK_RET must not push a return frame"
+        );
+        assert_eq!(e.sub_id, Some(1), "control stays in the tail-called sub");
+    }
+
+    #[test]
+    fn remove_bullets_radius_spawns_point_items() {
+        // Frame 0 spawns one bullet at the enemy; frame 1 clears everything
+        // within 40 px and turns it into an auto-collected point item.
+        let mut world = world_with_sub(vec![
+            bullet_ins(67, 0, 0, 1, 1, 0.5, 0.5, 0.0, 0.0),
+            ins(143, 1, 12, &[40.0f32.to_bits() as i32]),
+        ]);
+        let mut e = enemy_running(0);
+        e.x = 192.0;
+        e.y = 120.0;
+        world.enemies.push(e);
+
+        let mut player = Player::new(ShotType::ReimuA);
+        player.x = 50.0;
+        player.y = 400.0;
+        let mut state = GameState::default();
+
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(world.bullets.len(), 1, "frame 0 spawns one bullet");
+        world.update(&mut player, &mut state, false, false);
+        assert!(world.bullets.is_empty(), "the radius clears the bullet");
+        assert!(
+            world
+                .items
+                .iter()
+                .any(|i| i.kind == ItemKind::Point && i.auto_collect),
+            "the cleared bullet must become an auto-collected point item"
+        );
+    }
+
+    #[test]
+    fn has_no_collision_lets_player_shots_through() {
+        let mut world = world_with_subs(vec![vec![]]);
+        let mut e = enemy_running(0);
+        e.has_no_collision = true;
+        e.hp = 100;
+        let (ex, ey) = (e.x, e.y);
+        world.enemies.push(e);
+
+        let mut player = Player::new(ShotType::ReimuA);
+        player.x = 1000.0;
+        player.y = 1000.0;
+        player.bullets.push(crate::player::PlayerBullet {
+            x: ex,
+            y: ey,
+            vx: 0.0,
+            vy: 0.0,
+            damage: 50,
+            homing: false,
+            color: 0xffff_ffff,
+            active: true,
+        });
+
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(
+            world.enemies[0].hp, 100,
+            "player shots pass through a no-collision enemy"
+        );
+    }
+
+    #[test]
+    fn despawn_on_oob_can_be_disabled() {
+        let mut world = world_with_subs(vec![vec![]]);
+        let mut stays = enemy_running(0);
+        stays.disable_oob_despawn = true;
+        stays.y = PLAYFIELD_Y + PLAYFIELD_H + 500.0;
+        let mut dies = enemy_running(0);
+        dies.y = PLAYFIELD_Y + PLAYFIELD_H + 500.0;
+        world.enemies.push(stays);
+        world.enemies.push(dies);
+
+        let mut player = Player::new(ShotType::ReimuA);
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(
+            world.enemies.len(),
+            1,
+            "the default enemy despawns out of bounds and is removed"
+        );
+        assert!(
+            world.enemies[0].disable_oob_despawn && world.enemies[0].active,
+            "ECL_SET_DESPAWN_ON_OOB(1) keeps the enemy alive"
+        );
+    }
+
+    #[test]
+    fn get_boss_int_reads_the_other_enemy() {
+        let mut read = ins(43, 0, 0, &[10000, 10027, 0]);
+        read.param_mask = 1 << 1; // args[1] is a variable id (LIFE)
+        let mut world = world_with_subs(vec![vec![read], vec![]]);
+
+        let mut boss = enemy_running(0);
+        boss.is_boss = true;
+        boss.boss_id = 0;
+        boss.hp = 777;
+        boss.sub_id = None;
+        world.enemies.push(boss);
+        world.enemies.push(enemy_running(0));
+
+        let mut player = Player::new(ShotType::ReimuA);
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(
+            world.enemies[1].vars_i[0], 777,
+            "ECL_GET_BOSS_INT copies bosses[0].life into the caller"
+        );
+    }
+
+    #[test]
+    fn freeze_ecl_during_bomb_skips_the_script() {
+        let mut world = world_with_sub(vec![ins(4, 0, 0, &[10000, 9])]);
+        let mut e = enemy_running(0);
+        e.freeze_ecl_during_bombs = true;
+        world.enemies.push(e);
+
+        let mut player = Player::new(ShotType::ReimuA);
+        player.bomb_timer = 60;
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(world.enemies[0].vars_i[0], 0, "the ECL script must not run");
+        assert_eq!(world.enemies[0].timer, 0, "the timer increment is undone");
     }
 }

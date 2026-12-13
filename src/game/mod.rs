@@ -135,6 +135,8 @@ pub struct GameState {
     pub subrank: i32,
     pub practice: bool,
     pub stage_frame: i32,
+    /// `g_Gui.bossLifeMarkers` (`ECL_SET_NUM_BOSS_LIFE_MARKERS`, 126).
+    pub boss_life_markers: i32,
 }
 
 impl Default for GameState {
@@ -175,6 +177,7 @@ impl GameState {
             subrank: 0,
             practice,
             stage_frame: 0,
+            boss_life_markers: 0,
         }
     }
 
