@@ -1,0 +1,23 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Touhou Youyoumu ~ Perfect Cherry Blossom",
+  "wikidata": "Q1075124",
+  "system": "PC (Windows)",
+  "type": "port",
+  "project": "th07-rs",
+  "status": "in-progress",
+  "targets": ["Linux"],
+  "approach": "Faithful Rust translation of some100/th07's 100% byte-matching C++ decompilation. Native 64-bit Linux, Wayland + Vulkan (OpenGL/Zink fallback), pure-Rust oxisound-pulse audio, no SDL/X11/C.",
+  "original": {
+    "region": "Japan",
+    "revision": "1.00b"
+  },
+  "maintainers": [
+    { "name": "nicobm", "link": "https://github.com/nicobm" }
+  ],
+  "links": [
+    { "label": "GitHub", "url": "https://github.com/nicobm/th07-rs" }
+  ],
+  "tags": ["rust", "touhou", "linux", "wayland", "vulkan", "source-port"],
+  "notes": "100% Rust translation of the Touhou 07 v1.00b decompilation (original Japanese edition). Runs natively on Linux x86_64 with Wayland, Vulkan (GL/Zink fallback), and a pure-Rust audio mixer. Users must supply their own game files; the repo includes no assets. In-progress: most engine, ECL, bullet, laser, and effect systems are substantial or complete; replay recording/playback wiring and some EX instructions remain."
+}
