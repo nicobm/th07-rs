@@ -2,7 +2,7 @@
 
 A **100% pure-Rust translation** of **Touhou 07 (`東方妖々夢 ～ Perfect Cherry Blossom`, version 1.00b)** for 64-bit Linux, based on the matching C++ decompilation [some100/th07](https://github.com/some100/th07) and built on the same pure-Rust architecture as [nicobm/th06-rs](https://github.com/nicobm/th06-rs).
 
-It runs natively on Wayland with Vulkan (and automatic OpenGL / Mesa Zink fallback), a CJK-capable pure-Rust Adwaita CSD title bar (so `東方妖々夢` renders properly on GNOME / Fedora Silverblue as well as server-side decorators like LXQt/KDE), and a 100% pure-Rust `oxisound-pulse` audio mixer (native PulseAudio/PipeWire socket protocol), with **zero SDL, zero X11, zero C/C++ game code, and zero `-devel` build packages required**.
+It runs natively on Wayland with Vulkan (and automatic OpenGL / Mesa Zink fallback), a CJK-capable pure-Rust Adwaita CSD title bar (so `東方妖々夢` renders properly on GNOME / Fedora Silverblue as well as server-side decorators like LXQt/KDE), and a 100% pure-Rust `oxisound-pulse` audio mixer (native PulseAudio/PipeWire socket protocol), with **zero SDL, zero network, zero X11, zero C/C++ game code, and zero `-devel` build packages required**.
 
 > **Important:** This repository contains **no game data or copyrighted assets**. You must legally own a copy of *Touhou Youyoumu ~ Perfect Cherry Blossom* (v1.00b) by Team Shanghai Alice and supply your own game files.
 
