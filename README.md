@@ -93,20 +93,20 @@ th07-rs/
     ├── assets/            # Asset discovery (`Th07.dat`, `Thbgm.dat`, loose saves/replays)
     ├── audio/             # Pure-Rust `oxisound-pulse` stereo mixer
     ├── bin/               # `th07` CLI & game entrypoint
-    ├── combat/            # Bullets, enemies, lasers, trails, ECL parser & VM, all 24 EX instructions
+    ├── combat/            # Bullets, enemies, lasers, trails, `ItemManager` pool, ECL VM & all 24 EX ops
     ├── compat/            # Shift-JIS (CP932) decoder, D3D8/D3DX math & Win32 shims
     ├── core/              # Safe calc/draw chains, PRNG, timers, math, colors, globals
-    ├── effect/            # `EffectManager` pool (400 normal + 8 special) & particle physics
+    ├── effect/            # `EffectManager` pool (400 normal + 8 special) & `ScreenEffect` fades/shakes/pulses
     ├── game/              # `GameState`, Cherry & Supernatural Border mechanics, 20-track Music Room
     ├── installer/         # Pure-Rust SHA-256 verifier, ZIP reader & rootless ~/.local installer
     ├── pbg4/              # PBG4 archive reader & LZSS compression/decompression
     ├── platform/          # Wayland (`winit`), Vulkan/GL (`wgpu`), CJK CSD, offscreen frame dump
-    ├── player/            # Player shots, Stage 3D geometry & STD camera/backdrop engine
+    ├── player/            # Player shots, `BombData` spellcard specs, Stage 3D geometry & STD engine
     ├── replay/            # `T7RP` replay format, live recorder/player & `Th07.cfg` (56-byte) codec
-    ├── screens/           # Title, menus, Options/Key Config, ending & `score.dat` (`TH7K`) screens
+    ├── screens/           # Title, menus, `musiccmt.txt`, `.end` ending scripts & `score.dat` (`TH7K`)
     ├── sound/             # `SoundPlayer`, `thbgm.fmt` parser & `Thbgm.dat` PCM streamer
     ├── system/            # `Supervisor`, 60 FPS Wayland/Vulkan main loop & Linux gamepad backend
-    └── ui/                # HUD GUI, Cherry/Border gauge, `AsciiManager` & `MSG` dialogue VM
+    └── ui/                # HUD GUI (`front.anm`, `ename.png`), score popups, `AsciiManager` & `MSG` VM
 ```
 
 ---
@@ -254,7 +254,7 @@ Safety and code-quality guarantees enforced across the crate (`Cargo.toml`, `src
 cargo clippy --all-targets -- -D warnings
 cargo clippy --no-default-features --all-targets -- -D warnings
 cargo audit
-cargo test                 # 110 unit tests + 5 byte-exact tests
+cargo test                 # 135 unit tests + 5 byte-exact tests
 cargo build --examples     # helper utilities in tools/
 ```
 
