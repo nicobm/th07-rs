@@ -1,8 +1,11 @@
 //! Touhou 07 `Player` (Reimu, Marisa, Sakuya with real `player00/01/02.anm`
 //! & `etama.anm` sprites) and 3D `Stage` (`.std` background).
 
+pub mod bomb_data;
 pub mod stage;
 pub mod std_parser;
+
+pub use bomb_data::{ActiveBombState, BombSpec};
 
 use crate::anm::{draw_solid_rect, global_anm};
 use crate::core::button;
@@ -34,6 +37,7 @@ pub struct Player {
     pub fire_cooldown: i32,
     pub invuln_timer: i32,
     pub bomb_timer: i32,
+    pub active_bomb: Option<ActiveBombState>,
     pub deathbomb_timer: i32,
     pub anm_key: String,
     pub bullets: Vec<PlayerBullet>,
@@ -69,6 +73,7 @@ impl Player {
             fire_cooldown: 0,
             invuln_timer: 120,
             bomb_timer: 0,
+            active_bomb: None,
             deathbomb_timer: 0,
             anm_key,
             bullets: Vec::with_capacity(128),
@@ -118,17 +123,32 @@ impl Player {
         if self.bomb_timer > 0 {
             self.bomb_timer -= 1;
         }
+        if let Some(bomb) = &mut self.active_bomb {
+            state.cherry = (state.cherry - bomb.cherry_drain_per_frame).max(0);
+            if !bomb.tick() {
+                self.active_bomb = None;
+            }
+        }
         if self.fire_cooldown > 0 {
             self.fire_cooldown -= 1;
         }
 
-        // Bomb / Spellcard (K or X)
+        // Bomb / Spellcard (K or X) using official `BombData.cpp` parameters.
         let bomb_pressed =
             (input & button::TH_BUTTON_BOMB) != 0 && (prev_input & button::TH_BUTTON_BOMB) == 0;
         if bomb_pressed && self.bomb_timer == 0 && state.bombs > 0 {
             state.bombs -= 1;
-            self.bomb_timer = 180;
-            self.invuln_timer = self.invuln_timer.max(210);
+            let bomb = ActiveBombState::start(
+                state.shot_type,
+                self.focused,
+                state.cherry,
+                0,
+                state.difficulty,
+                self.x - PLAYFIELD_X,
+            );
+            self.bomb_timer = bomb.spec.duration;
+            self.invuln_timer = self.invuln_timer.max(bomb.spec.invuln_frames);
+            self.active_bomb = Some(bomb);
             bomb_just_activated = true;
             if let Ok(snd) = global_sound().lock() {
                 snd.play_sfx(sfx::BOMB_REIMU_A);
@@ -323,8 +343,20 @@ impl Player {
             }
         }
 
-        // Bomb spell ring from `etama.anm` entry 2 (`etama3.png`)
-        if self.bomb_timer > 0 {
+        // Bomb viewport darkening + spell ring (`BombData::DarkenViewport` + `etama.anm` entry 2)
+        if let Some(bomb) = &self.active_bomb {
+            let dim = bomb.darken_overlay_argb();
+            if (dim & 0xff00_0000) != 0 {
+                draw_solid_rect(PLAYFIELD_X, PLAYFIELD_Y, PLAYFIELD_W, PLAYFIELD_H, dim, false);
+            }
+            let t = bomb.timer as f32 / bomb.spec.duration.max(1) as f32;
+            let scale = 0.4 + t * 1.6;
+            let alpha = ((1.0 - t) * 220.0) as u32;
+            let col = (alpha << 24) | 0x00ff_ccff;
+            let _ = anm_guard.as_ref().is_some_and(|anm| {
+                anm.draw_entry_sprite("etama.anm", 2, 0, self.x, self.y, scale, scale, -t * 4.0, col, true)
+            });
+        } else if self.bomb_timer > 0 {
             let t = (180 - self.bomb_timer) as f32 / 180.0;
             let scale = 0.4 + t * 1.6;
             let alpha = ((1.0 - t) * 220.0) as u32;
