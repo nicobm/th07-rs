@@ -193,6 +193,7 @@ impl MainMenu {
                         }
                         6 => {
                             self.page = MenuPage::MusicRoom;
+                            self.sync_music_comment_textures();
                         }
                         7 => {
                             self.page = MenuPage::Options;
