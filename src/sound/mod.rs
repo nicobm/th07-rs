@@ -32,28 +32,89 @@ pub mod sfx {
     pub const PAUSED: usize = 37;
 }
 
-const SFX_FILES: &[(usize, &str)] = &[
-    (0, "se_plst00.wav"),
-    (4, "se_pldead00.wav"),
-    (5, "se_slash.wav"),
-    (6, "se_nep00.wav"),
-    (7, "se_lazer00.wav"),
-    (10, "se_ok00.wav"),
-    (11, "se_cancel00.wav"),
-    (12, "se_select00.wav"),
-    (13, "se_cat00.wav"),
-    (14, "se_gun00.wav"),
-    (15, "se_enep01.wav"),
-    (20, "se_damage00.wav"),
-    (21, "se_item00.wav"),
-    (28, "se_extend.wav"),
-    (29, "se_timeout.wav"),
-    (30, "se_graze.wav"),
-    (31, "se_powerup.wav"),
-    (32, "se_bonus.wav"),
-    (33, "se_cardget.wav"),
-    (37, "se_pause.wav"),
+/// Official `g_SFXList[30]` (`SoundPlayer.cpp:15-76`).
+pub const SFX_LIST: [&str; 30] = [
+    "se_plst00.wav",    // 0
+    "se_enep00.wav",    // 1
+    "se_pldead00.wav",  // 2
+    "se_power0.wav",    // 3
+    "se_power1.wav",    // 4
+    "se_tan00.wav",     // 5
+    "se_tan01.wav",     // 6
+    "se_tan02.wav",     // 7
+    "se_ok00.wav",      // 8
+    "se_cancel00.wav",  // 9
+    "se_select00.wav",  // 10
+    "se_gun00.wav",     // 11
+    "se_cat00.wav",     // 12
+    "se_lazer00.wav",   // 13
+    "se_lazer01.wav",   // 14
+    "se_enep01.wav",    // 15
+    "se_nep00.wav",     // 16
+    "se_damage00.wav",  // 17
+    "se_item00.wav",    // 18
+    "se_kira00.wav",    // 19
+    "se_kira01.wav",    // 20
+    "se_kira02.wav",    // 21
+    "se_extend.wav",    // 22
+    "se_timeout.wav",   // 23
+    "se_graze.wav",     // 24
+    "se_powerup.wav",   // 25
+    "se_border.wav",    // 26
+    "se_bonus.wav",     // 27
+    "se_bonus2.wav",    // 28
+    "se_pause.wav",     // 29
 ];
+
+/// Official `SOUND_BUFFER_IDX_VOL[38]` (`SoundPlayer.cpp:11-12`):
+/// `(buffer_idx into SFX_LIST, dsound_volume_mb, priority_flags)`.
+pub const SOUND_BUFFER_IDX_VOL: [(usize, i32, i32); 38] = [
+    (0, -2000, 0),
+    (0, -2500, 0),
+    (1, -1200, 5),
+    (1, -1500, 5),
+    (2, -1000, 100),
+    (3, -400, 100),
+    (4, -400, 100),
+    (5, -1500, 50),
+    (6, -1700, 50),
+    (7, -1900, 50),
+    (8, -1000, 100),
+    (9, -1000, 100),
+    (10, -1700, 10),
+    (11, -1200, 10),
+    (12, -900, 100),
+    (5, -1500, 50),
+    (13, -900, 50),
+    (14, -900, 50),
+    (15, -900, 100),
+    (16, -200, 100),
+    (17, -1400, 0),
+    (18, -1300, 0),
+    (5, -100, 20),
+    (6, -1800, 20),
+    (7, -1800, 20),
+    (19, -800, 50),
+    (20, -1000, 50),
+    (21, -1300, 50),
+    (22, -300, 140),
+    (23, -900, 100),
+    (24, -900, 20),
+    (25, -500, 90),
+    (26, -300, 100),
+    (27, -300, 100),
+    (24, -300, 20),
+    (19, 0, 50),
+    (28, -300, 100),
+    (29, -300, 100),
+];
+
+/// Returns the `.wav` filename for a TH07 `SoundIdx` (`0..38`).
+#[must_use]
+pub fn sfx_filename(idx: usize) -> Option<&'static str> {
+    let &(buf_idx, _, _) = SOUND_BUFFER_IDX_VOL.get(idx)?;
+    SFX_LIST.get(buf_idx).copied()
+}
 
 pub struct SoundPlayer {
     pub tracks: Vec<ThBgmFormat>,
@@ -88,9 +149,11 @@ impl SoundPlayer {
             self.tracks = ThBgmFormat::parse_table(&fmt_bytes);
         }
 
-        for &(idx, filename) in SFX_FILES {
-            if let Ok(wav_bytes) = crate::assets::read_game_file(filename) {
-                crate::audio::output::store_sfx_wav(idx, &wav_bytes);
+        for idx in 0..SOUND_BUFFER_IDX_VOL.len() {
+            if let Some(filename) = sfx_filename(idx) {
+                if let Ok(wav_bytes) = crate::assets::read_game_file(filename) {
+                    crate::audio::output::store_sfx_wav(idx, &wav_bytes);
+                }
             }
         }
     }
@@ -156,4 +219,21 @@ impl SoundPlayer {
 pub fn global_sound() -> &'static Mutex<SoundPlayer> {
     static SND: OnceLock<Mutex<SoundPlayer>> = OnceLock::new();
     SND.get_or_init(|| Mutex::new(SoundPlayer::new()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sfx_mapping_matches_sound_player_cpp() {
+        assert_eq!(sfx_filename(sfx::SHOOTING), Some("se_plst00.wav"));
+        assert_eq!(sfx_filename(sfx::PICHUN), Some("se_pldead00.wav"));
+        assert_eq!(sfx_filename(sfx::BOMB_REIMU_A), Some("se_gun00.wav"));
+        assert_eq!(sfx_filename(sfx::BOMB), Some("se_cat00.wav"));
+        assert_eq!(sfx_filename(sfx::BORDER_ACTIVATE), Some("se_border.wav"));
+        assert_eq!(sfx_filename(sfx::BORDER_BREAK), Some("se_bonus.wav"));
+        assert_eq!(sfx_filename(sfx::PAUSED), Some("se_pause.wav"));
+        assert_eq!(sfx_filename(38), None);
+    }
 }
