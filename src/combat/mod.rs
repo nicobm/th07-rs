@@ -5060,13 +5060,19 @@ impl CombatWorld {
             }
         }
 
-        // Update items & Point-of-Collection auto-collect
-        let at_poc = player.y <= PLAYFIELD_Y + 116.0 && state.power >= 128;
+        // Update items & Point-of-Collection auto-collect (ItemManager.cpp:152)
+        let at_poc = item_manager::should_poc_autocollect(
+            state.power,
+            state.difficulty,
+            player.y,
+            PLAYFIELD_Y + 116.0,
+            state.border_timer > 0,
+        );
         for item in &mut self.items {
             if !item.active {
                 continue;
             }
-            if at_poc || state.border_timer > 0 {
+            if at_poc {
                 item.auto_collect = true;
             }
             if item.auto_collect {

@@ -147,6 +147,26 @@ impl ScoreData {
             let plain = lzss::decompress(&body, decomp_len);
             return Self::parse_chunks(&plain);
         }
+        // Official TH07 score.dat (0x1c-byte ScoreDat header, rotl3-obfuscated, LZSS body).
+        if raw.len() >= 0x1c {
+            let mut decoded = raw.to_vec();
+            let computed_csum = decode_official_score_dat(&mut decoded);
+            let stored_csum = u16::from_le_bytes([decoded[2], decoded[3]]);
+            let magic = u16::from_le_bytes([decoded[4], decoded[5]]);
+            let data_offset =
+                i32::from_le_bytes([decoded[8], decoded[9], decoded[10], decoded[11]]);
+            let dst_len =
+                u32::from_le_bytes([decoded[20], decoded[21], decoded[22], decoded[23]]) as usize;
+            let src_len =
+                i32::from_le_bytes([decoded[24], decoded[25], decoded[26], decoded[27]]);
+            if stored_csum == computed_csum && magic == 11 && data_offset == 0x1c && src_len >= 0 {
+                let src_end = 0x1cusize.saturating_add(src_len as usize);
+                if src_end <= decoded.len() {
+                    let plain = lzss::decompress(&decoded[0x1c..src_end], dst_len);
+                    return Self::parse_chunks(&plain);
+                }
+            }
+        }
         // Fallback: parse raw uncompressed TH7K chunks if present
         Self::parse_chunks(raw)
     }
@@ -354,5 +374,51 @@ mod tests {
         assert_eq!(DIFFICULTY_SPELLCARD_WEIGHTS.len(), 5);
         assert_eq!(DIFFICULTY_NAME_TABLE.len(), 6);
         assert!(RESULT_ALPHABET.starts_with("ABCDEFGHIJKLMNOPQRSTUVWXYZ"));
+    }
+
+    #[test]
+    fn parses_official_score_dat_header_and_body() {
+        let mut plain_chunks = Vec::new();
+        // Minimal PLST chunk (size = 20, total_play_seconds = 777, total_runs = 42).
+        plain_chunks.extend_from_slice(b"PLST");
+        plain_chunks.extend_from_slice(&20u16.to_le_bytes());
+        plain_chunks.extend_from_slice(&20u16.to_le_bytes());
+        plain_chunks.extend_from_slice(&0u32.to_le_bytes());
+        plain_chunks.extend_from_slice(&777u32.to_le_bytes());
+        plain_chunks.extend_from_slice(&42u32.to_le_bytes());
+
+        let comp = lzss::compress(&plain_chunks);
+        let mut raw = vec![0u8; 0x1c + comp.len()];
+        raw[0] = 0x12;
+        raw[1] = 0x34;
+        // magic = 11
+        raw[4..6].copy_from_slice(&11u16.to_le_bytes());
+        // dataOffset = 0x1c
+        raw[8..12].copy_from_slice(&0x1ci32.to_le_bytes());
+        // fileLength
+        let file_len = (0x1c + plain_chunks.len()) as i32;
+        raw[16..20].copy_from_slice(&file_len.to_le_bytes());
+        // dstLen, srcLen
+        raw[20..24].copy_from_slice(&(plain_chunks.len() as u32).to_le_bytes());
+        raw[24..28].copy_from_slice(&(comp.len() as i32).to_le_bytes());
+        raw[0x1c..].copy_from_slice(&comp);
+
+        let csum: u16 = raw[4..]
+            .iter()
+            .fold(0u16, |acc, &b| acc.wrapping_add(u16::from(b)));
+        raw[2..4].copy_from_slice(&csum.to_le_bytes());
+
+        // Encode with the inverse of ResultScreen.cpp:148-160.
+        let plain = raw.clone();
+        let mut xor_val: u8 = 0;
+        for i in 0..(plain.len() - 2) {
+            xor_val = xor_val.wrapping_add(plain[i + 1]);
+            xor_val = xor_val.rotate_left(3);
+            raw[i + 2] = plain[i + 2] ^ xor_val;
+        }
+
+        let loaded = ScoreData::parse(&raw).expect("valid official score.dat");
+        assert_eq!(loaded.total_play_seconds, 777);
+        assert_eq!(loaded.total_runs, 42);
     }
 }
