@@ -5089,12 +5089,20 @@ impl CombatWorld {
                 item.active = false;
                 match item.kind {
                     ItemKind::Power => {
-                        state.power = (state.power + 1).min(128);
-                        state.add_score(1_000);
+                        if state.power >= 128 {
+                            state.add_score(item_manager::full_power_bonus(0) as u64);
+                        } else {
+                            state.power = (state.power + 1).min(128);
+                            state.add_score(1_000);
+                        }
                     }
                     ItemKind::BigPower => {
-                        state.power = (state.power + 8).min(128);
-                        state.add_score(5_000);
+                        if state.power >= 128 {
+                            state.add_score(item_manager::full_power_bonus(10) as u64);
+                        } else {
+                            state.power = (state.power + 8).min(128);
+                            state.add_score(5_000);
+                        }
                     }
                     ItemKind::FullPower => {
                         state.power = 128;
@@ -5764,8 +5772,10 @@ mod tests {
         e.y = 100.0;
         e.bullet_rank_amount1 = [0, 8];
         e.bullet_rank_speed = [-1.0, 1.0];
-        // Lunatic: rank 24 -> amount1 = 24 * 8 / 32 = 6, speed = -1 + 1.5.
+        // Rank 24 (Lunatic max is 32, default start is 16 per g_RankArray) -> amount1 = 24 * 8 / 32 = 6, speed = -1 + 1.5.
         let mut state = GameState::new(Difficulty::Lunatic, ShotType::ReimuA, 1, false);
+        assert_eq!(state.rank, 16);
+        state.rank = 24;
         let out = run_pattern(
             &e,
             &bullet_ins(67, 0, 0, 4, 1, 2.0, 2.0, 0.0, 0.0),

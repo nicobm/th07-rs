@@ -4,6 +4,25 @@
 pub const CHERRY_PLUS_MAX: i32 = 50_000;
 pub const BORDER_DURATION_FRAMES: i32 = 600;
 
+/// Official `g_RankArray[6][3]` (`GameManager.cpp:20-27`): `[default, min, max]`.
+pub const RANK_ARRAY: [[i32; 3]; 6] = [
+    [16, 12, 20], // Easy
+    [16, 10, 32], // Normal
+    [16, 10, 32], // Hard
+    [16, 10, 32], // Lunatic
+    [16, 15, 16], // Extra
+    [16, 15, 16], // Phantasm
+];
+
+/// Exact port of `GameManager::IsInBounds` (`GameManager.cpp:40-63`) in
+/// playfield-local coordinates (`0..=384` × `0..=448`).
+#[must_use]
+pub fn is_in_bounds(x: f32, y: f32, width_px: f32, height_px: f32) -> bool {
+    let hw = width_px / 2.0;
+    let hh = height_px / 2.0;
+    x + hw >= 0.0 && x - hw <= 384.0 && y + hh >= 0.0 && y - hh <= 448.0
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Difficulty {
     Easy = 0,
@@ -148,14 +167,7 @@ impl Default for GameState {
 impl GameState {
     #[must_use]
     pub fn new(difficulty: Difficulty, shot_type: ShotType, stage: i32, practice: bool) -> Self {
-        let initial_rank = match difficulty {
-            Difficulty::Easy => 12,
-            Difficulty::Normal => 16,
-            Difficulty::Hard => 20,
-            Difficulty::Lunatic => 24,
-            Difficulty::Extra => 28,
-            Difficulty::Phantasm => 32,
-        };
+        let initial_rank = RANK_ARRAY[difficulty as usize][0];
         Self {
             difficulty,
             shot_type,
@@ -231,7 +243,7 @@ impl GameState {
         self.add_score(pts);
 
         if self.point_items >= self.next_extend_points {
-            self.lives = (self.lives + 1).min(8);
+            let extended = self.extend_from_points();
             self.extends_from_points += 1;
             self.next_extend_points = match self.extends_from_points {
                 1 => 125,
@@ -241,9 +253,24 @@ impl GameState {
                 5 => 800,
                 n => 800 + (n - 5) * 400,
             };
-            return true;
+            return extended;
         }
         false
+    }
+
+    /// Exact port of `GameManager::ExtendFromPoints` (`GameManager.cpp:96-115`).
+    pub fn extend_from_points(&mut self) -> bool {
+        if self.lives < 8 {
+            self.lives += 1;
+            self.subrank = self.subrank.saturating_add(200);
+            true
+        } else if self.bombs < 8 {
+            self.bombs += 1;
+            self.subrank = self.subrank.saturating_add(200);
+            true
+        } else {
+            false
+        }
     }
 
     /// Ticks Supernatural Border timer; returns `true` if the border finished
@@ -319,6 +346,32 @@ mod tests {
         }
         assert!(st.collect_point_item(true));
         assert_eq!(st.lives, start_lives + 1);
+        assert_eq!(st.subrank, 200);
         assert_eq!(st.next_extend_points, 125);
+    }
+
+    #[test]
+    fn extend_from_points_awards_bomb_when_lives_full() {
+        let mut st = GameState {
+            lives: 8,
+            bombs: 3,
+            ..Default::default()
+        };
+        assert!(st.extend_from_points());
+        assert_eq!(st.lives, 8);
+        assert_eq!(st.bombs, 4);
+        assert_eq!(st.subrank, 200);
+        st.bombs = 8;
+        assert!(!st.extend_from_points());
+    }
+
+    #[test]
+    fn is_in_bounds_matches_game_manager_cpp() {
+        assert!(is_in_bounds(192.0, 224.0, 16.0, 16.0));
+        assert!(is_in_bounds(-8.0, 0.0, 16.0, 16.0));
+        assert!(!is_in_bounds(-8.1, 0.0, 16.0, 16.0));
+        assert!(is_in_bounds(392.0, 456.0, 16.0, 16.0));
+        assert!(!is_in_bounds(392.1, 448.0, 16.0, 16.0));
+        assert_eq!(RANK_ARRAY[Difficulty::Normal as usize], [16, 10, 32]);
     }
 }
