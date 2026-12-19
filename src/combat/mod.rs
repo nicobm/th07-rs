@@ -620,6 +620,8 @@ pub struct Enemy {
     pub item_drop: i32,
     pub score_value: u64,
     pub is_boss: bool,
+    /// `Enemy::mirror` (`EnemyManager.cpp`): mirrors horizontal movement when true.
+    pub mirror: bool,
     pub name: &'static str,
     pub spellcard: Option<String>,
     pub timer: i32,
@@ -872,6 +874,7 @@ impl CombatWorld {
             item_drop,
             score_value,
             is_boss: false,
+            mirror: false,
             name: "Fairy",
             spellcard: None,
             timer: 0,
@@ -969,6 +972,7 @@ impl CombatWorld {
                         item_drop,
                         score,
                     );
+                    enemy.mirror = matches!(ins.opcode, 2 | 3 | 6 | 7);
                     enemy.ecl_globals = self.ecl_globals.clone();
                     self.enemies.push(enemy);
                 }
@@ -3490,12 +3494,31 @@ impl CombatWorld {
                     e.move_mode = MoveMode::Polar;
                 }
                 54 => {
-                    // ECL_MOVE_DIR_TIME: angle + speed → `ENEMY_MOVE_POLAR`
-                    e.angle = resolve_f(e, 0, rng);
-                    e.speed = resolve_f(e, 1, rng);
-                    e.vx = e.angle.cos() * e.speed;
-                    e.vy = e.angle.sin() * e.speed;
-                    e.move_mode = MoveMode::Polar;
+                    // `EclManager::MoveDirTime` (`EclManager.cpp`):
+                    // arg0 = duration (i32), arg1 = easing (i32),
+                    // arg2 = angle (f32), arg3 = speed (f32).
+                    let dur = resolve_i(e, 0, rng);
+                    let easing = resolve_i(e, 1, rng);
+                    let angle = crate::core::zun_math::reduce_angle(resolve_f(e, 2, rng));
+                    let speed = resolve_f(e, 3, rng);
+                    if dur <= 0 {
+                        e.angle = angle;
+                        e.speed = speed;
+                        e.vx = e.angle.cos() * e.speed;
+                        e.vy = e.angle.sin() * e.speed;
+                        e.move_interp_timer = dur;
+                        e.move_interp_start_time = dur;
+                        e.move_mode = MoveMode::Polar;
+                    } else {
+                        let dx = angle.cos() * speed * dur as f32;
+                        let dy = angle.sin() * speed * dur as f32;
+                        e.move_interp = [if e.mirror { -dx } else { dx }, dy, 0.0];
+                        e.move_interp_start_pos = [e.x, e.y, 0.0];
+                        e.move_interp_timer = dur;
+                        e.move_interp_start_time = dur;
+                        e.interp_easing = easing.rem_euclid(8) as u8;
+                        e.move_mode = MoveMode::Interp;
+                    }
                 }
                 55 => {
                     // ECL_MOVE_POS_TIME: `MovePosTime()` — eased move to
@@ -3504,7 +3527,8 @@ impl CombatWorld {
                     let easing = resolve_i(e, 1, rng);
                     let tx = PLAYFIELD_X + resolve_f(e, 2, rng);
                     let ty = PLAYFIELD_Y + resolve_f(e, 3, rng);
-                    e.move_interp = [tx - e.x, ty - e.y, 0.0];
+                    let dx = tx - e.x;
+                    e.move_interp = [if e.mirror { -dx } else { dx }, ty - e.y, 0.0];
                     e.move_interp_start_pos = [e.x, e.y, 0.0];
                     e.move_interp_timer = dur;
                     e.move_interp_start_time = dur;
@@ -4495,7 +4519,11 @@ impl CombatWorld {
                 Self::update_enemy_effects(e);
                 let prev_x = e.x;
                 let prev_y = e.y;
-                e.x += e.vx;
+                if e.mirror && e.move_mode != MoveMode::Interp {
+                    e.x -= e.vx;
+                } else {
+                    e.x += e.vx;
+                }
                 e.y += e.vy;
                 Self::clamp_pos(e);
                 e.delta_pos = [e.x - prev_x, e.y - prev_y, 0.0];

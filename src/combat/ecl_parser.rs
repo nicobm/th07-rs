@@ -114,7 +114,7 @@ impl EclFile {
                 let arg0 = r_i16(data, pc + 2);
                 let opcode = r_i16(data, pc + 4);
                 let size = r_i16(data, pc + 6);
-                if time == -1 && opcode == -1 {
+                if time < 0 {
                     break;
                 }
                 let step = (size as usize).max(8);
