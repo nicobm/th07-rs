@@ -479,7 +479,26 @@ impl Supervisor {
 
                 if self.state == SupervisorState::Paused {
                     draw_solid_rect(32.0, 16.0, 384.0, 448.0, 0xaa10_0818, false);
-                    draw_text_centered("PAUSED", 224.0, 140.0, 2.6, 0xffff_ccff);
+                    let drew_pause_title = crate::anm::global_anm()
+                        .lock()
+                        .ok()
+                        .is_some_and(|anm| {
+                            anm.draw_entry_sprite(
+                                "ascii.anm",
+                                2,
+                                0,
+                                224.0,
+                                146.0,
+                                1.2,
+                                1.2,
+                                0.0,
+                                0xffff_ffff,
+                                false,
+                            )
+                        });
+                    if !drew_pause_title {
+                        draw_text_centered("PAUSED", 224.0, 140.0, 2.6, 0xffff_ccff);
+                    }
                     let labels: &[&str] = if self.replay.is_recording() {
                         &["Resume", "Restart Stage", "Save Replay", "Return to Title"]
                     } else {

@@ -386,7 +386,10 @@ impl MainMenu {
         draw_solid_rect(0.0, 0.0, 640.0, 480.0, 0xff1c_0e28, false);
         let use_select_bg = matches!(
             self.page,
-            MenuPage::DifficultySelect | MenuPage::ShotSelect | MenuPage::PracticeStageSelect
+            MenuPage::DifficultySelect
+                | MenuPage::ShotSelect
+                | MenuPage::PracticeStageSelect
+                | MenuPage::Replay
         );
         let mut drew_logo = false;
         let mut drew_select_bg = false;
@@ -585,7 +588,24 @@ impl MainMenu {
                 }
             }
             MenuPage::Replay => {
-                draw_text_centered("REPLAY (T7RP)", 320.0, 50.0, 2.2, 0xffff_ccff);
+                let mut drew_header = false;
+                if let Ok(anm) = global_anm().lock() {
+                    drew_header = anm.draw_entry_sprite(
+                        "title01.anm",
+                        8,
+                        0,
+                        320.0,
+                        56.0,
+                        1.0,
+                        1.0,
+                        0.0,
+                        0xffff_ffff,
+                        false,
+                    );
+                }
+                if !drew_header {
+                    draw_text_centered("REPLAY (T7RP)", 320.0, 50.0, 2.2, 0xffff_ccff);
+                }
                 if self.replay_files.is_empty() {
                     draw_text_centered("NO .RPY FILES IN REPLAY/", 320.0, 210.0, 1.6, 0xffcc_bbdd);
                 } else {

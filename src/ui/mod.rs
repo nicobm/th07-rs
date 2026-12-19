@@ -4,7 +4,7 @@ pub mod ascii_manager;
 pub mod dialogue;
 pub mod msg_parser;
 
-use crate::anm::draw_solid_rect;
+use crate::anm::{draw_solid_rect, global_anm};
 use crate::game::{Difficulty, GameState, CHERRY_PLUS_MAX};
 use ascii_manager::{draw_text_centered, draw_text_shadow};
 
@@ -24,7 +24,8 @@ pub fn draw_hud(
     spellcard_secs: Option<i32>,
     fps: f32,
 ) {
-    // Frame borders around the 384x448 playfield
+    // Frame borders around the 384x448 playfield (official `front.anm` background
+    // texture tinted dark violet with clean solid fallback)
     let frame_col = 0xff16_0c24;
     draw_solid_rect(0.0, 0.0, 640.0, PLAYFIELD_Y, frame_col, false);
     draw_solid_rect(
@@ -44,6 +45,9 @@ pub fn draw_hud(
         frame_col,
         false,
     );
+    if let Ok(anm) = global_anm().lock() {
+        let _ = anm.draw_entry_sprite("front.anm", 0, 0, 528.0, 240.0, 1.75, 1.88, 0.0, 0x55aa_88cc, false);
+    }
 
     // Subtle cherry-blossom accent line around playfield
     let border_col = if state.border_timer > 0 {
@@ -77,15 +81,27 @@ pub fn draw_hud(
     draw_text_shadow("Score", sx, 76.0, 1.5, 0xffdd_bbff);
     draw_text_shadow(&format!("{:09}", state.score), sx + 74.0, 76.0, 1.5, 0xffff_ffff);
 
-    // Lives & Bombs (Player / Spell)
+    // Lives & Bombs (Player / Spell) using real `front.anm` star icons (sp 10 & 11)
     draw_text_shadow("Player", sx, 110.0, 1.5, 0xffff_aacc);
     for i in 0..state.lives.min(8) {
-        draw_solid_rect(sx + 74.0 + i as f32 * 14.0, 111.0, 10.0, 10.0, 0xffff_55aa, false);
+        let ix = sx + 78.0 + i as f32 * 16.0;
+        let drew = global_anm().lock().ok().is_some_and(|anm| {
+            anm.draw_entry_sprite("front.anm", 0, 10, ix, 115.0, 1.0, 1.0, 0.0, 0xffff_ffff, false)
+        });
+        if !drew {
+            draw_solid_rect(ix - 5.0, 110.0, 10.0, 10.0, 0xffff_55aa, false);
+        }
     }
 
     draw_text_shadow("Spell", sx, 134.0, 1.5, 0xffaa_ffaa);
     for i in 0..state.bombs.min(8) {
-        draw_solid_rect(sx + 74.0 + i as f32 * 14.0, 135.0, 10.0, 10.0, 0xff55_ff88, false);
+        let ix = sx + 78.0 + i as f32 * 16.0;
+        let drew = global_anm().lock().ok().is_some_and(|anm| {
+            anm.draw_entry_sprite("front.anm", 0, 11, ix, 139.0, 1.0, 1.0, 0.0, 0xffff_ffff, false)
+        });
+        if !drew {
+            draw_solid_rect(ix - 5.0, 134.0, 10.0, 10.0, 0xff55_ff88, false);
+        }
     }
 
     // Power / Graze / Point
@@ -146,7 +162,12 @@ pub fn draw_hud(
         0xffff_eeff,
     );
     draw_text_centered(state.shot_type.label(), 528.0, 370.0, 1.3, 0xffcc_bbff);
-    draw_text_centered("PERFECT CHERRY BLOSSOM", 528.0, 404.0, 1.1, 0xaaee_aacc);
+    let drew_logo = global_anm().lock().ok().is_some_and(|anm| {
+        anm.draw_entry_sprite("front.anm", 0, 1, 528.0, 424.0, 0.9, 0.9, 0.0, 0xddff_ffff, false)
+    });
+    if !drew_logo {
+        draw_text_centered("PERFECT CHERRY BLOSSOM", 528.0, 404.0, 1.1, 0xaaee_aacc);
+    }
     draw_text_shadow(&format!("{fps:4.1}fps"), 560.0, 460.0, 1.2, 0xffcc_ddff);
 
     // Boss HP bar & Spellcard banner inside playfield top
