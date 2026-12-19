@@ -180,7 +180,7 @@ impl GameState {
             graze: 0,
             point_items: 0,
             extends_from_points: 0,
-            next_extend_points: 50,
+            next_extend_points: Self::next_extend_threshold(difficulty, 0),
             cherry: 0,
             cherry_max: 50_000,
             cherry_plus: 0,
@@ -231,8 +231,26 @@ impl GameState {
         false
     }
 
+    /// Exact point-item extend thresholds from `ItemManager.cpp:288-314`.
+    #[must_use]
+    pub const fn next_extend_threshold(difficulty: Difficulty, extends: i32) -> i32 {
+        if matches!(difficulty, Difficulty::Extra | Difficulty::Phantasm) {
+            match extends {
+                0 => 200,
+                1 => 500,
+                n => (n - 2) * 500 + 800,
+            }
+        } else if extends < 3 {
+            extends * 75 + 50
+        } else if extends < 5 {
+            (extends - 3) * 150 + 300
+        } else {
+            (extends - 5) * 200 + 800
+        }
+    }
+
     /// Called when collecting a blue Point item; triggers TH07 point extends
-    /// (50, 125, 200, 300, 450, 800, 1200...).
+    /// matching `ItemManager.cpp:288-314`.
     pub fn collect_point_item(&mut self, at_poc: bool) -> bool {
         self.point_items += 1;
         let pts = if at_poc {
@@ -245,14 +263,8 @@ impl GameState {
         if self.point_items >= self.next_extend_points {
             let extended = self.extend_from_points();
             self.extends_from_points += 1;
-            self.next_extend_points = match self.extends_from_points {
-                1 => 125,
-                2 => 200,
-                3 => 300,
-                4 => 450,
-                5 => 800,
-                n => 800 + (n - 5) * 400,
-            };
+            self.next_extend_points =
+                Self::next_extend_threshold(self.difficulty, self.extends_from_points);
             return extended;
         }
         false
@@ -348,6 +360,11 @@ mod tests {
         assert_eq!(st.lives, start_lives + 1);
         assert_eq!(st.subrank, 200);
         assert_eq!(st.next_extend_points, 125);
+        assert_eq!(GameState::next_extend_threshold(Difficulty::Normal, 6), 1000);
+        assert_eq!(GameState::next_extend_threshold(Difficulty::Extra, 0), 200);
+        assert_eq!(GameState::next_extend_threshold(Difficulty::Extra, 1), 500);
+        assert_eq!(GameState::next_extend_threshold(Difficulty::Phantasm, 2), 800);
+        assert_eq!(GameState::next_extend_threshold(Difficulty::Phantasm, 3), 1300);
     }
 
     #[test]
