@@ -13,6 +13,28 @@ pub const PLAYFIELD_Y: f32 = 16.0;
 pub const PLAYFIELD_W: f32 = 384.0;
 pub const PLAYFIELD_H: f32 = 448.0;
 
+/// Official `g_SpellcardTimeColors[4]` table (`Gui.cpp:22`).
+pub const SPELLCARD_TIME_COLORS: [u32; 4] = [
+    0xffa0_d0ff,
+    0xffa0_80ff,
+    0xffe0_80c0,
+    0xffff_4040,
+];
+
+/// Returns the ARGB timer color for the remaining spellcard seconds (`Gui.cpp:22`).
+#[must_use]
+pub const fn spellcard_timer_color(secs: i32) -> u32 {
+    if secs < 5 {
+        SPELLCARD_TIME_COLORS[3]
+    } else if secs < 10 {
+        SPELLCARD_TIME_COLORS[2]
+    } else if secs < 20 {
+        SPELLCARD_TIME_COLORS[1]
+    } else {
+        SPELLCARD_TIME_COLORS[0]
+    }
+}
+
 /// Maps a boss name to its exact sprite index inside `front.anm` entry 1
 /// (`data/front/ename.png`), matching `some100/th07/src/th07/Gui.hpp`.
 #[must_use]
@@ -230,7 +252,7 @@ pub fn draw_hud(
             }
         }
         if let Some(secs) = spellcard_secs {
-            let col = if secs <= 10 { 0xffff_5555 } else { 0xffff_ffff };
+            let col = spellcard_timer_color(secs);
             draw_text_shadow(&format!("{secs:02}"), bx + bw - 26.0, by + 10.0, 1.6, col);
         }
         if let Some(sc) = spellcard_name {
@@ -248,7 +270,15 @@ pub fn draw_hud(
 
 #[cfg(test)]
 mod tests {
-    use super::boss_name_sprite_id;
+    use super::{boss_name_sprite_id, spellcard_timer_color, SPELLCARD_TIME_COLORS};
+
+    #[test]
+    fn spellcard_timer_uses_gui_cpp_palette() {
+        assert_eq!(spellcard_timer_color(30), SPELLCARD_TIME_COLORS[0]);
+        assert_eq!(spellcard_timer_color(15), SPELLCARD_TIME_COLORS[1]);
+        assert_eq!(spellcard_timer_color(7), SPELLCARD_TIME_COLORS[2]);
+        assert_eq!(spellcard_timer_color(3), SPELLCARD_TIME_COLORS[3]);
+    }
 
     #[test]
     fn boss_name_maps_to_ename_anm_sprites() {
