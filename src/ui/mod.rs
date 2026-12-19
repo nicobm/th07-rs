@@ -13,6 +13,25 @@ pub const PLAYFIELD_Y: f32 = 16.0;
 pub const PLAYFIELD_W: f32 = 384.0;
 pub const PLAYFIELD_H: f32 = 448.0;
 
+/// Maps a boss name to its exact sprite index inside `front.anm` entry 1
+/// (`data/front/ename.png`), matching `some100/th07/src/th07/Gui.hpp`.
+#[must_use]
+pub fn boss_name_sprite_id(name: &str) -> Option<i32> {
+    match name {
+        "Cirno" => Some(0),
+        "Letty Whiterock" => Some(1),
+        "Chen" => Some(3),
+        "Alice Margatroid" => Some(5),
+        "Lily White" => Some(6),
+        "Prismriver Sisters" => Some(7),
+        "Youmu Konpaku" => Some(9),
+        "Yuyuko Saigyouji" => Some(11),
+        "Ran Yakumo" => Some(13),
+        "Yukari Yakumo" => Some(15),
+        _ => None,
+    }
+}
+
 /// Draws the Touhou 07 arcade frame, sidebar HUD, Cherry/Border gauge,
 /// boss HP bar, spellcard timer, and bottom boss position marker.
 pub fn draw_hud(
@@ -178,7 +197,37 @@ pub fn draw_hud(
         draw_solid_rect(bx, by, bw, 6.0, 0xaa22_0022, false);
         draw_solid_rect(bx, by, bw * hp_ratio.clamp(0.0, 1.0), 6.0, 0xffff_66aa, false);
         if let Some(name) = boss_name {
-            draw_text_shadow(name, bx, by + 10.0, 1.3, 0xffff_eeff);
+            let drew_name = boss_name_sprite_id(name).is_some_and(|sp_id| {
+                global_anm().lock().ok().is_some_and(|anm| {
+                    let _ = anm.draw_entry_sprite(
+                        "front.anm",
+                        0,
+                        9,
+                        bx + 64.0,
+                        by + 16.0,
+                        1.0,
+                        1.0,
+                        0.0,
+                        0xccff_ffff,
+                        false,
+                    );
+                    anm.draw_entry_sprite(
+                        "front.anm",
+                        1,
+                        sp_id,
+                        bx + 64.0,
+                        by + 16.0,
+                        1.0,
+                        1.0,
+                        0.0,
+                        0xffff_ffff,
+                        false,
+                    )
+                })
+            });
+            if !drew_name {
+                draw_text_shadow(name, bx, by + 10.0, 1.3, 0xffff_eeff);
+            }
         }
         if let Some(secs) = spellcard_secs {
             let col = if secs <= 10 { 0xffff_5555 } else { 0xffff_ffff };
@@ -194,5 +243,25 @@ pub fn draw_hud(
         let clamped = bx.clamp(PLAYFIELD_X + 8.0, PLAYFIELD_X + PLAYFIELD_W - 8.0);
         draw_solid_rect(clamped - 14.0, PLAYFIELD_Y + PLAYFIELD_H + 3.0, 28.0, 8.0, 0xffff_66aa, false);
         draw_text_centered("ENEMY", clamped, PLAYFIELD_Y + PLAYFIELD_H + 4.0, 0.9, 0xffff_ffff);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::boss_name_sprite_id;
+
+    #[test]
+    fn boss_name_maps_to_ename_anm_sprites() {
+        assert_eq!(boss_name_sprite_id("Cirno"), Some(0));
+        assert_eq!(boss_name_sprite_id("Letty Whiterock"), Some(1));
+        assert_eq!(boss_name_sprite_id("Chen"), Some(3));
+        assert_eq!(boss_name_sprite_id("Alice Margatroid"), Some(5));
+        assert_eq!(boss_name_sprite_id("Lily White"), Some(6));
+        assert_eq!(boss_name_sprite_id("Prismriver Sisters"), Some(7));
+        assert_eq!(boss_name_sprite_id("Youmu Konpaku"), Some(9));
+        assert_eq!(boss_name_sprite_id("Yuyuko Saigyouji"), Some(11));
+        assert_eq!(boss_name_sprite_id("Ran Yakumo"), Some(13));
+        assert_eq!(boss_name_sprite_id("Yukari Yakumo"), Some(15));
+        assert_eq!(boss_name_sprite_id("Unknown"), None);
     }
 }
