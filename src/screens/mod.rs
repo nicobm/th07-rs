@@ -424,7 +424,7 @@ impl MainMenu {
         }
 
         if self.page == MenuPage::Title {
-            draw_solid_rect(170.0, 152.0, 300.0, 268.0, 0x8812_0820, false);
+            draw_solid_rect(200.0, 156.0, 240.0, 270.0, 0x5512_0820, false);
         } else if !matches!(self.page, MenuPage::DifficultySelect | MenuPage::ShotSelect) {
             draw_solid_rect(60.0, 24.0, 520.0, 432.0, 0xaa16_0a24, false);
         }
@@ -435,16 +435,53 @@ impl MainMenu {
                     draw_text_centered("TOUHOU 07", 320.0, 48.0, 3.0, 0xffff_ccff);
                     draw_text_centered("PERFECT CHERRY BLOSSOM", 320.0, 84.0, 2.0, 0xffff_99cc);
                 }
+                // `title01.anm` entry 1 (`title01.png`) has selected/unselected pairs
+                // (even = selected/bright, odd = unselected/dim) for the 8 main items plus
+                // Phantasm Start at index 2 (rendered cleanly with fallback text).
+                const TITLE_SPRITE_PAIRS: &[Option<(i32, i32)>] = &[
+                    Some((0, 1)),   // Start
+                    Some((2, 3)),   // Extra Start
+                    None,           // Phantasm Start (fallback text)
+                    Some((4, 5)),   // Practice Start
+                    Some((6, 7)),   // Replay
+                    Some((8, 9)),   // Result
+                    Some((10, 11)), // Music Room
+                    Some((12, 13)), // Option
+                    Some((14, 15)), // Quit
+                ];
                 for (i, label) in TITLE_ITEMS.iter().enumerate() {
-                    let y = 164.0 + i as f32 * 27.0;
+                    let y = 172.0 + i as f32 * 28.0;
                     let selected = i == self.cursor;
-                    let col = if selected { 0xffff_ee66 } else { 0xffdd_ccee };
-                    let text = if selected {
-                        format!("> {label} <")
-                    } else {
-                        (*label).to_owned()
-                    };
-                    draw_text_centered(&text, 320.0, y, 1.8, col);
+                    let mut drew_item = false;
+                    if let Some((sel_sp, unsel_sp)) =
+                        TITLE_SPRITE_PAIRS.get(i).copied().flatten()
+                    {
+                        let sp_id = if selected { sel_sp } else { unsel_sp };
+                        let col = if selected { 0xffff_ffff } else { 0xccdd_ddee };
+                        if let Ok(anm) = global_anm().lock() {
+                            drew_item = anm.draw_entry_sprite(
+                                "title01.anm",
+                                1,
+                                sp_id,
+                                320.0,
+                                y,
+                                0.85,
+                                0.85,
+                                0.0,
+                                col,
+                                false,
+                            );
+                        }
+                    }
+                    if !drew_item {
+                        let col = if selected { 0xffff_ee66 } else { 0xff99_88aa };
+                        let text = if selected {
+                            format!("> {label} <")
+                        } else {
+                            (*label).to_owned()
+                        };
+                        draw_text_centered(&text, 320.0, y - 6.0, 1.8, col);
+                    }
                 }
                 draw_text_centered(
                     "WASD/ARROWS: MOVE   J/Z: CONFIRM   K/X/ESC: BACK   F11: FULLSCREEN",
