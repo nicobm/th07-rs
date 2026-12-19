@@ -5054,31 +5054,60 @@ impl CombatWorld {
                         if state.power >= 128 {
                             state.add_score(item_manager::full_power_bonus(0) as u64);
                         } else {
+                            let prev_tier = item_manager::power_tier(state.power);
                             state.power = (state.power + 1).min(128);
-                            state.add_score(1_000);
+                            state.add_score(10);
+                            if item_manager::power_tier(state.power) != prev_tier {
+                                if let Ok(snd) = global_sound().lock() {
+                                    snd.play_sfx(sfx::POWERUP);
+                                }
+                            }
                         }
+                        state.subrank = state.subrank.saturating_add(1);
                     }
                     ItemKind::BigPower => {
                         if state.power >= 128 {
                             state.add_score(item_manager::full_power_bonus(10) as u64);
                         } else {
+                            let prev_tier = item_manager::power_tier(state.power);
                             state.power = (state.power + 8).min(128);
-                            state.add_score(5_000);
+                            state.add_score(10);
+                            if item_manager::power_tier(state.power) != prev_tier {
+                                if let Ok(snd) = global_sound().lock() {
+                                    snd.play_sfx(sfx::POWERUP);
+                                }
+                            }
                         }
                     }
                     ItemKind::FullPower => {
+                        if state.power < 128 {
+                            if let Ok(snd) = global_sound().lock() {
+                                snd.play_sfx(sfx::POWERUP);
+                            }
+                        }
                         state.power = 128;
-                        state.add_score(10_000);
+                        state.add_score(1_000);
                     }
                     ItemKind::Point => {
+                        let subrank_gain = if item.y < PLAYFIELD_Y + 128.0 { 10 } else { 3 };
+                        state.subrank = state.subrank.saturating_add(subrank_gain);
                         if state.collect_point_item(at_poc) {
                             if let Ok(snd) = global_sound().lock() {
                                 snd.play_sfx(sfx::EXTEND);
                             }
                         }
                     }
-                    ItemKind::Bomb => state.bombs = (state.bombs + 1).min(8),
-                    ItemKind::Life => state.lives = (state.lives + 1).min(8),
+                    ItemKind::Bomb => {
+                        state.bombs = (state.bombs + 1).min(8);
+                        state.subrank = state.subrank.saturating_add(5);
+                    }
+                    ItemKind::Life => {
+                        if state.extend_from_points() {
+                            if let Ok(snd) = global_sound().lock() {
+                                snd.play_sfx(sfx::EXTEND);
+                            }
+                        }
+                    }
                     ItemKind::Cherry => {
                         state.add_cherry(1_000);
                         if state.add_cherry_plus(1_000) {
