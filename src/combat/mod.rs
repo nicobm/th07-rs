@@ -3,6 +3,7 @@
 //! `stg{N}enm.anm` enemy/boss sprites, real `etama.anm` bullet/item sprites,
 //! grazing, and Supernatural Border / bomb bullet cancellation.
 
+pub mod bullet_manager;
 pub mod ecl_parser;
 pub mod item_manager;
 
