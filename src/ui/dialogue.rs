@@ -18,11 +18,14 @@ fn jp_font_bytes() -> Option<&'static [u8]> {
     BYTES
         .get_or_init(|| {
             const PATHS: &[&str] = &[
+                "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+                "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+                "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                "/usr/share/fonts/google-noto-sans-cjk-vf-fonts/NotoSansCJK-VF.ttc",
+                "/usr/share/fonts/wqy-microhei-fonts/wqy-microhei.ttc",
                 "/usr/share/fonts/google-droid-sans-fonts/DroidSansFallbackFull.ttf",
                 "/usr/share/fonts/google-droid-sans-fonts/DroidSansJapanese.ttf",
-                "/usr/share/fonts/wqy-microhei-fonts/wqy-microhei.ttc",
                 "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
-                "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
             ];
             for &p in PATHS {
                 if let Ok(b) = std::fs::read(p) {
@@ -37,12 +40,16 @@ fn jp_font_bytes() -> Option<&'static [u8]> {
 }
 
 /// Rasterizes a UTF-8 (Japanese + ASCII) string into an RGBA texture via `ab_glyph`.
-fn rasterize_line_rgba(text: &str, px_size: f32, color: u32) -> Option<(u32, u32, Vec<u8>)> {
+pub(crate) fn rasterize_line_rgba(
+    text: &str,
+    px_size: f32,
+    color: u32,
+    width: u32,
+) -> Option<(u32, u32, Vec<u8>)> {
     let bytes = jp_font_bytes()?;
     let font = FontRef::try_from_slice(bytes).ok()?;
     let scaled = font.as_scaled(PxScale::from(px_size));
 
-    let width = 360u32;
     let height = (px_size.ceil() as u32 + 8).max(20);
     let mut rgba = vec![0u8; (width * height * 4) as usize];
 
@@ -250,7 +257,9 @@ impl DialogueVm {
             if self.line_dirty[i] {
                 self.line_dirty[i] = false;
                 let key = format!("__msg_line_{i}");
-                if let Some((w, h, rgba)) = rasterize_line_rgba(&self.lines[i], 16.0, 0xffff_ffff) {
+                if let Some((w, h, rgba)) =
+                    rasterize_line_rgba(&self.lines[i], 16.0, 0xffff_ffff, 360)
+                {
                     if let Ok(mut anm) = global_anm().lock() {
                         anm.upload_dynamic_rgba(&key, w, h, rgba);
                     }

@@ -3,6 +3,7 @@
 //! Options (persisted to `Th07.cfg`), and Ending / Staff Roll.
 
 pub mod ending;
+pub mod music_room;
 pub mod score_file;
 
 use crate::anm::{draw_solid_rect, global_anm};
@@ -11,6 +12,7 @@ use crate::game::{Difficulty, ShotType, MUSIC_ROOM_TRACKS};
 use crate::sound::{global_sound, sfx};
 use crate::ui::ascii_manager::{draw_text_centered, draw_text_shadow};
 pub use ending::EndingScreen;
+pub use music_room::TrackComment;
 pub use score_file::ScoreData;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +49,9 @@ pub struct MainMenu {
     pub practice_mode: bool,
     pub result_diff_idx: usize,
     pub music_cursor: usize,
+    pub music_comments: Vec<TrackComment>,
+    music_cmt_uploaded: Option<usize>,
+    music_cmt_dims: Vec<(u32, u32)>,
     pub replay_files: Vec<(String, String)>,
     pub frame: i32,
     pub anm_loaded: bool,
@@ -81,6 +86,9 @@ impl MainMenu {
             practice_mode: false,
             result_diff_idx: 1,
             music_cursor: 0,
+            music_comments: Vec::new(),
+            music_cmt_uploaded: None,
+            music_cmt_dims: Vec::new(),
             replay_files: Vec::new(),
             frame: 0,
             anm_loaded: false,
@@ -100,6 +108,10 @@ impl MainMenu {
                 let _ = anm.load_anm("title01.anm");
                 let _ = anm.load_anm("music00.anm");
                 let _ = anm.load_anm("result00.anm");
+            }
+            if let Ok(raw) = crate::assets::read_game_file("musiccmt.txt") {
+                self.music_comments = music_room::parse_music_comments(&raw);
+                self.music_cmt_uploaded = None;
             }
             self.anm_loaded = true;
         }
@@ -332,6 +344,7 @@ impl MainMenu {
                     self.page = MenuPage::Title;
                     self.cursor = 6;
                 }
+                self.sync_music_comment_textures();
             }
             MenuPage::Options => {
                 if up {
@@ -383,6 +396,34 @@ impl MainMenu {
     fn play_sfx(&self, idx: usize) {
         if let Ok(snd) = global_sound().lock() {
             snd.play_sfx(idx);
+        }
+    }
+
+    fn sync_music_comment_textures(&mut self) {
+        if self.music_cmt_uploaded == Some(self.music_cursor) {
+            return;
+        }
+        self.music_cmt_uploaded = Some(self.music_cursor);
+        self.music_cmt_dims.clear();
+        let Some(cmt) = self.music_comments.get(self.music_cursor) else {
+            return;
+        };
+        let mut all_lines = Vec::with_capacity(cmt.lines.len() + 1);
+        all_lines.push((cmt.title.as_str(), 0xffff_ee88u32));
+        for line in &cmt.lines {
+            all_lines.push((line.as_str(), 0xffee_e6ffu32));
+        }
+        for (i, (text, color)) in all_lines.into_iter().enumerate() {
+            if let Some((w, h, rgba)) =
+                crate::ui::dialogue::rasterize_line_rgba(text, 13.0, color, 496)
+            {
+                if let Ok(mut anm) = global_anm().lock() {
+                    anm.upload_dynamic_rgba(&format!("__music_cmt_{i}"), w, h, rgba);
+                }
+                self.music_cmt_dims.push((w, h));
+            } else {
+                self.music_cmt_dims.push((0, 0));
+            }
         }
     }
 
@@ -722,15 +763,34 @@ impl MainMenu {
                 if !drew_hdr {
                     draw_text_centered("MUSIC ROOM (THBGM.DAT)", 320.0, 44.0, 2.0, 0xffff_ccff);
                 }
-                let start = self.music_cursor.saturating_sub(6);
-                let end = (start + 13).min(MUSIC_ROOM_TRACKS.len());
+                let start = self.music_cursor.saturating_sub(3);
+                let end = (start + 8).min(MUSIC_ROOM_TRACKS.len());
                 for (row, idx) in (start..end).enumerate() {
                     let (_, title) = MUSIC_ROOM_TRACKS[idx];
-                    let y = 92.0 + row as f32 * 24.0;
+                    let y = 86.0 + row as f32 * 20.0;
                     let col = if idx == self.music_cursor { 0xffff_ee66 } else { 0xffdd_ccee };
-                    draw_text_shadow(title, 82.0, y, 1.2, col);
+                    draw_text_shadow(title, 76.0, y, 1.1, col);
                 }
-                draw_text_centered("J/Z: PLAY TRACK    K/X/ESC: RETURN", 320.0, 424.0, 1.2, 0xffcc_bbdd);
+                if !self.music_cmt_dims.is_empty() {
+                    draw_solid_rect(68.0, 250.0, 504.0, 166.0, 0x880c_0614, false);
+                    draw_solid_rect(68.0, 250.0, 504.0, 1.5, 0xaa99_77cc, false);
+                    if let Ok(anm) = global_anm().lock() {
+                        for (i, &(w, h)) in self.music_cmt_dims.iter().take(9).enumerate() {
+                            if w > 0 && h > 0 {
+                                let _ = anm.draw_texture_rect(
+                                    &format!("__music_cmt_{i}"),
+                                    0,
+                                    72.0,
+                                    254.0 + i as f32 * 17.5,
+                                    w as f32,
+                                    h as f32,
+                                    0xffff_ffff,
+                                );
+                            }
+                        }
+                    }
+                }
+                draw_text_centered("J/Z: PLAY TRACK    K/X/ESC: RETURN", 320.0, 428.0, 1.2, 0xffcc_bbdd);
             }
             MenuPage::Options => {
                 draw_text_centered("OPTIONS", 320.0, 64.0, 2.4, 0xffff_ccff);
