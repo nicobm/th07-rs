@@ -3176,7 +3176,9 @@ impl CombatWorld {
             }
             steps += 1;
 
-            if ins.difficulty_mask != 0 && (ins.difficulty_mask & diff_mask) != 0 {
+            // `EclManager.cpp:938`:
+            // `if ((instr->skipInstrOnDifficulty & g_GameManager.difficultyMask) == 0) goto skip;`
+            if (ins.difficulty_mask & diff_mask) == 0 {
                 e.pc += 1;
                 continue;
             }
@@ -4195,12 +4197,20 @@ impl CombatWorld {
                     }
                 }
                 107 => {
-                    e.death_cb_sub = Some(resolve_i(e, 0, rng).max(0) as usize);
+                    // `EclManager.cpp`: `enemy->deathCallbackSub = (u32)instr->args[0].b[0]`
+                    e.death_cb_sub = Some((ins.arg_i32(0) & 0xff) as usize);
                 }
-                110 | 139 => {
-                    let life = resolve_i(e, 0, rng).max(10);
+                110 => {
+                    // `EclManager.cpp::ECL_SET_LIFE`: sets both `life` and `maxLife`.
+                    let life = resolve_i(e, 0, rng).max(1);
                     e.hp = life;
                     e.max_hp = life;
+                }
+                139 => {
+                    // `EclManager.cpp::ECL_SET_BOSS_HEALTH`: sets GUI boss health
+                    // bar ratios (`bossIdx`, `val1 / maxLife`, `val2 / maxLife`)
+                    // without overwriting `enemy->life` / `enemy->maxLife`.
+                    let _boss_idx = resolve_i(e, 0, rng);
                 }
                 112 => e.life_cb_thresholds[0] = resolve_i(e, 0, rng),
                 113 => e.life_cb_subs[0] = resolve_i(e, 0, rng).max(0),
@@ -5361,7 +5371,7 @@ mod tests {
             time,
             id,
             size: 12,
-            difficulty_mask: 0,
+            difficulty_mask: 0xff,
             param_mask: 0,
             args: bytes,
         }
@@ -5484,11 +5494,11 @@ mod tests {
             &[],
         );
         assert_eq!(
-            e.vars_i[0], 0,
-            "instruction marked for Normal must be skipped"
+            e.vars_i[0], 7,
+            "instruction marked for Normal must execute on Normal (EclManager.cpp:938)"
         );
 
-        // The same instruction still runs on Easy.
+        // The same instruction is skipped on Easy.
         let ecl = world_with_sub(vec![skipped]);
         let mut e = enemy_running(0);
         let mut state = GameState::new(Difficulty::Easy, ShotType::ReimuA, 1, false);
@@ -5504,7 +5514,7 @@ mod tests {
             &mut out,
             &[],
         );
-        assert_eq!(e.vars_i[0], 7);
+        assert_eq!(e.vars_i[0], 0);
     }
 
     #[test]
@@ -6929,6 +6939,48 @@ mod tests {
         let _ = world.update(&mut player, &mut state, false, false);
         assert!(player.bullets[0].vy < 0.0, "homing bullet must steer upward toward visible enemy, not downward");
         assert_eq!(world.enemies[0].hp, 100, "off-screen enemy must not take damage");
+    }
+
+    #[test]
+    fn ecl_set_boss_health_139_does_not_overwrite_boss_life() {
+        let mut boss = CombatWorld::make_enemy("stg1enm.anm", None, 0, 200.0, 100.0, 100, 0, 0);
+        let mut state = GameState::new(Difficulty::Normal, ShotType::ReimuA, 1, false);
+        let mut rng = Rng::new(1);
+        let mut out = EclStepOutputs::default();
+        let ecl = EclFile {
+            sub_count: 1,
+            timeline_count: 0,
+            timelines: Vec::new(),
+            subs: vec![vec![
+                EclInstr {
+                    byte_offset: 0,
+                    time: 0,
+                    id: 110,
+                    size: 16,
+                    difficulty_mask: 0xff,
+                    param_mask: 0,
+                    args: 10000i32.to_le_bytes().to_vec(),
+                },
+                EclInstr {
+                    byte_offset: 16,
+                    time: 0,
+                    id: 139,
+                    size: 16,
+                    difficulty_mask: 0xff,
+                    param_mask: 0,
+                    args: 0i32.to_le_bytes().to_vec(),
+                },
+            ]],
+        };
+        boss.sub_id = Some(0);
+        boss.is_boss = true;
+        boss.boss_id = 0;
+        let views = Vec::new();
+        CombatWorld::run_enemy_ecl(
+            &mut boss, &ecl, "stg1enm.anm", None, 200.0, 350.0, &mut state, &mut rng, &mut out, &views,
+        );
+        assert_eq!(boss.hp, 10000);
+        assert_eq!(boss.max_hp, 10000);
     }
 
     #[test]
