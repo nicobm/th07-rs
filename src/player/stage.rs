@@ -691,11 +691,16 @@ impl Stage {
         }
 
         let mut drew_any = false;
-        for inst in &sf.instances {
-            let obj_idx = inst.id as usize;
-            let Some(obj) = sf.objects.get(obj_idx) else {
-                continue;
-            };
+        // Match `Stage.cpp` draw order: render z-level 0, then 1, 2, 3.
+        for z_level in 0i8..=3 {
+            for inst in &sf.instances {
+                let obj_idx = inst.id as usize;
+                let Some(obj) = sf.objects.get(obj_idx) else {
+                    continue;
+                };
+                if obj.z_level != z_level {
+                    continue;
+                }
             let base_vm = obj_vm_offsets[obj_idx];
 
             // Coarse distance cull matching Stage.cpp
@@ -794,6 +799,7 @@ impl Stage {
                 );
                 drew_any = true;
             }
+        }
         }
 
         drew_any
