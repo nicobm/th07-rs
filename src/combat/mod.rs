@@ -3190,11 +3190,20 @@ impl CombatWorld {
                 }
                 Self::ecl_int_var(enemy, raw, state, rng)
             };
+            // `EclManager.cpp:328`: float variable IDs are encoded as `f32` (e.g. `10004.0f`).
+            let float_var_id = |idx: usize| -> i32 {
+                let raw_i = ins.arg_i32(idx);
+                if (10000..=10100).contains(&raw_i) {
+                    raw_i
+                } else {
+                    ins.arg_f32(idx) as i32
+                }
+            };
             let resolve_f = |enemy: &Enemy, idx: usize, rng: &mut Rng| -> f32 {
                 if (ins.param_mask & (1 << idx)) == 0 {
                     return ins.arg_f32(idx);
                 }
-                Self::ecl_float_var(enemy, ins.arg_i32(idx), player_x, player_y, rng)
+                Self::ecl_float_var(enemy, float_var_id(idx), player_x, player_y, rng)
             };
 
             let cur_off = ins.byte_offset;
@@ -3253,8 +3262,8 @@ impl CombatWorld {
                     Self::set_float_var(e, var, rng.get_random_f32() * max);
                 }
                 9 => {
-                    // ECL_RAND_FLOAT_ADD
-                    let var = ins.arg_i32(0);
+                    // ECL_RAND_FLOAT_ADD (`EclManager.cpp`): destination var ID may be f32-encoded.
+                    let var = float_var_id(0);
                     let max = resolve_f(e, 1, rng);
                     let base = resolve_f(e, 2, rng);
                     Self::set_float_var(e, var, base + rng.get_random_f32() * max);
@@ -6939,6 +6948,75 @@ mod tests {
         let _ = world.update(&mut player, &mut state, false, false);
         assert!(player.bullets[0].vy < 0.0, "homing bullet must steer upward toward visible enemy, not downward");
         assert_eq!(world.enemies[0].hp, 100, "off-screen enemy must not take damage");
+    }
+
+    #[test]
+    fn float_var_ids_accept_f32_encoding() {
+        let mut e = enemy_running(0);
+        let mut state = GameState::new(Difficulty::Normal, ShotType::ReimuA, 1, false);
+        let mut rng = Rng::new(1);
+        let mut out = EclStepOutputs::default();
+        // Mirror `ecldata1.ecl` sub 3 instructions [6..=8]:
+        // op 9 writes var 10004.0f and 10005.0f, op 54 reads both via param_mask 0b1100.
+        let ecl = EclFile {
+            sub_count: 1,
+            timeline_count: 0,
+            timelines: Vec::new(),
+            subs: vec![vec![
+                EclInstr {
+                    byte_offset: 0,
+                    time: 0,
+                    id: 9,
+                    size: 24,
+                    difficulty_mask: 0xff,
+                    param_mask: 1,
+                    args: [
+                        10004.0f32.to_le_bytes(),
+                        0.13f32.to_le_bytes(),
+                        1.5f32.to_le_bytes(),
+                    ]
+                    .concat(),
+                },
+                EclInstr {
+                    byte_offset: 24,
+                    time: 0,
+                    id: 9,
+                    size: 24,
+                    difficulty_mask: 0xff,
+                    param_mask: 1,
+                    args: [
+                        10005.0f32.to_le_bytes(),
+                        0.8f32.to_le_bytes(),
+                        1.2f32.to_le_bytes(),
+                    ]
+                    .concat(),
+                },
+                EclInstr {
+                    byte_offset: 48,
+                    time: 0,
+                    id: 54,
+                    size: 28,
+                    difficulty_mask: 0xff,
+                    param_mask: 0b1100,
+                    args: [
+                        0i32.to_le_bytes(),
+                        0i32.to_le_bytes(),
+                        10004.0f32.to_le_bytes(),
+                        10005.0f32.to_le_bytes(),
+                    ]
+                    .concat(),
+                },
+            ]],
+        };
+        CombatWorld::run_enemy_ecl(
+            &mut e, &ecl, "stg1enm.anm", None, 200.0, 350.0, &mut state, &mut rng, &mut out, &[],
+        );
+        assert!(
+            e.speed < 5.0,
+            "enemy speed must come from var 10005, not literal 10005.0 (got {})",
+            e.speed
+        );
+        assert!(e.speed >= 1.2 && e.speed <= 2.1);
     }
 
     #[test]
