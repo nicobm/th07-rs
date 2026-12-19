@@ -972,11 +972,38 @@ impl CombatWorld {
                     enemy.ecl_globals = self.ecl_globals.clone();
                     self.enemies.push(enemy);
                 }
-                10 => {
+                8 => {
+                    // `EnemyManager.cpp`: MsgRead(arg0 + character * 10)
                     self.pending_msg = Some(i32::from(ins.arg0));
                 }
-                12 if self.pending_msg.is_some() => {
-                    return;
+                9 => {
+                    // `EnemyManager.cpp`: MsgWait() — hold timeline until dialogue ends.
+                    if dialogue_active || self.pending_msg.is_some() {
+                        return;
+                    }
+                }
+                10 => {
+                    // `EnemyManager.cpp`: bosses[arg0]->runInterrupt = arg1
+                    let boss_slot = ins.arg_i32(0);
+                    let interrupt = ins.arg_i32(1);
+                    if let Some(boss) = self
+                        .enemies
+                        .iter_mut()
+                        .find(|e| e.active && e.is_boss && e.boss_id == boss_slot)
+                    {
+                        boss.run_interrupt = interrupt;
+                    }
+                }
+                12 => {
+                    // `EnemyManager.cpp`: hold timeline while bosses[arg0] is active.
+                    let boss_slot = i32::from(ins.arg0);
+                    if self
+                        .enemies
+                        .iter()
+                        .any(|e| e.active && e.is_boss && e.boss_id == boss_slot)
+                    {
+                        return;
+                    }
                 }
                 _ => {}
             }
@@ -4653,28 +4680,54 @@ impl CombatWorld {
         self.items.extend(out.new_items);
         drop(anm_guard);
 
+        // Helper: only target/damage enemies that are actually inside the visible playfield.
+        let is_on_screen = |e: &Enemy| -> bool {
+            e.x >= PLAYFIELD_X
+                && e.x <= PLAYFIELD_X + PLAYFIELD_W
+                && e.y >= PLAYFIELD_Y
+                && e.y <= PLAYFIELD_Y + PLAYFIELD_H
+        };
+
         // Homing & player bullet hits
         for pb in &mut player.bullets {
             if !pb.active {
                 continue;
             }
             if pb.homing {
-                if let Some(target) = self.enemies.iter().find(|e| e.active) {
+                let target = self
+                    .enemies
+                    .iter()
+                    .filter(|e| {
+                        e.active
+                            && e.invuln_timer == 0
+                            && e.can_die
+                            && e.is_hittable
+                            && e.can_be_damaged
+                            && !e.has_no_collision
+                            && is_on_screen(e)
+                    })
+                    .min_by(|a, b| {
+                        let da = (a.x - pb.x).powi(2) + (a.y - pb.y).powi(2);
+                        let db = (b.x - pb.x).powi(2) + (b.y - pb.y).powi(2);
+                        da.total_cmp(&db)
+                    });
+                if let Some(target) = target {
                     let ang = (target.y - pb.y).atan2(target.x - pb.x);
-                    pb.vx = pb.vx * 0.8 + ang.cos() * 11.0 * 0.2;
-                    pb.vy = pb.vy * 0.8 + ang.sin() * 11.0 * 0.2;
+                    pb.vx = pb.vx * 0.85 + ang.cos() * 9.5 * 0.15;
+                    pb.vy = pb.vy * 0.85 + ang.sin() * 9.5 * 0.15;
                 }
             }
             for e in &mut self.enemies {
                 // `if (enemy->canDie && enemy->isHittable)` in `EnemyManager.cpp`.
                 // `hasNoCollision` removes the enemy from the collision layers, so
-                // player shots pass through it.
+                // player shots pass through it. Never damage enemies off-screen.
                 if !e.active
                     || e.invuln_timer > 0
                     || !e.can_die
                     || !e.is_hittable
                     || !e.can_be_damaged
                     || e.has_no_collision
+                    || !is_on_screen(e)
                 {
                     continue;
                 }
@@ -6816,6 +6869,83 @@ mod tests {
         assert!((world.effective_framerate_multiplier - 1.0).abs() < 1e-5);
         assert_eq!(world.bullets[0].sprite_id, 98, "arrowheads restore original sprite");
         assert!((world.bullets[0].vx - 4.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn homing_ignores_offscreen_enemies_and_picks_nearest_visible() {
+        let mut world = CombatWorld::new(1);
+        world.ecl = None;
+        let mut state = GameState::new(Difficulty::Normal, ShotType::ReimuA, 1, false);
+        let mut player = Player::new(ShotType::ReimuA);
+        player.x = PLAYFIELD_X + 192.0;
+        player.y = PLAYFIELD_Y + 380.0;
+        player.bullets.push(PlayerBullet {
+            x: player.x,
+            y: player.y - 20.0,
+            vx: 0.0,
+            vy: -10.0,
+            damage: 10,
+            homing: true,
+            color: 0xffff_ffff,
+            active: true,
+        });
+
+        // Off-screen enemy below the player (must NOT be targeted or damaged).
+        let mut oob = CombatWorld::make_enemy("stg1enm.anm", None, 0, player.x, PLAYFIELD_Y + PLAYFIELD_H + 80.0, 100, 0, 500);
+        oob.hitbox = [32.0, 32.0, 0.0];
+        // Visible enemy above the player.
+        let mut vis = CombatWorld::make_enemy("stg1enm.anm", None, 0, player.x + 80.0, PLAYFIELD_Y + 120.0, 100, 0, 500);
+        vis.hitbox = [32.0, 32.0, 0.0];
+        world.enemies = vec![oob, vis];
+
+        let _ = world.update(&mut player, &mut state, false, false);
+        assert!(player.bullets[0].vy < 0.0, "homing bullet must steer upward toward visible enemy, not downward");
+        assert_eq!(world.enemies[0].hp, 100, "off-screen enemy must not take damage");
+    }
+
+    #[test]
+    fn timeline_opcode_10_does_not_freeze_and_opcode_12_waits_for_boss() {
+        use crate::combat::ecl_parser::EclTimelineInstr;
+        let mut world = CombatWorld::new(1);
+        world.ecl = Some(EclFile {
+            sub_count: 0,
+            timeline_count: 1,
+            subs: Vec::new(),
+            timelines: vec![vec![
+                EclTimelineInstr {
+                    time: 0,
+                    opcode: 10,
+                    size: 16,
+                    arg0: 0,
+                    args: [0i32.to_le_bytes(), 2i32.to_le_bytes()].concat(),
+                },
+                EclTimelineInstr {
+                    time: 1,
+                    opcode: 12,
+                    size: 16,
+                    arg0: 0,
+                    args: vec![0u8; 8],
+                },
+            ]],
+        });
+        let mut boss = CombatWorld::make_enemy("stg1enm.anm", None, 0, PLAYFIELD_X + 192.0, PLAYFIELD_Y + 100.0, 1000, 0, 0);
+        boss.is_boss = true;
+        boss.boss_id = 0;
+        world.enemies.push(boss);
+
+        // Opcode 10 must NOT set pending_msg.
+        world.step_ecl_timeline(false, None);
+        assert!(world.pending_msg.is_none());
+        assert_eq!(world.enemies[0].run_interrupt, 2);
+
+        // Opcode 12 holds the timeline while boss 0 is active.
+        world.step_ecl_timeline(false, None);
+        assert_eq!(world.timeline_idx, 1);
+
+        // Once boss 0 is gone, opcode 12 advances past it.
+        world.enemies[0].active = false;
+        world.step_ecl_timeline(false, None);
+        assert_eq!(world.timeline_idx, 2);
     }
 
     #[test]
