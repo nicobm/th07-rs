@@ -576,13 +576,39 @@ impl Supervisor {
                 } else if self.state == SupervisorState::GameOver {
                     draw_solid_rect(32.0, 16.0, 384.0, 448.0, 0xbb18_0410, false);
                     draw_text_centered("GAME OVER", 224.0, 170.0, 2.8, 0xffff_6688);
-                    for (i, label) in ["Save Replay", "Return to Title"].iter().enumerate() {
-                        let col = if i == self.pause_cursor {
-                            0xffff_ee66
-                        } else {
-                            0xffdd_ccee
-                        };
-                        draw_text_centered(label, 224.0, 240.0 + i as f32 * 36.0, 1.8, col);
+                    let items: &[(&str, Option<i32>)] = &[
+                        ("Save Replay", None),
+                        ("Return to Title", Some(2)),
+                    ];
+                    for (i, (label, sp_opt)) in items.iter().enumerate() {
+                        let selected = i == self.pause_cursor;
+                        let y = 246.0 + i as f32 * 40.0;
+                        let mut drew = false;
+                        if let Some(sp_id) = *sp_opt {
+                            let (ox, oy, col) = if selected {
+                                (-2.0, -2.0, 0xffff_ffff)
+                            } else {
+                                (0.0, 0.0, 0xaa88_8899)
+                            };
+                            drew = crate::anm::global_anm().lock().ok().is_some_and(|anm| {
+                                anm.draw_entry_sprite(
+                                    "ascii.anm",
+                                    2,
+                                    sp_id,
+                                    224.0 + ox,
+                                    y + oy,
+                                    1.0,
+                                    1.0,
+                                    0.0,
+                                    col,
+                                    false,
+                                )
+                            });
+                        }
+                        if !drew {
+                            let col = if selected { 0xffff_ee66 } else { 0xffdd_ccee };
+                            draw_text_centered(label, 224.0, y - 6.0, 1.8, col);
+                        }
                     }
                     if let Some(saved) = &self.replay.last_saved_file {
                         draw_text_centered(
