@@ -141,3 +141,223 @@ pub fn draw_text_centered(text: &str, center_x: f32, y: f32, scale: f32, color: 
     let w = text.chars().count() as f32 * 6.2 * scale;
     draw_text_shadow(text, center_x - w * 0.5, y, scale, color);
 }
+
+/// Maximum number of floating score popups (`AsciiManager.cpp::MAX_POPUP1 + MAX_POPUP2`).
+pub const MAX_SCORE_POPUPS: usize = 515;
+
+/// A single floating score popup (`AsciiManagerPopup` in `AsciiManager.hpp`).
+#[derive(Clone, Debug)]
+pub struct ScorePopup {
+    pub x: f32,
+    pub y: f32,
+    /// Digits stored least-significant first (matching `AsciiManager::CreatePopup1`).
+    pub digits: [u8; 8],
+    pub digit_count: usize,
+    pub color: u32,
+    pub timer: i32,
+    pub active: bool,
+}
+
+impl ScorePopup {
+    #[must_use]
+    pub const fn empty() -> Self {
+        Self {
+            x: 0.0,
+            y: 0.0,
+            digits: [0; 8],
+            digit_count: 0,
+            color: 0xffff_ffff,
+            timer: 0,
+            active: false,
+        }
+    }
+
+    /// Sprite ID inside `ascii.anm` entry 0 matching `AsciiManager::DrawPopups`
+    /// (animates through fade frames at `timer >= 52` and `timer >= 56`).
+    #[must_use]
+    pub fn sprite_id_for_digit(digit: u8, timer: i32) -> i32 {
+        let base = digit as i32;
+        if timer < 52 || digit == 10 {
+            base
+        } else if timer < 56 {
+            base + 11
+        } else {
+            base + 21
+        }
+    }
+}
+
+/// Fixed-size ring pool of floating score popups mirroring `AsciiManager::popups`.
+pub struct PopupManager {
+    popups: Vec<ScorePopup>,
+    next_idx: usize,
+}
+
+impl Default for PopupManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PopupManager {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            popups: vec![ScorePopup::empty(); MAX_SCORE_POPUPS],
+            next_idx: 0,
+        }
+    }
+
+    pub fn clear(&mut self) {
+        for p in &mut self.popups {
+            p.active = false;
+            p.timer = 0;
+        }
+        self.next_idx = 0;
+    }
+
+    /// Mirrors `AsciiManager::CreatePopup1` (screen-space `(x, y)` inside playfield).
+    pub fn spawn(&mut self, x: f32, y: f32, mut value: i32, color: u32) {
+        if self.next_idx >= self.popups.len() {
+            self.next_idx = 0;
+        }
+        let popup = &mut self.popups[self.next_idx];
+        self.next_idx += 1;
+
+        popup.active = true;
+        popup.timer = 0;
+        popup.x = x;
+        popup.y = y;
+        popup.color = color;
+        let mut count = 0usize;
+        if value >= 0 {
+            while value != 0 && count < popup.digits.len() {
+                popup.digits[count] = (value % 10) as u8;
+                value /= 10;
+                count += 1;
+            }
+        } else {
+            popup.digits[0] = 10;
+            count = 1;
+        }
+        if count == 0 {
+            popup.digits[0] = 0;
+            count = 1;
+        }
+        popup.digit_count = count;
+    }
+
+    /// Advances every active popup upward by `0.5 px/frame` for 60 frames.
+    pub fn update(&mut self) {
+        for p in &mut self.popups {
+            if !p.active {
+                continue;
+            }
+            p.y -= 0.5;
+            p.timer += 1;
+            if p.timer > 60 {
+                p.active = false;
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn active_count(&self) -> usize {
+        self.popups.iter().filter(|p| p.active).count()
+    }
+
+    /// Draws all active popups using `ascii.anm` entry 0 digit sprites, with a
+    /// clean `draw_text` fallback when headless.
+    pub fn draw(&self) {
+        let has_anm = global_anm()
+            .lock()
+            .ok()
+            .is_some_and(|anm| anm.get_entry_sprite("ascii.anm", 0, 0).is_some());
+
+        for p in &self.popups {
+            if !p.active || p.digit_count == 0 {
+                continue;
+            }
+            let fade = if p.timer > 45 {
+                let rem = (60 - p.timer).max(0) as u32;
+                (rem * 255 / 15).min(255)
+            } else {
+                255
+            };
+            let color = (fade << 24) | (p.color & 0x00ff_ffff);
+            let total_w = p.digit_count as f32 * 8.0;
+            let start_x = p.x - total_w * 0.5;
+
+            if has_anm {
+                if let Ok(anm) = global_anm().lock() {
+                    let mut dx = start_x + 4.0;
+                    for idx in (0..p.digit_count).rev() {
+                        let digit = p.digits[idx];
+                        let sp_id = ScorePopup::sprite_id_for_digit(digit, p.timer);
+                        let _ = anm.draw_entry_sprite(
+                            "ascii.anm",
+                            0,
+                            sp_id,
+                            dx,
+                            p.y,
+                            1.0,
+                            1.0,
+                            0.0,
+                            color,
+                            false,
+                        );
+                        dx += 8.0;
+                    }
+                }
+            } else {
+                let mut buf = String::with_capacity(p.digit_count);
+                for idx in (0..p.digit_count).rev() {
+                    let d = p.digits[idx];
+                    if d == 10 {
+                        buf.push('+');
+                    } else {
+                        buf.push((b'0' + d) as char);
+                    }
+                }
+                draw_text(&buf, start_x, p.y - 4.0, 0.9, color);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PopupManager, ScorePopup};
+
+    #[test]
+    fn popup_lifecycle_and_digit_sprite_fade_frames() {
+        let mut mgr = PopupManager::new();
+        assert_eq!(mgr.active_count(), 0);
+
+        mgr.spawn(200.0, 300.0, 1250, 0xffff_ee88);
+        assert_eq!(mgr.active_count(), 1);
+        assert_eq!(ScorePopup::sprite_id_for_digit(5, 0), 5);
+        assert_eq!(ScorePopup::sprite_id_for_digit(5, 52), 16);
+        assert_eq!(ScorePopup::sprite_id_for_digit(5, 56), 26);
+        assert_eq!(ScorePopup::sprite_id_for_digit(10, 58), 10);
+
+        for _ in 0..60 {
+            mgr.update();
+        }
+        assert_eq!(mgr.active_count(), 1);
+        mgr.update();
+        assert_eq!(mgr.active_count(), 0);
+    }
+
+    #[test]
+    fn popup_zero_and_negative_values_encode_single_glyph() {
+        let mut mgr = PopupManager::new();
+        mgr.spawn(100.0, 100.0, 0, 0xffff_ffff);
+        mgr.spawn(120.0, 100.0, -1, 0xffff_ffff);
+        assert_eq!(mgr.active_count(), 2);
+        assert_eq!(mgr.popups[0].digit_count, 1);
+        assert_eq!(mgr.popups[0].digits[0], 0);
+        assert_eq!(mgr.popups[1].digit_count, 1);
+        assert_eq!(mgr.popups[1].digits[0], 10);
+    }
+}

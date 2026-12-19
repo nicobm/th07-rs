@@ -13,7 +13,7 @@ use crate::player::{Player, Stage};
 use crate::replay::{ReplayController, Th07Config};
 use crate::screens::{EndingScreen, MainMenu, MenuAction, ScoreData};
 use crate::sound::{global_sound, sfx};
-use crate::ui::ascii_manager::draw_text_centered;
+use crate::ui::ascii_manager::{draw_text_centered, PopupManager};
 use crate::ui::dialogue::DialogueVm;
 use crate::ui::draw_hud;
 
@@ -43,6 +43,7 @@ pub struct Supervisor {
     pub dialogue: Option<DialogueVm>,
     pub config: Th07Config,
     pub replay: ReplayController,
+    pub popups: PopupManager,
     pub prev_input: u16,
     pub prev_game_input: u16,
     pub pause_cursor: usize,
@@ -71,6 +72,7 @@ impl Supervisor {
             dialogue: None,
             config: Th07Config::default(),
             replay: ReplayController::new(),
+            popups: PopupManager::new(),
             prev_input: 0,
             prev_game_input: 0,
             pause_cursor: 0,
@@ -238,6 +240,7 @@ impl Supervisor {
         let seed = combat.rng.get_seed();
         self.combat = Some(combat);
         self.dialogue = Some(DialogueVm::load(next, self.game.shot_type));
+        self.popups.clear();
         self.replay.begin_stage_recording(next, &self.game, seed);
     }
 
@@ -327,6 +330,7 @@ impl Supervisor {
                     }
                     let mut game_over = false;
                     let mut stage_done = false;
+                    let score_before = self.game.score;
                     if let Some(combat) = &mut self.combat {
                         game_over = combat.update(&mut self.player, &mut self.game, bomb, dialogue_active);
                         if let Some(msg_id) = combat.pending_msg.take() {
@@ -338,6 +342,21 @@ impl Supervisor {
                             stage_done = true;
                         }
                     }
+                    let score_gain = self.game.score.saturating_sub(score_before);
+                    if score_gain > 0 {
+                        let col = if score_gain >= 5000 {
+                            0xffff_ee66
+                        } else {
+                            0xffff_ffff
+                        };
+                        self.popups.spawn(
+                            self.player.x,
+                            self.player.y - 16.0,
+                            score_gain.min(i32::MAX as u64) as i32,
+                            col,
+                        );
+                    }
+                    self.popups.update();
                     if game_over {
                         if self.replay.is_playing() {
                             self.replay.stop();
@@ -454,6 +473,7 @@ impl Supervisor {
                     combat.draw();
                 }
                 self.player.draw(&self.game, self.frame);
+                self.popups.draw();
                 if let Some(dlg) = &self.dialogue {
                     dlg.draw();
                 }
