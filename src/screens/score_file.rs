@@ -72,6 +72,49 @@ impl Default for ScoreData {
     }
 }
 
+/// Official `ResultScreen.cpp:22` high-score entry alphabet.
+pub const RESULT_ALPHABET: &str =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ.,:;_@abcdefghijklmnopqrstuvwxyz+-/*=%0123456789#!?'\"$(){}[]<>&\\|~^ --";
+
+/// Official `ResultScreen.cpp:18` difficulty weights for clear scoring.
+pub const DIFFICULTY_WEIGHTS: [f32; 5] = [-30.0, -10.0, 20.0, 30.0, 30.0];
+
+/// Official `ResultScreen.cpp:48` difficulty weights for spellcard capture stats.
+pub const DIFFICULTY_SPELLCARD_WEIGHTS: [f32; 5] = [1.0, 1.5, 1.5, 2.0, 2.5];
+
+/// Official `ResultScreen.cpp:51` padded difficulty labels.
+pub const DIFFICULTY_NAME_TABLE: [&str; 6] = [
+    "      Easy",
+    "    Normal",
+    "      Hard",
+    "   Lunatic",
+    "     Extra",
+    "  Phantasm",
+];
+
+/// Exact port of the `score.dat` outer obfuscation decoder in
+/// `ResultScreen.cpp:148-160`. Returns the 16-bit additive checksum of bytes
+/// starting at offset 4 (`i >= 2` after the 2-byte header).
+#[must_use]
+pub fn decode_official_score_dat(data: &mut [u8]) -> u16 {
+    if data.len() < 3 {
+        return 0;
+    }
+    let mut xor_val: u8 = 0;
+    let mut checksum: u16 = 0;
+    let remaining = data.len() - 2;
+    for i in 0..remaining {
+        xor_val = xor_val.wrapping_add(data[i + 1]);
+        xor_val = xor_val.rotate_left(3);
+        let decoded = data[i + 2] ^ xor_val;
+        data[i + 2] = decoded;
+        if i >= 2 {
+            checksum = checksum.wrapping_add(u16::from(decoded));
+        }
+    }
+    checksum
+}
+
 /// Applies/reverses TH07's rolling-byte obfuscation on `score.dat` chunks.
 pub fn unobfuscate_score_bytes(data: &mut [u8], mut key: u8) {
     for b in data.iter_mut() {
@@ -291,5 +334,25 @@ mod tests {
         assert_eq!(top[0].name, "NICO");
         assert_eq!(top[0].score, 42_500_000);
         assert_eq!(loaded.total_runs, 1);
+    }
+
+    #[test]
+    fn decode_official_score_dat_computes_rotl3_checksum() {
+        // Construct a synthetic buffer encoded with the inverse of ResultScreen.cpp:148-160.
+        let plain = [0x00u8, 0x11, 0x22, 0x33, 0x44, 0x55];
+        let mut encoded = plain;
+        let mut xor_val: u8 = 0;
+        for i in 0..(plain.len() - 2) {
+            xor_val = xor_val.wrapping_add(plain[i + 1]);
+            xor_val = xor_val.rotate_left(3);
+            encoded[i + 2] = plain[i + 2] ^ xor_val;
+        }
+        let csum = decode_official_score_dat(&mut encoded);
+        assert_eq!(encoded, plain);
+        assert_eq!(csum, u16::from(0x44u8) + u16::from(0x55u8));
+        assert_eq!(DIFFICULTY_WEIGHTS.len(), 5);
+        assert_eq!(DIFFICULTY_SPELLCARD_WEIGHTS.len(), 5);
+        assert_eq!(DIFFICULTY_NAME_TABLE.len(), 6);
+        assert!(RESULT_ALPHABET.starts_with("ABCDEFGHIJKLMNOPQRSTUVWXYZ"));
     }
 }
