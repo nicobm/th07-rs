@@ -95,7 +95,11 @@ impl MainMenu {
                 let _ = anm.load_anm("ascii.anm");
                 let _ = anm.load_image("title00.jpg");
                 let _ = anm.load_image("select00.jpg");
+                let _ = anm.load_image("music.jpg");
+                let _ = anm.load_image("result.jpg");
                 let _ = anm.load_anm("title01.anm");
+                let _ = anm.load_anm("music00.anm");
+                let _ = anm.load_anm("result00.anm");
             }
             self.anm_loaded = true;
         }
@@ -388,7 +392,15 @@ impl MainMenu {
         let mut drew_logo = false;
         let mut drew_select_bg = false;
         if let Ok(anm) = global_anm().lock() {
-            if use_select_bg {
+            let page_bg = match self.page {
+                MenuPage::MusicRoom => Some("music.jpg"),
+                MenuPage::Result => Some("result.jpg"),
+                _ => None,
+            };
+            if let Some(bg) = page_bg {
+                drew_select_bg = anm.draw_full_texture(bg, 0, 0xffff_ffff);
+            }
+            if !drew_select_bg && use_select_bg {
                 drew_select_bg = anm.draw_full_texture("select00.jpg", 0, 0xffff_ffff);
             }
             if !drew_select_bg {
@@ -650,13 +662,30 @@ impl MainMenu {
             }
             MenuPage::Result => {
                 let diff = Difficulty::ALL[self.result_diff_idx];
-                draw_text_centered(
-                    &format!("SCORE RESULT < {} >", diff.name().to_ascii_uppercase()),
-                    320.0,
-                    48.0,
-                    2.0,
-                    0xffff_ccff,
-                );
+                let diff_sp = self.result_diff_idx.min(5) as i32;
+                let drew_hdr = global_anm().lock().ok().is_some_and(|anm| {
+                    anm.draw_entry_sprite(
+                        "result00.anm",
+                        0,
+                        diff_sp,
+                        320.0,
+                        48.0,
+                        1.0,
+                        1.0,
+                        0.0,
+                        0xffff_ffff,
+                        false,
+                    )
+                });
+                if !drew_hdr {
+                    draw_text_centered(
+                        &format!("SCORE RESULT < {} >", diff.name().to_ascii_uppercase()),
+                        320.0,
+                        48.0,
+                        2.0,
+                        0xffff_ccff,
+                    );
+                }
                 let entries = scores.top_for_difficulty(diff);
                 for (i, hs) in entries.iter().enumerate() {
                     let shot = ShotType::ALL
@@ -676,7 +705,23 @@ impl MainMenu {
                 draw_text_centered("LEFT/RIGHT: DIFFICULTY   K/X/ESC: RETURN", 320.0, 424.0, 1.15, 0xffcc_bbdd);
             }
             MenuPage::MusicRoom => {
-                draw_text_centered("MUSIC ROOM (THBGM.DAT)", 320.0, 44.0, 2.0, 0xffff_ccff);
+                let drew_hdr = global_anm().lock().ok().is_some_and(|anm| {
+                    anm.draw_entry_sprite(
+                        "music00.anm",
+                        0,
+                        0,
+                        320.0,
+                        50.0,
+                        0.9,
+                        0.9,
+                        0.0,
+                        0xffff_ffff,
+                        false,
+                    )
+                });
+                if !drew_hdr {
+                    draw_text_centered("MUSIC ROOM (THBGM.DAT)", 320.0, 44.0, 2.0, 0xffff_ccff);
+                }
                 let start = self.music_cursor.saturating_sub(6);
                 let end = (start + 13).min(MUSIC_ROOM_TRACKS.len());
                 for (row, idx) in (start..end).enumerate() {

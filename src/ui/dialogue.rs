@@ -307,6 +307,7 @@ impl DialogueVm {
                 );
             }
         }
+        drop(anm_guard);
 
         // Dialogue box
         let bx = PLAYFIELD_X + 10.0;
@@ -320,7 +321,7 @@ impl DialogueVm {
             let ly = by + 10.0 + i as f32 * 24.0;
             let (tw, th) = self.line_dims[i];
             if tw > 0 && th > 0 {
-                if let Some(ref anm) = anm_guard {
+                if let Ok(anm) = global_anm().lock() {
                     let _ = anm.draw_texture_rect(
                         &format!("__msg_line_{i}"),
                         0,

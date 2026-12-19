@@ -2,7 +2,7 @@
 //! `th07_19.wav` ("Dream of a Spring Breeze") and `th07_20.wav`
 //! ("Sakura, Sakura ~ Japanize Dream...").
 
-use crate::anm::draw_solid_rect;
+use crate::anm::{draw_solid_rect, global_anm};
 use crate::core::button;
 use crate::game::GameState;
 use crate::sound::global_sound;
@@ -51,6 +51,10 @@ impl EndingScreen {
         self.frame = 0;
         self.phase = 0;
         self.finished = false;
+        if let Ok(mut anm) = global_anm().lock() {
+            let _ = anm.load_image("end00.jpg");
+            let _ = anm.load_image("staff00.jpg");
+        }
         if let Ok(mut snd) = global_sound().lock() {
             snd.play_bgm_by_name("th07_19.wav");
         }
@@ -79,6 +83,18 @@ impl EndingScreen {
 
     pub fn draw(&self, game: &GameState) {
         draw_solid_rect(0.0, 0.0, 640.0, 480.0, 0xff1a_0d26, false);
+        let bg = if self.phase == 0 {
+            "end00.jpg"
+        } else {
+            "staff00.jpg"
+        };
+        let drew_bg = global_anm()
+            .lock()
+            .ok()
+            .is_some_and(|anm| anm.draw_full_texture(bg, 0, 0xffff_ffff));
+        if drew_bg {
+            draw_solid_rect(0.0, 0.0, 640.0, 480.0, 0x7712_081a, false);
+        }
         // Drifting cherry blossom petals
         for i in 0..36 {
             let fi = i as f32;
