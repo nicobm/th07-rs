@@ -45,7 +45,8 @@ const _: () = assert!(std::mem::size_of::<Th07Config>() == CFG_SIZE);
 impl Default for Th07Config {
     fn default() -> Self {
         Self {
-            controller_mapping: [0, 1, 2, 3, -1, -1, -1, -1, -1],
+            // Official `g_ControllerMapping` (`Supervisor.cpp:23`).
+            controller_mapping: [0, 1, 2, 4, -1, -1, -1, -1, 3],
             _pad_12: 0,
             version: 0x0001_000b,
             pad_axis_x: 600,
