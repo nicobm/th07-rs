@@ -230,7 +230,7 @@ impl Supervisor {
         if next > 6 || self.game.stage >= 7 {
             self.replay.commit_active_recording(self.game.score);
             self.record_and_save_score();
-            self.ending.enter();
+            self.ending.enter_for_shot(self.game.shot_type);
             self.state = SupervisorState::Ending;
             return;
         }

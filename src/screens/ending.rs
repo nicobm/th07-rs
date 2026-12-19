@@ -1,10 +1,14 @@
-//! Touhou 07 Ending & Staff Roll screen (`Ending.cpp`), playing
-//! `th07_19.wav` ("Dream of a Spring Breeze") and `th07_20.wav`
-//! ("Sakura, Sakura ~ Japanize Dream...").
+//! Touhou 07 Ending & Staff Roll screen (`Ending.cpp`), driving official
+//! `.end` scripts (`end00.end` / `end10.end` / `end20.end`) with Shift-JIS
+//! Japanese dialogue, `end*.jpg` / `staff00.jpg` backgrounds, `staff01.anm`
+//! scrolling credits, and `th07_19.wav` / `th07_20.wav` BGM.
 
 use crate::anm::{draw_solid_rect, global_anm};
 use crate::core::button;
-use crate::game::GameState;
+use crate::game::{GameState, ShotType};
+use crate::screens::end_script::{
+    parse_end_script, EndCommand, EndingFadeKind, NORMAL_ENDING_PATHS,
+};
 use crate::sound::global_sound;
 use crate::ui::ascii_manager::draw_text_centered;
 
@@ -27,8 +31,20 @@ const STAFF_CREDITS: &[&str] = &[
 
 pub struct EndingScreen {
     pub frame: i32,
-    pub phase: u8, // 0 = epilogue, 1 = staff roll
+    pub phase: u8, // 0 = epilogue (.end script), 1 = staff roll
     pub finished: bool,
+    commands: Vec<EndCommand>,
+    pc: usize,
+    wait_timer: i32,
+    bg_name: String,
+    bg_y: f32,
+    bg_scroll_speed: f32,
+    text_color: u32,
+    lines: Vec<String>,
+    line_dims: Vec<(u32, u32)>,
+    fade_kind: EndingFadeKind,
+    fade_elapsed: i32,
+    fade_duration: i32,
 }
 
 impl Default for EndingScreen {
@@ -44,25 +60,165 @@ impl EndingScreen {
             frame: 0,
             phase: 0,
             finished: false,
+            commands: Vec::new(),
+            pc: 0,
+            wait_timer: 0,
+            bg_name: "end00.jpg".to_owned(),
+            bg_y: 0.0,
+            bg_scroll_speed: 0.0,
+            text_color: 0xffff_ffff,
+            lines: Vec::new(),
+            line_dims: Vec::new(),
+            fade_kind: EndingFadeKind::OutBlack,
+            fade_elapsed: 0,
+            fade_duration: 30,
         }
     }
 
     pub fn enter(&mut self) {
+        self.enter_for_shot(ShotType::ReimuA);
+    }
+
+    /// Starts the ending sequence using the official `.end` script for `shot_type`.
+    pub fn enter_for_shot(&mut self, shot_type: ShotType) {
         self.frame = 0;
         self.phase = 0;
         self.finished = false;
+        self.pc = 0;
+        self.wait_timer = 0;
+        self.bg_y = 0.0;
+        self.bg_scroll_speed = 0.0;
+        self.text_color = 0xffff_ffff;
+        self.lines.clear();
+        self.line_dims.clear();
+        self.fade_kind = EndingFadeKind::OutBlack;
+        self.fade_elapsed = 0;
+        self.fade_duration = 30;
+
+        let script_idx = match shot_type {
+            ShotType::ReimuA => 0,
+            ShotType::ReimuB => 1,
+            ShotType::MarisaA => 2,
+            ShotType::MarisaB => 3,
+            ShotType::SakuyaA => 4,
+            ShotType::SakuyaB => 5,
+        };
+        let end_path = NORMAL_ENDING_PATHS[script_idx];
+        self.commands = crate::assets::read_game_file(end_path)
+            .ok()
+            .map(|b| parse_end_script(&b))
+            .unwrap_or_default();
+        self.bg_name = format!("end{:02}.jpg", script_idx / 2 * 10 + script_idx % 2);
+
         if let Ok(mut anm) = global_anm().lock() {
-            let _ = anm.load_image("end00.jpg");
+            let _ = anm.load_image(&self.bg_name);
             let _ = anm.load_image("staff00.jpg");
             let _ = anm.load_anm("staff01.anm");
         }
         if let Ok(mut snd) = global_sound().lock() {
             snd.play_bgm_by_name("th07_19.wav");
         }
+        if !self.commands.is_empty() {
+            self.step_script();
+        }
+    }
+
+    fn upload_line(&mut self, slot: usize, text: &str) {
+        if let Some((w, h, rgba)) =
+            crate::ui::dialogue::rasterize_line_rgba(text, 15.0, self.text_color, 560)
+        {
+            if let Ok(mut anm) = global_anm().lock() {
+                anm.upload_dynamic_rgba(&format!("__end_line_{slot}"), w, h, rgba);
+            }
+            if slot < self.line_dims.len() {
+                self.line_dims[slot] = (w, h);
+            } else {
+                self.line_dims.push((w, h));
+            }
+        }
+    }
+
+    fn step_script(&mut self) {
+        while self.pc < self.commands.len() {
+            let cmd = self.commands[self.pc].clone();
+            self.pc += 1;
+            match cmd {
+                EndCommand::LoadBackground(name) => {
+                    if !name.is_empty() {
+                        if let Ok(mut anm) = global_anm().lock() {
+                            let _ = anm.load_image(&name);
+                        }
+                        self.bg_name = name;
+                    }
+                }
+                EndCommand::PlayMusic(name) => {
+                    if let Ok(mut snd) = global_sound().lock() {
+                        snd.play_bgm_by_name(&name);
+                    }
+                }
+                EndCommand::SetBgY(y) => self.bg_y = y as f32,
+                EndCommand::ScrollSpeed { distance, duration } => {
+                    self.bg_scroll_speed = if duration > 0 {
+                        distance as f32 / duration as f32
+                    } else {
+                        0.0
+                    };
+                }
+                EndCommand::SetTextColor(col) => {
+                    self.text_color = 0xff00_0000 | (col & 0x00ff_ffff);
+                }
+                EndCommand::Wait { frames, .. } => {
+                    self.wait_timer = frames.max(30);
+                    return;
+                }
+                EndCommand::WaitAndReset { frames, .. } => {
+                    self.wait_timer = frames.max(30);
+                    self.lines.clear();
+                    self.line_dims.clear();
+                    return;
+                }
+                EndCommand::ResetSprites => {
+                    self.lines.clear();
+                    self.line_dims.clear();
+                }
+                EndCommand::Text(line) => {
+                    if self.lines.len() >= 3 {
+                        self.lines.clear();
+                        self.line_dims.clear();
+                    }
+                    let slot = self.lines.len();
+                    self.lines.push(line.clone());
+                    self.upload_line(slot, &line);
+                }
+                EndCommand::ChainFile(_) => {
+                    self.enter_staff_roll();
+                    return;
+                }
+                EndCommand::SpawnAnm { .. }
+                | EndCommand::FadeOutMusic(_)
+                | EndCommand::SetTextDelays { .. }
+                | EndCommand::Unknown { .. } => {}
+            }
+        }
+        self.enter_staff_roll();
+    }
+
+    fn enter_staff_roll(&mut self) {
+        self.phase = 1;
+        self.frame = 0;
+        self.lines.clear();
+        self.line_dims.clear();
+        self.fade_kind = EndingFadeKind::OutBlack;
+        self.fade_elapsed = 0;
+        self.fade_duration = 30;
+        if let Ok(mut snd) = global_sound().lock() {
+            snd.play_bgm_by_name("th07_20.wav");
+        }
     }
 
     pub fn update(&mut self, input: u16, prev_input: u16) {
         self.frame += 1;
+        self.fade_elapsed += 1;
         let pressed = |b: u16| (input & b) != 0 && (prev_input & b) == 0;
         let advance = pressed(button::TH_BUTTON_SHOOT) || pressed(button::TH_BUTTON_ENTER);
         let cancel = pressed(button::TH_BUTTON_MENU);
@@ -71,11 +227,20 @@ impl EndingScreen {
             self.finished = true;
             return;
         }
-        if self.phase == 0 && (advance || self.frame > 300) {
-            self.phase = 1;
-            self.frame = 0;
-            if let Ok(mut snd) = global_sound().lock() {
-                snd.play_bgm_by_name("th07_20.wav");
+        if self.phase == 0 {
+            self.bg_y += self.bg_scroll_speed;
+            if self.commands.is_empty() {
+                if advance || self.frame > 300 {
+                    self.enter_staff_roll();
+                }
+            } else if advance {
+                self.wait_timer = 0;
+                self.step_script();
+            } else if self.wait_timer > 0 {
+                self.wait_timer -= 1;
+                if self.wait_timer == 0 {
+                    self.step_script();
+                }
             }
         } else if self.phase == 1 && (advance || self.frame > 720) {
             self.finished = true;
@@ -85,7 +250,7 @@ impl EndingScreen {
     pub fn draw(&self, game: &GameState) {
         draw_solid_rect(0.0, 0.0, 640.0, 480.0, 0xff1a_0d26, false);
         let bg = if self.phase == 0 {
-            "end00.jpg"
+            self.bg_name.as_str()
         } else {
             "staff00.jpg"
         };
@@ -94,7 +259,7 @@ impl EndingScreen {
             .ok()
             .is_some_and(|anm| anm.draw_full_texture(bg, 0, 0xffff_ffff));
         if drew_bg {
-            draw_solid_rect(0.0, 0.0, 640.0, 480.0, 0x7712_081a, false);
+            draw_solid_rect(0.0, 0.0, 640.0, 480.0, 0x6612_081a, false);
         }
         // Drifting cherry blossom petals
         for i in 0..36 {
@@ -105,35 +270,55 @@ impl EndingScreen {
         }
 
         if self.phase == 0 {
-            draw_text_centered("ALL CLEAR!", 320.0, 120.0, 3.0, 0xffff_ccff);
-            draw_text_centered(
-                &format!("CHARACTER: {}", game.shot_type.label()),
-                320.0,
-                190.0,
-                1.6,
-                0xffff_eeff,
-            );
-            draw_text_centered(
-                &format!("DIFFICULTY: {}", game.difficulty.name()),
-                320.0,
-                224.0,
-                1.6,
-                0xffaa_eeff,
-            );
-            draw_text_centered(
-                &format!("FINAL SCORE: {:09}", game.score),
-                320.0,
-                258.0,
-                1.8,
-                0xffff_ee77,
-            );
-            draw_text_centered(
-                "PRESS J / ENTER FOR STAFF ROLL",
-                320.0,
-                380.0,
-                1.3,
-                0xffdd_ccee,
-            );
+            if !self.lines.is_empty() {
+                draw_solid_rect(28.0, 358.0, 584.0, 102.0, 0xbb12_081e, false);
+                draw_solid_rect(28.0, 358.0, 584.0, 2.0, 0xffff_99cc, false);
+                if let Ok(anm) = global_anm().lock() {
+                    for (i, &(w, h)) in self.line_dims.iter().enumerate() {
+                        if w > 0 && h > 0 {
+                            let _ = anm.draw_texture_rect(
+                                &format!("__end_line_{i}"),
+                                0,
+                                40.0,
+                                370.0 + i as f32 * 28.0,
+                                w as f32,
+                                h as f32,
+                                0xffff_ffff,
+                            );
+                        }
+                    }
+                }
+            } else {
+                draw_text_centered("ALL CLEAR!", 320.0, 120.0, 3.0, 0xffff_ccff);
+                draw_text_centered(
+                    &format!("CHARACTER: {}", game.shot_type.label()),
+                    320.0,
+                    190.0,
+                    1.6,
+                    0xffff_eeff,
+                );
+                draw_text_centered(
+                    &format!("DIFFICULTY: {}", game.difficulty.name()),
+                    320.0,
+                    224.0,
+                    1.6,
+                    0xffaa_eeff,
+                );
+                draw_text_centered(
+                    &format!("FINAL SCORE: {:09}", game.score),
+                    320.0,
+                    258.0,
+                    1.8,
+                    0xffff_ee77,
+                );
+                draw_text_centered(
+                    "PRESS J / ENTER FOR STAFF ROLL",
+                    320.0,
+                    380.0,
+                    1.3,
+                    0xffdd_ccee,
+                );
+            }
         } else {
             let scroll_y = 460.0 - self.frame as f32 * 0.75;
             let has_staff_anm = global_anm()
@@ -175,6 +360,13 @@ impl EndingScreen {
                     }
                 }
             }
+        }
+
+        if let (Some(col), _done) = self
+            .fade_kind
+            .overlay_color(self.fade_elapsed, self.fade_duration)
+        {
+            draw_solid_rect(0.0, 0.0, 640.0, 480.0, col, false);
         }
     }
 }
