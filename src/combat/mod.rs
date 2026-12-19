@@ -5031,7 +5031,16 @@ impl CombatWorld {
             } else {
                 state.lives -= 1;
                 state.bombs = state.shot_type.initial_bombs();
-                state.cherry = (state.cherry * 2) / 3;
+                let cherry_mult = player
+                    .sht_header
+                    .as_ref()
+                    .map_or(1.0 / 3.0, |h| h.cherry_penalty_multiplier);
+                let max_penalty = match state.shot_type {
+                    crate::game::ShotType::SakuyaA | crate::game::ShotType::SakuyaB => 60_000.0,
+                    _ => 100_000.0,
+                };
+                let penalty = ((state.cherry as f32) * cherry_mult).min(max_penalty) as i32;
+                state.cherry = (state.cherry - penalty).max(0);
                 state.cherry_plus = 0;
                 player.invuln_timer = 180;
                 self.cancel_all_bullets(state);
@@ -5061,6 +5070,10 @@ impl CombatWorld {
             .as_ref()
             .map_or(22.0, |h| h.grab_item_radius.max(22.0));
         let item_grab_r_sq = item_grab_r * item_grab_r;
+        let collect_speed = player
+            .sht_header
+            .as_ref()
+            .map_or(7.5, |h| h.item_collect_speed.max(1.0));
         for item in &mut self.items {
             if !item.active {
                 continue;
@@ -5070,8 +5083,8 @@ impl CombatWorld {
             }
             if item.auto_collect {
                 let ang = (player.y - item.y).atan2(player.x - item.x);
-                item.x += ang.cos() * 7.5;
-                item.y += ang.sin() * 7.5;
+                item.x += ang.cos() * collect_speed;
+                item.y += ang.sin() * collect_speed;
             } else {
                 item.vy = (item.vy + 0.08).min(2.6);
                 item.y += item.vy;
