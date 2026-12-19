@@ -4,6 +4,7 @@
 //! grazing, and Supernatural Border / bomb bullet cancellation.
 
 pub mod ecl_parser;
+pub mod item_manager;
 
 use crate::anm::{draw_solid_rect, global_anm, AnmManager, AnmVm};
 use crate::core::Rng;
