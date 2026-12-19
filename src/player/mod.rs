@@ -2,10 +2,12 @@
 //! & `etama.anm` sprites) and 3D `Stage` (`.std` background).
 
 pub mod bomb_data;
+pub mod sht_parser;
 pub mod stage;
 pub mod std_parser;
 
 pub use bomb_data::{ActiveBombState, BombSpec};
+pub use sht_parser::{ShtFile, ShtHeader};
 
 use crate::anm::{draw_solid_rect, global_anm};
 use crate::core::button;
