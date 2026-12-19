@@ -1188,26 +1188,8 @@ impl CombatWorld {
         let height = mgr
             .and_then(|m| m.get_entry_sprite("etama.anm", anm_entry, sprite_id))
             .map_or_else(|| bullet_type_layout(type_idx).2, |sp| sp.height.max(sp.width));
-        if height <= 8.0 {
-            4.0
-        } else if height <= 16.0 {
-            // Rice / kunai / arrowhead / shard keep a small hitbox.
-            if matches!(type_idx, 2 | 4 | 5 | 6) {
-                4.0
-            } else {
-                6.0
-            }
-        } else if height <= 32.0 {
-            if type_idx == 8 {
-                5.0 // butterfly
-            } else if type_idx == 9 {
-                8.0 // knife
-            } else {
-                10.0
-            }
-        } else {
-            24.0
-        }
+        let bullet_type = bullet_manager::BulletTypeId::from_u8(type_idx.clamp(0, 10) as u8);
+        bullet_manager::bullet_hitbox_and_collision(bullet_type, height).0
     }
 
     /// Evaluates a bullet-pattern instruction (`SpawnBulletPattern` argument
@@ -5062,11 +5044,15 @@ impl CombatWorld {
         }
 
         // Update items & Point-of-Collection auto-collect (ItemManager.cpp:152)
+        let poc_y = player
+            .sht_header
+            .as_ref()
+            .map_or(PLAYFIELD_Y + 116.0, |h| PLAYFIELD_Y + h.poc_y);
         let at_poc = item_manager::should_poc_autocollect(
             state.power,
             state.difficulty,
             player.y,
-            PLAYFIELD_Y + 116.0,
+            poc_y,
             state.border_timer > 0,
         );
         for item in &mut self.items {
