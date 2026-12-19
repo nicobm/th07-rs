@@ -2,6 +2,7 @@
 //! Practice Select, Replay Browser, Result Screen (`score.dat`), Music Room (20 tracks),
 //! Options (persisted to `Th07.cfg`), and Ending / Staff Roll.
 
+pub mod end_script;
 pub mod ending;
 pub mod music_room;
 pub mod score_file;
