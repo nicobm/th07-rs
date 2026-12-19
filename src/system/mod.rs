@@ -499,18 +499,49 @@ impl Supervisor {
                     if !drew_pause_title {
                         draw_text_centered("PAUSED", 224.0, 140.0, 2.6, 0xffff_ccff);
                     }
-                    let labels: &[&str] = if self.replay.is_recording() {
-                        &["Resume", "Restart Stage", "Save Replay", "Return to Title"]
+                    let items: &[(&str, Option<i32>)] = if self.replay.is_recording() {
+                        &[
+                            ("Resume", Some(1)),
+                            ("Restart Stage", Some(3)),
+                            ("Save Replay", None),
+                            ("Return to Title", Some(2)),
+                        ]
                     } else {
-                        &["Resume", "Restart Stage", "Return to Title"]
+                        &[
+                            ("Resume", Some(1)),
+                            ("Restart Stage", Some(3)),
+                            ("Return to Title", Some(2)),
+                        ]
                     };
-                    for (i, label) in labels.iter().enumerate() {
-                        let col = if i == self.pause_cursor {
-                            0xffff_ee66
-                        } else {
-                            0xffdd_ccee
-                        };
-                        draw_text_centered(label, 224.0, 206.0 + i as f32 * 34.0, 1.75, col);
+                    for (i, (label, sp_opt)) in items.iter().enumerate() {
+                        let selected = i == self.pause_cursor;
+                        let y = 214.0 + i as f32 * 36.0;
+                        let mut drew = false;
+                        if let Some(sp_id) = *sp_opt {
+                            let (ox, oy, col) = if selected {
+                                (-2.0, -2.0, 0xffff_ffff)
+                            } else {
+                                (0.0, 0.0, 0xaa88_8899)
+                            };
+                            drew = crate::anm::global_anm().lock().ok().is_some_and(|anm| {
+                                anm.draw_entry_sprite(
+                                    "ascii.anm",
+                                    2,
+                                    sp_id,
+                                    224.0 + ox,
+                                    y + oy,
+                                    1.0,
+                                    1.0,
+                                    0.0,
+                                    col,
+                                    false,
+                                )
+                            });
+                        }
+                        if !drew {
+                            let col = if selected { 0xffff_ee66 } else { 0xffdd_ccee };
+                            draw_text_centered(label, 224.0, y - 6.0, 1.75, col);
+                        }
                     }
                     if let Some(saved) = &self.replay.last_saved_file {
                         draw_text_centered(
