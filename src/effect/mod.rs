@@ -12,6 +12,9 @@
 //! 2D sprites at their playfield-local position as an approximation because the
 //! port has no D3D billboard path yet.
 
+pub mod screen_effect;
+pub use screen_effect::{ScreenEffect, ScreenEffectKind};
+
 use crate::anm::{AnmManager, AnmVm};
 use crate::core::{zun_math, Rng};
 use crate::ui::{PLAYFIELD_X, PLAYFIELD_Y};
