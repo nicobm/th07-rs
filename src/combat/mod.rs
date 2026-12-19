@@ -76,24 +76,7 @@ pub enum BulletSpawnState {
     SpawningSlow,
 }
 
-/// Active playfield pulse overlay (`ScreenEffect::RegisterChain(SCREEN_EFFECT_PULSE, ...)`).
-#[derive(Clone, Copy, Debug)]
-pub struct ScreenPulse {
-    pub timer: i32,
-    pub duration: i32,
-    pub repeats: i32,
-    pub color: u32,
-    pub alpha: u8,
-}
-
-/// Active screen shake (`ScreenEffect::RegisterChain(SCREEN_EFFECT_SHAKE, ...)`).
-#[derive(Clone, Copy, Debug)]
-pub struct ScreenShake {
-    pub timer: i32,
-    pub duration: i32,
-    pub start_amp: f32,
-    pub end_amp: f32,
-}
+use crate::effect::screen_effect::{ScreenEffect, ScreenEffectKind};
 
 /// Maps a TH07 bullet type (`0..=10`) to `(etama_entry, base_sprite_id, default_height_px)`.
 /// Matches `g_BulletTypeInfos` / `AnmIdx.hpp` (`ANM_OFFSET_BULLETS_0/1`).
@@ -682,9 +665,9 @@ pub struct CombatWorld {
     /// `g_Supervisor.effectiveFramerateMultiplier` (modified by Youmu's EX 10/11).
     pub effective_framerate_multiplier: f32,
     /// Active playfield pulse overlays (`SCREEN_EFFECT_PULSE`).
-    pub screen_pulses: Vec<ScreenPulse>,
+    pub screen_pulses: Vec<ScreenEffect>,
     /// Active screen shake effects (`SCREEN_EFFECT_SHAKE`).
-    pub screen_shakes: Vec<ScreenShake>,
+    pub screen_shakes: Vec<ScreenEffect>,
     /// Current per-frame screen shake pixel offset `[x, y]`.
     pub shake_offset: [f32; 2],
     pub boss_spawned: bool,
@@ -1917,67 +1900,40 @@ impl CombatWorld {
 
     /// Registers a playfield flash/pulse (`ScreenEffect::RegisterChain(SCREEN_EFFECT_PULSE, ...)`).
     fn register_pulse(&mut self, duration: i32, repeats: i32, color: u32) {
-        let dur = duration.max(1);
-        let alpha = ((color >> 24) & 0xff) as u8;
-        self.screen_pulses.push(ScreenPulse {
-            timer: 0,
-            duration: dur,
-            repeats: repeats.max(1),
+        self.screen_pulses.push(ScreenEffect::new(
+            ScreenEffectKind::Pulse,
+            duration.max(1),
+            repeats.max(1) as u32,
             color,
-            alpha,
-        });
+            0,
+        ));
     }
 
     /// Registers a screen shake (`ScreenEffect::RegisterChain(SCREEN_EFFECT_SHAKE, ...)`).
     fn register_shake(&mut self, duration: i32, start_amp: f32, end_amp: f32) {
-        self.screen_shakes.push(ScreenShake {
-            timer: 0,
-            duration: duration.max(1),
-            start_amp,
-            end_amp,
-        });
+        self.screen_shakes.push(ScreenEffect::new(
+            ScreenEffectKind::Shake,
+            duration.max(1),
+            start_amp.max(0.0) as u32,
+            end_amp.max(0.0) as u32,
+            0,
+        ));
     }
 
     /// Advances active screen pulses and shakes (`ScreenEffect::OnUpdate*`).
     fn update_screen_effects(&mut self) {
-        self.screen_pulses.retain_mut(|p| {
-            let max_alpha = ((p.color >> 24) & 0xff) as f32;
-            if p.timer < p.duration {
-                let a = max_alpha - max_alpha * (p.timer as f32) / (p.duration.max(1) as f32);
-                p.alpha = a.clamp(0.0, 255.0) as u8;
-            } else {
-                p.alpha = 0;
-                p.repeats -= 1;
-                if p.repeats <= 0 {
-                    return false;
-                }
-                p.timer = 0;
-            }
-            p.timer += 1;
-            true
-        });
+        let rng = &mut self.rng;
+        self.screen_pulses
+            .retain_mut(|p| p.update(false, 2, rng));
 
         self.shake_offset = [0.0, 0.0];
-        let rng = &mut self.rng;
         let shake_out = &mut self.shake_offset;
         self.screen_shakes.retain_mut(|s| {
-            s.timer += 1;
-            if s.timer >= s.duration {
-                return false;
+            let alive = s.update(false, 2, rng);
+            if alive {
+                *shake_out = s.shake_offset;
             }
-            let offset = (s.end_amp - s.start_amp) * (s.timer as f32) / (s.duration.max(1) as f32)
-                + s.start_amp;
-            shake_out[0] = match rng.get_random_u16() % 3 {
-                1 => offset,
-                2 => -offset,
-                _ => 0.0,
-            };
-            shake_out[1] = match rng.get_random_u16() % 3 {
-                1 => offset,
-                2 => -offset,
-                _ => 0.0,
-            };
-            true
+            alive
         });
     }
 
@@ -5373,10 +5329,7 @@ impl CombatWorld {
 
         // Playfield pulse overlays (`ScreenEffect::OnDrawPlayAreaPulseColor`).
         for p in &self.screen_pulses {
-            if p.alpha > 0 {
-                let col = (u32::from(p.alpha) << 24) | (p.color & 0x00ff_ffff);
-                draw_solid_rect(PLAYFIELD_X, PLAYFIELD_Y, PLAYFIELD_W, PLAYFIELD_H, col, false);
-            }
+            p.draw();
         }
     }
 }
