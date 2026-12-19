@@ -384,13 +384,7 @@ impl MainMenu {
 
     pub fn draw(&self, scores: &ScoreData) {
         draw_solid_rect(0.0, 0.0, 640.0, 480.0, 0xff1c_0e28, false);
-        let use_select_bg = matches!(
-            self.page,
-            MenuPage::DifficultySelect
-                | MenuPage::ShotSelect
-                | MenuPage::PracticeStageSelect
-                | MenuPage::Replay
-        );
+        let use_select_bg = self.page != MenuPage::Title;
         let mut drew_logo = false;
         let mut drew_select_bg = false;
         if let Ok(anm) = global_anm().lock() {

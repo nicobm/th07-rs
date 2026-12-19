@@ -143,6 +143,7 @@ impl Supervisor {
         let seed = combat.rng.get_seed();
         self.combat = Some(combat);
         self.dialogue = Some(DialogueVm::load(stage_num, shot_type));
+        self.popups.clear();
         self.replay.begin_recording(difficulty, shot_type, self.config);
         self.replay.begin_stage_recording(stage_num, &self.game, seed);
         self.prev_game_input = 0;
@@ -179,6 +180,7 @@ impl Supervisor {
         }
         self.combat = Some(combat);
         self.dialogue = Some(DialogueVm::load(stage_num, shot_type));
+        self.popups.clear();
         self.prev_game_input = 0;
         self.state = SupervisorState::InGame;
     }
