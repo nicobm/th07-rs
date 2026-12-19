@@ -4948,7 +4948,8 @@ impl CombatWorld {
                     snd.play_sfx(sfx::GRAZE);
                 }
             }
-            let hit_r = b.radius + 2.2;
+            let player_hitbox_r = player.sht_header.as_ref().map_or(2.2, |h| h.hitbox_radius);
+            let hit_r = b.radius + player_hitbox_r;
             if player.invuln_timer == 0 && dist_sq < hit_r * hit_r {
                 b.active = false;
                 hit_player = true;
@@ -5055,6 +5056,11 @@ impl CombatWorld {
             poc_y,
             state.border_timer > 0,
         );
+        let item_grab_r = player
+            .sht_header
+            .as_ref()
+            .map_or(22.0, |h| h.grab_item_radius.max(22.0));
+        let item_grab_r_sq = item_grab_r * item_grab_r;
         for item in &mut self.items {
             if !item.active {
                 continue;
@@ -5072,7 +5078,7 @@ impl CombatWorld {
             }
             let dx = item.x - player.x;
             let dy = item.y - player.y;
-            if dx * dx + dy * dy < 22.0 * 22.0 {
+            if dx * dx + dy * dy < item_grab_r_sq {
                 item.active = false;
                 match item.kind {
                     ItemKind::Power => {
