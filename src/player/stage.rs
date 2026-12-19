@@ -703,11 +703,11 @@ impl Stage {
                 }
             let base_vm = obj_vm_offsets[obj_idx];
 
-            // Coarse distance cull matching Stage.cpp
+            // Coarse distance cull matching Stage.cpp:993 (1300^2).
             let cx = obj.pos[0] + inst.pos[0] - self.stage_pos[0] + obj.size[0] * 0.5 - self.cam.pos[0];
             let cy = obj.pos[1] + inst.pos[1] - self.stage_pos[1] + obj.size[1] * 0.5 - self.cam.pos[1];
             let cz = obj.pos[2] + inst.pos[2] - self.stage_pos[2] + obj.size[2] * 0.5 - self.cam.pos[2];
-            if cx * cx + cy * cy + cz * cz > 2_500_000.0 {
+            if cx * cx + cy * cy + cz * cz > 1_690_000.0 {
                 continue;
             }
 
