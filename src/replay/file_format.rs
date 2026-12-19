@@ -237,7 +237,7 @@ pub fn replay_checksum(
     compressed_plain: &[u8],
 ) -> u32 {
     let mut csum = REPLAY_CHECKSUM_INITIAL;
-    for &b in &supposed_header[0x0e..REPLAY_HEADER_SIZE] {
+    for &b in &supposed_header[0x0d..REPLAY_HEADER_SIZE] {
         csum = csum.wrapping_add(u32::from(b));
     }
     for &b in compressed_plain {
@@ -512,7 +512,8 @@ pub fn parse_replay(bytes: &[u8]) -> Result<ReplayBundle, String> {
         return Err("compressed replay body is truncated".into());
     }
 
-    // Checksum covers header[0x0e..0x54] + the decrypted (plain) compressed body.
+    // Checksum covers header[0x0d..0x54] (starting at `key`, ReplayManager.cpp:266)
+    // + the decrypted (plain) compressed body.
     let mut header_bytes = [0u8; REPLAY_HEADER_SIZE];
     header_bytes.copy_from_slice(&buf[..REPLAY_HEADER_SIZE]);
     let expected = replay_checksum(
