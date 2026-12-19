@@ -5118,8 +5118,22 @@ impl CombatWorld {
                         state.add_score(2_000);
                     }
                     ItemKind::Star => {
-                        state.add_score(500);
-                        state.add_cherry(100);
+                        let bombing = player.bomb_timer > 0;
+                        let pts = if bombing {
+                            100
+                        } else {
+                            ((state.graze / 40) * 10 + 300).max(10)
+                        };
+                        state.add_score(pts as u64);
+                        if !bombing {
+                            if state.add_cherry_plus(20) {
+                                if let Ok(snd) = global_sound().lock() {
+                                    snd.play_sfx(sfx::BORDER_ACTIVATE);
+                                }
+                            }
+                        } else {
+                            state.add_cherry(10);
+                        }
                     }
                 }
                 if let Ok(snd) = global_sound().lock() {
