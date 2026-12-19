@@ -1,7 +1,9 @@
-//! Text rendering (`AsciiManager`) with built-in 5x7 ASCII bitmap font and
-//! optional system Japanese TrueType font (`ab_glyph`) for Shift-JIS titles.
+//! Text rendering (`AsciiManager`) using the real `ascii.anm` (`data/ascii/ascii.png`)
+//! 16x16 bitmap font from Touhou 07 (`sprites[(ch as u8) - 1]`, matching
+//! `some100/th07/src/th07/AsciiManager.cpp`), with an automatic built-in 5x7
+//! fallback when `ascii.anm` is not loaded (e.g., headless tests).
 
-use crate::anm::draw_solid_rect;
+use crate::anm::{draw_solid_rect, global_anm};
 
 /// Minimal 5x7 bitmap glyph rows for printable ASCII `0x20..=0x7E`.
 fn glyph_5x7(c: char) -> [u8; 7] {
@@ -67,10 +69,45 @@ fn glyph_5x7(c: char) -> [u8; 7] {
     }
 }
 
-/// Draws crisp bitmap text at `(x, y)` with pixel scale `scale` and ARGB `color`.
+/// Draws crisp text at `(x, y)` with scale `scale` and ARGB `color`.
+/// Uses the real `ascii.anm` font glyphs when loaded (`sp = ch - 1`), falling
+/// back to the built-in 5x7 bitmap font when assets are absent.
 pub fn draw_text(text: &str, x: f32, y: f32, scale: f32, color: u32) {
+    let adv = 6.2 * scale;
+    let glyph_size = 7.6 * scale;
+    let sp_scale = glyph_size / 16.0;
+    let half_h = 3.5 * scale;
+
+    if let Ok(anm) = global_anm().lock() {
+        if anm.get_entry_sprite("ascii.anm", 0, 32).is_some() {
+            let mut cx = x;
+            for ch in text.chars() {
+                if ch == ' ' {
+                    cx += adv;
+                    continue;
+                }
+                if ch.is_ascii() && ('!'..='~').contains(&ch) {
+                    let sp_id = (ch as i32) - 1;
+                    let _ = anm.draw_entry_sprite(
+                        "ascii.anm",
+                        0,
+                        sp_id,
+                        cx + adv * 0.5,
+                        y + half_h,
+                        sp_scale,
+                        sp_scale,
+                        0.0,
+                        color,
+                        false,
+                    );
+                }
+                cx += adv;
+            }
+            return;
+        }
+    }
+
     let mut cx = x;
-    let adv = 6.0 * scale;
     for ch in text.chars() {
         let rows = glyph_5x7(ch);
         for (ry, &bits) in rows.iter().enumerate() {
@@ -91,15 +128,16 @@ pub fn draw_text(text: &str, x: f32, y: f32, scale: f32, color: u32) {
     }
 }
 
-/// Draws bitmap text with a 1-pixel drop shadow for readability over sprites.
+/// Draws text with a 1-pixel drop shadow rendered in a separate pass behind
+/// all foreground glyphs so shadows never clip adjacent characters.
 pub fn draw_text_shadow(text: &str, x: f32, y: f32, scale: f32, color: u32) {
     let alpha = color & 0xff00_0000;
     draw_text(text, x + scale * 0.7, y + scale * 0.7, scale, alpha);
     draw_text(text, x, y, scale, color);
 }
 
-/// Draws horizontally centered bitmap text around `center_x`.
+/// Draws horizontally centered text around `center_x`.
 pub fn draw_text_centered(text: &str, center_x: f32, y: f32, scale: f32, color: u32) {
-    let w = text.chars().count() as f32 * 6.0 * scale;
+    let w = text.chars().count() as f32 * 6.2 * scale;
     draw_text_shadow(text, center_x - w * 0.5, y, scale, color);
 }

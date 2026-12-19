@@ -96,6 +96,10 @@ impl Supervisor {
             snd.sfx_enabled = self.config.play_sounds != 0;
             snd.init();
         }
+        if let Ok(mut anm) = crate::anm::global_anm().lock() {
+            let _ = anm.load_anm("ascii.anm");
+            let _ = anm.load_anm("front.anm");
+        }
         self.menu.enter();
     }
 

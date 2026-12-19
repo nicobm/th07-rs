@@ -109,8 +109,8 @@ impl Player {
             dy *= inv;
         }
 
-        self.x = (self.x + dx * speed).clamp(PLAYFIELD_X + 8.0, PLAYFIELD_X + PLAYFIELD_W - 8.0);
-        self.y = (self.y + dy * speed).clamp(PLAYFIELD_Y + 16.0, PLAYFIELD_Y + PLAYFIELD_H - 16.0);
+        self.x = (self.x + dx * speed).clamp(PLAYFIELD_X + 12.0, PLAYFIELD_X + PLAYFIELD_W - 12.0);
+        self.y = (self.y + dy * speed).clamp(PLAYFIELD_Y + 18.0, PLAYFIELD_Y + PLAYFIELD_H - 18.0);
 
         if self.invuln_timer > 0 {
             self.invuln_timer -= 1;
@@ -150,9 +150,10 @@ impl Player {
             }
             b.x += b.vx;
             b.y += b.vy;
-            if b.y < PLAYFIELD_Y - 16.0
-                || b.x < PLAYFIELD_X - 16.0
-                || b.x > PLAYFIELD_X + PLAYFIELD_W + 16.0
+            if b.y < PLAYFIELD_Y
+                || b.y > PLAYFIELD_Y + PLAYFIELD_H
+                || b.x < PLAYFIELD_X
+                || b.x > PLAYFIELD_X + PLAYFIELD_W
             {
                 b.active = false;
             }
@@ -334,7 +335,15 @@ impl Player {
         }
 
         // Player shots (real sprites from `player00/01/02.anm`: sp 64 main, sp 65 sub)
+        // Strictly clipped to the playfield so shots never appear over the frame border.
         for b in &self.bullets {
+            if b.x < PLAYFIELD_X
+                || b.x > PLAYFIELD_X + PLAYFIELD_W
+                || b.y < PLAYFIELD_Y
+                || b.y > PLAYFIELD_Y + PLAYFIELD_H
+            {
+                continue;
+            }
             let sp_id = if b.homing { 65 } else { 64 };
             let drew = anm_guard.as_ref().is_some_and(|anm| {
                 anm.draw_sprite(&self.anm_key, sp_id, b.x, b.y, 1.0, 1.0, 0.0, 0xccff_ffff, false)
@@ -350,8 +359,10 @@ impl Player {
             let opt_dy = if self.focused { -18.0 } else { 4.0 };
             let opt_rot = frame as f32 * 0.08;
             for sign in [-1.0f32, 1.0] {
-                let ox = self.x + sign * opt_dx;
-                let oy = self.y + opt_dy;
+                let ox = (self.x + sign * opt_dx)
+                    .clamp(PLAYFIELD_X + 6.0, PLAYFIELD_X + PLAYFIELD_W - 6.0);
+                let oy = (self.y + opt_dy)
+                    .clamp(PLAYFIELD_Y + 6.0, PLAYFIELD_Y + PLAYFIELD_H - 6.0);
                 let _ = anm_guard.as_ref().is_some_and(|anm| {
                     anm.draw_sprite(&self.anm_key, 128, ox, oy, 1.0, 1.0, opt_rot, 0xffff_ffff, false)
                 });
@@ -388,6 +399,37 @@ impl Player {
             if !drew_hb {
                 draw_solid_rect(self.x - 4.0, self.y - 4.0, 8.0, 8.0, 0xffff_4466, false);
                 draw_solid_rect(self.x - 2.0, self.y - 2.0, 4.0, 4.0, 0xffff_ffff, false);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn player_movement_and_bullets_stay_inside_playfield() {
+        let mut p = Player::new(ShotType::SakuyaA);
+        let mut st = GameState::new(crate::game::Difficulty::Normal, ShotType::SakuyaA, 1, false);
+        st.power = 128;
+
+        // Slam left and shoot for 80 frames
+        for _ in 0..80 {
+            p.update(button::TH_BUTTON_LEFT | button::TH_BUTTON_SHOOT, 0, &mut st);
+            assert!(p.x >= PLAYFIELD_X + 12.0 && p.x <= PLAYFIELD_X + PLAYFIELD_W - 12.0);
+            assert!(p.y >= PLAYFIELD_Y + 18.0 && p.y <= PLAYFIELD_Y + PLAYFIELD_H - 18.0);
+            for b in &p.bullets {
+                assert!(
+                    b.x >= PLAYFIELD_X && b.x <= PLAYFIELD_X + PLAYFIELD_W,
+                    "bullet escaped horizontally: {}",
+                    b.x
+                );
+                assert!(
+                    b.y >= PLAYFIELD_Y && b.y <= PLAYFIELD_Y + PLAYFIELD_H,
+                    "bullet escaped vertically: {}",
+                    b.y
+                );
             }
         }
     }

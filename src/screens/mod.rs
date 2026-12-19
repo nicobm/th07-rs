@@ -92,7 +92,9 @@ impl MainMenu {
         self.frame = 0;
         if !self.anm_loaded {
             if let Ok(mut anm) = global_anm().lock() {
+                let _ = anm.load_anm("ascii.anm");
                 let _ = anm.load_image("title00.jpg");
+                let _ = anm.load_image("select00.jpg");
                 let _ = anm.load_anm("title01.anm");
             }
             self.anm_loaded = true;
@@ -204,7 +206,16 @@ impl MainMenu {
                 }
             }
             MenuPage::ShotSelect => {
-                if up {
+                if left {
+                    // Switch character (Reimu / Marisa / Sakuya), keeping A/B slot
+                    let char_idx = (self.cursor / 2 + 2) % 3;
+                    self.cursor = char_idx * 2 + (self.cursor % 2);
+                    self.play_sfx(sfx::MOVE_MENU);
+                } else if right {
+                    let char_idx = (self.cursor / 2 + 1) % 3;
+                    self.cursor = char_idx * 2 + (self.cursor % 2);
+                    self.play_sfx(sfx::MOVE_MENU);
+                } else if up {
                     self.cursor = (self.cursor + 5) % 6;
                     self.play_sfx(sfx::MOVE_MENU);
                 } else if down {
@@ -373,9 +384,19 @@ impl MainMenu {
 
     pub fn draw(&self, scores: &ScoreData) {
         draw_solid_rect(0.0, 0.0, 640.0, 480.0, 0xff1c_0e28, false);
+        let use_select_bg = matches!(
+            self.page,
+            MenuPage::DifficultySelect | MenuPage::ShotSelect | MenuPage::PracticeStageSelect
+        );
         let mut drew_logo = false;
+        let mut drew_select_bg = false;
         if let Ok(anm) = global_anm().lock() {
-            anm.draw_full_texture("title00.jpg", 0, 0xffff_ffff);
+            if use_select_bg {
+                drew_select_bg = anm.draw_full_texture("select00.jpg", 0, 0xffff_ffff);
+            }
+            if !drew_select_bg {
+                anm.draw_full_texture("title00.jpg", 0, 0xffff_ffff);
+            }
             if self.page == MenuPage::Title {
                 drew_logo = anm.draw_entry_sprite(
                     "title01.anm",
@@ -401,7 +422,7 @@ impl MainMenu {
 
         if self.page == MenuPage::Title {
             draw_solid_rect(170.0, 152.0, 300.0, 268.0, 0x8812_0820, false);
-        } else {
+        } else if !matches!(self.page, MenuPage::DifficultySelect | MenuPage::ShotSelect) {
             draw_solid_rect(60.0, 24.0, 520.0, 432.0, 0xaa16_0a24, false);
         }
 
@@ -431,19 +452,128 @@ impl MainMenu {
                 );
             }
             MenuPage::DifficultySelect => {
-                draw_text_centered("SELECT DIFFICULTY", 320.0, 64.0, 2.4, 0xffff_ccff);
-                for (i, diff) in Difficulty::ALL[..4].iter().enumerate() {
-                    let y = 156.0 + i as f32 * 48.0;
-                    let col = if i == self.cursor { 0xffff_ee66 } else { 0xffdd_ccee };
-                    draw_text_centered(diff.name(), 320.0, y, 2.2, col);
+                let mut drew_sprites = false;
+                if let Ok(anm) = global_anm().lock() {
+                    // Header from `select01.png` (entry 2, sprite 10 = 256x32)
+                    let _ = anm.draw_entry_sprite(
+                        "title01.anm",
+                        2,
+                        10,
+                        320.0,
+                        42.0,
+                        1.0,
+                        1.0,
+                        0.0,
+                        0xffff_ffff,
+                        false,
+                    );
+                    // Difficulty banners (`select01.png` sprites 0, 2, 4, 6)
+                    for i in 0..4usize {
+                        let y = 122.0 + i as f32 * 86.0;
+                        let selected = i == self.cursor;
+                        let col = if selected { 0xffff_ffff } else { 0x9988_8899 };
+                        let sc = if selected { 1.0 } else { 0.88 };
+                        let ok = anm.draw_entry_sprite(
+                            "title01.anm",
+                            2,
+                            (i * 2) as i32,
+                            320.0,
+                            y,
+                            sc,
+                            sc,
+                            0.0,
+                            col,
+                            false,
+                        );
+                        if ok {
+                            drew_sprites = true;
+                        }
+                    }
+                }
+                if !drew_sprites {
+                    draw_solid_rect(60.0, 24.0, 520.0, 432.0, 0xaa16_0a24, false);
+                    draw_text_centered("SELECT DIFFICULTY", 320.0, 64.0, 2.4, 0xffff_ccff);
+                    for (i, diff) in Difficulty::ALL[..4].iter().enumerate() {
+                        let y = 156.0 + i as f32 * 48.0;
+                        let col = if i == self.cursor { 0xffff_ee66 } else { 0xffdd_ccee };
+                        draw_text_centered(diff.name(), 320.0, y, 2.2, col);
+                    }
                 }
             }
             MenuPage::ShotSelect => {
-                draw_text_centered("SELECT CHARACTER & SHOT", 320.0, 64.0, 2.2, 0xffff_ccff);
-                for (i, shot) in ShotType::ALL.iter().enumerate() {
-                    let y = 140.0 + i as f32 * 42.0;
-                    let col = if i == self.cursor { 0xffff_ee66 } else { 0xffdd_ccee };
-                    draw_text_centered(shot.label(), 320.0, y, 1.9, col);
+                let char_idx = self.cursor / 2; // 0=Reimu, 1=Marisa, 2=Sakuya
+                let shot_sub = self.cursor % 2; // 0=A, 1=B
+                let mut drew_portrait = false;
+                if let Ok(anm) = global_anm().lock() {
+                    // Header (`sl_text.png` entry 7, sprite 1 = Character Select)
+                    let _ = anm.draw_entry_sprite(
+                        "title01.anm",
+                        7,
+                        1,
+                        320.0,
+                        38.0,
+                        1.0,
+                        1.0,
+                        0.0,
+                        0xffff_ffff,
+                        false,
+                    );
+                    // Selected character portrait (`sl_pl00/01/02.png`, entries 3/4/5, sprite 0)
+                    drew_portrait = anm.draw_entry_sprite(
+                        "title01.anm",
+                        3 + char_idx,
+                        0,
+                        190.0,
+                        252.0,
+                        0.95,
+                        0.95,
+                        0.0,
+                        0xffff_ffff,
+                        false,
+                    );
+                    // Character name banner (`sl_pltx.png` entry 6, sprite = char_idx)
+                    let _ = anm.draw_entry_sprite(
+                        "title01.anm",
+                        6,
+                        char_idx as i32,
+                        460.0,
+                        185.0,
+                        1.0,
+                        1.0,
+                        0.0,
+                        0xffff_ffff,
+                        false,
+                    );
+                }
+                if drew_portrait {
+                    draw_solid_rect(325.0, 238.0, 270.0, 118.0, 0x9912_0820, false);
+                    for sub in 0..2usize {
+                        let s = ShotType::ALL[char_idx * 2 + sub];
+                        let selected = sub == shot_sub;
+                        let col = if selected { 0xffff_ee66 } else { 0xff99_99aa };
+                        let label = if selected {
+                            format!("> {} <", s.label())
+                        } else {
+                            s.label().to_owned()
+                        };
+                        draw_text_centered(&label, 460.0, 260.0 + sub as f32 * 44.0, 1.65, col);
+                    }
+                    draw_solid_rect(0.0, 424.0, 640.0, 56.0, 0xaa12_0820, false);
+                    draw_text_centered(
+                        "LEFT/RIGHT: CHARACTER   UP/DOWN: SHOT TYPE   J/Z: CONFIRM",
+                        320.0,
+                        442.0,
+                        1.1,
+                        0xffdd_ccee,
+                    );
+                } else {
+                    draw_solid_rect(60.0, 24.0, 520.0, 432.0, 0xaa16_0a24, false);
+                    draw_text_centered("SELECT CHARACTER & SHOT", 320.0, 64.0, 2.2, 0xffff_ccff);
+                    for (i, shot) in ShotType::ALL.iter().enumerate() {
+                        let y = 140.0 + i as f32 * 42.0;
+                        let col = if i == self.cursor { 0xffff_ee66 } else { 0xffdd_ccee };
+                        draw_text_centered(shot.label(), 320.0, y, 1.9, col);
+                    }
                 }
             }
             MenuPage::PracticeStageSelect => {
