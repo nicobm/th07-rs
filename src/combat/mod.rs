@@ -5042,7 +5042,7 @@ impl CombatWorld {
                 item.x += ang.cos() * collect_speed;
                 item.y += ang.sin() * collect_speed;
             } else {
-                item.vy = (item.vy + 0.08).min(2.6);
+                item.vy = (item.vy + 0.03).min(3.0);
                 item.y += item.vy;
             }
             let dx = item.x - player.x;
@@ -5098,6 +5098,7 @@ impl CombatWorld {
                 }
             } else if item.y > PLAYFIELD_Y + PLAYFIELD_H + 16.0 {
                 item.active = false;
+                state.subrank = (state.subrank - 3).max(0);
             }
         }
         self.items.retain(|i| i.active);
