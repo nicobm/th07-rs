@@ -5100,29 +5100,60 @@ impl CombatWorld {
                 }
             }
 
-            // `ECL_SET_TRAIL`: the original builds a triangle strip from the
-            // history; this port approximates it with sprite ghosts at every
-            // `trailNodeStep`-th node (playfield-local history coordinates).
-            if e.trail_flags != 0 && e.trail_count > 0 {
+            // `ECL_SET_TRAIL`: builds a continuous triangle-strip ribbon mesh
+            // from `enemy_history`, tapering toward the tail when `flags & 2`.
+            if e.trail_flags != 0 && e.trail_count > 1 {
                 if let Some(anm) = anm_guard.as_ref() {
                     let step = e.trail_node_step.max(1) as usize;
-                    let mut j = step;
-                    while j < e.trail_count as usize && j < e.enemy_history.len() {
+                    let limit = (e.trail_count as usize).min(e.enemy_history.len());
+                    let base_hw = anm
+                        .get_sprite(&self.enm_anm, sp_id)
+                        .map_or(12.0, |sp| sp.width * 0.5 * e.vm.scale[0].abs());
+                    let mut nodes: Vec<[f32; 2]> = Vec::new();
+                    let mut j = 0usize;
+                    while j < limit {
                         let p = e.enemy_history[j].pos;
                         if p[0] > -990.0 {
-                            let _ = anm.draw_sprite(
+                            nodes.push([p[0] + PLAYFIELD_X, p[1] + PLAYFIELD_Y]);
+                        }
+                        j += step;
+                    }
+                    let segs = nodes.len().saturating_sub(1);
+                    if segs > 0 {
+                        let taper = (e.trail_flags & 2) != 0;
+                        let mut prev_left = [0.0f32; 2];
+                        let mut prev_right = [0.0f32; 2];
+                        for s in 0..segs {
+                            let a = nodes[s];
+                            let b = nodes[s + 1];
+                            let dx = b[0] - a[0];
+                            let dy = b[1] - a[1];
+                            let len = (dx * dx + dy * dy).sqrt().max(1e-4);
+                            let nx = -dy / len;
+                            let ny = dx / len;
+                            let f0 = s as f32 / segs as f32;
+                            let f1 = (s + 1) as f32 / segs as f32;
+                            let hw0 = if taper { base_hw * (1.0 - f0) } else { base_hw };
+                            let hw1 = if taper { base_hw * (1.0 - f1) } else { base_hw };
+                            let (l0, r0) = if s == 0 {
+                                ([a[0] - nx * hw0, a[1] - ny * hw0], [a[0] + nx * hw0, a[1] + ny * hw0])
+                            } else {
+                                (prev_left, prev_right)
+                            };
+                            let l1 = [b[0] - nx * hw1, b[1] - ny * hw1];
+                            let r1 = [b[0] + nx * hw1, b[1] + ny * hw1];
+                            let _ = anm.draw_sprite_ribbon_quad(
                                 &self.enm_anm,
                                 sp_id,
-                                p[0] + PLAYFIELD_X,
-                                p[1] + PLAYFIELD_Y,
-                                e.vm.scale[0],
-                                e.vm.scale[1],
-                                e.angle,
+                                [l0, r0, l1, r1],
+                                f0,
+                                f1,
                                 0xffff_ffff,
                                 false,
                             );
+                            prev_left = l1;
+                            prev_right = r1;
                         }
-                        j += step;
                     }
                 }
             }
@@ -5361,7 +5392,7 @@ mod tests {
         let mut out = EclStepOutputs::default();
         CombatWorld::run_enemy_ecl(
             &mut e,
-            ecl.ecl.as_ref().unwrap(),
+            ecl.ecl.as_ref().expect("synthetic ecl"),
             "stg1enm.anm",
             None,
             0.0,
@@ -5382,7 +5413,7 @@ mod tests {
         let mut state = GameState::new(Difficulty::Easy, ShotType::ReimuA, 1, false);
         CombatWorld::run_enemy_ecl(
             &mut e,
-            ecl.ecl.as_ref().unwrap(),
+            ecl.ecl.as_ref().expect("synthetic ecl"),
             "stg1enm.anm",
             None,
             0.0,
@@ -5578,7 +5609,7 @@ mod tests {
             &mut state,
         );
         let mut angles: Vec<f32> = out.new_bullets.iter().map(|b| b.angle).collect();
-        angles.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        angles.sort_by(f32::total_cmp);
         for (got, want) in angles.iter().zip([-1.5 * step, -0.5 * step, 0.5 * step, 1.5 * step]) {
             assert!(close(*got, want), "angle {got} != {want}");
         }
@@ -6459,16 +6490,11 @@ mod tests {
             let _ = tx.send(world.enemies[0].vm.script_id);
         });
 
-        match rx.recv_timeout(Duration::from_secs(10)) {
-            Ok(script_id) => {
-                assert_eq!(script_id, 3, "ECL_SET_ANM should select script 3");
-                handle.join().expect("update thread panicked");
-            }
-            Err(_) => panic!(
-                "combat update deadlocked: global_anm() locked twice on one thread \
-                 (non-reentrant std::sync::Mutex)"
-            ),
-        }
+        let script_id = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("combat update deadlocked: global_anm() locked twice on one thread");
+        assert_eq!(script_id, 3, "ECL_SET_ANM should select script 3");
+        handle.join().expect("update thread panicked");
     }
 
     #[test]
@@ -6511,7 +6537,7 @@ mod tests {
         step_enemy(&mut e, &world);
         assert_eq!(e.vm.pending_interrupt, 7, "128 targets the primary VM");
         assert_eq!(
-            e.sub_vms[1].as_ref().unwrap().pending_interrupt,
+            e.sub_vms[1].as_ref().expect("sub vm 1").pending_interrupt,
             9,
             "129 targets vms[args[0]]"
         );

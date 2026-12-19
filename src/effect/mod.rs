@@ -599,9 +599,88 @@ impl EffectManager {
         self.frame_counter += 1;
     }
 
-    /// `EffectManager::OnDraw` (2D approximation): layers 0/2/3 with the
-    /// playfield offset. The 3D weather layer (1) is not drawn.
+    /// Projects a 3D weather billboard (`draw_type == 1 | 3`) through the
+    /// active stage camera onto playfield screen coordinates, returning
+    /// `Some((screen_x, screen_y, perspective_scale))` when in front of camera.
+    #[must_use]
+    pub fn project_weather_billboard(
+        world_pos: [f32; 3],
+        cam_pos: [f32; 3],
+        cam_look: [f32; 3],
+    ) -> Option<(f32, f32, f32)> {
+        use crate::ui::{PLAYFIELD_H, PLAYFIELD_W};
+        let fwd = normalize3(cam_look);
+        let fwd = if fwd[0] == 0.0 && fwd[1] == 0.0 && fwd[2] == 0.0 {
+            [0.0, 0.0, 1.0]
+        } else {
+            fwd
+        };
+        let world_up = [0.0f32, 1.0, 0.0];
+        let mut right = [
+            world_up[1] * fwd[2] - world_up[2] * fwd[1],
+            world_up[2] * fwd[0] - world_up[0] * fwd[2],
+            world_up[0] * fwd[1] - world_up[1] * fwd[0],
+        ];
+        if right[0] * right[0] + right[1] * right[1] + right[2] * right[2] < 1e-6 {
+            right = [1.0, 0.0, 0.0];
+        } else {
+            right = normalize3(right);
+        }
+        let cam_up = [
+            fwd[1] * right[2] - fwd[2] * right[1],
+            fwd[2] * right[0] - fwd[0] * right[2],
+            fwd[0] * right[1] - fwd[1] * right[0],
+        ];
+        let rel = [
+            world_pos[0] - cam_pos[0],
+            world_pos[1] - cam_pos[1],
+            world_pos[2] - cam_pos[2],
+        ];
+        let cz = rel[0] * fwd[0] + rel[1] * fwd[1] + rel[2] * fwd[2];
+        if !(1.0..=900.0).contains(&cz) {
+            return None;
+        }
+        let cx = rel[0] * right[0] + rel[1] * right[1] + rel[2] * right[2];
+        let cy = rel[0] * cam_up[0] + rel[1] * cam_up[1] + rel[2] * cam_up[2];
+        let focal = (PLAYFIELD_H * 0.5) / (std::f32::consts::FRAC_PI_6 * 0.5).tan();
+        let inv_z = focal / cz;
+        let sx = PLAYFIELD_X + PLAYFIELD_W * 0.5 + cx * inv_z;
+        let sy = PLAYFIELD_Y + PLAYFIELD_H * 0.5 - cy * inv_z;
+        if sx < PLAYFIELD_X - 48.0
+            || sx > PLAYFIELD_X + PLAYFIELD_W + 48.0
+            || sy < PLAYFIELD_Y - 48.0
+            || sy > PLAYFIELD_Y + PLAYFIELD_H + 48.0
+        {
+            return None;
+        }
+        let scale = (120.0 / cz).clamp(0.2, 2.5);
+        Some((sx, sy, scale))
+    }
+
+    /// `EffectManager::OnDraw`: draws layers 0/2/3 in playfield 2D coordinates
+    /// and projects the 3D billboard weather layer (layer 1) through the stage camera.
     pub fn draw(&self, mgr: &AnmManager) {
+        let (cam_pos, cam_look) = crate::player::stage::global_camera();
+        for &i in &self.layer[1] {
+            let e = &self.effects[i];
+            if e.vm.active_sprite_id < 0 || !e.vm.visible {
+                continue;
+            }
+            if let Some((sx, sy, persp)) = Self::project_weather_billboard(e.pos, cam_pos, cam_look)
+            {
+                let _ = mgr.draw_sprite(
+                    &e.anm_key,
+                    e.vm.active_sprite_id,
+                    sx,
+                    sy,
+                    e.vm.scale[0] * persp,
+                    e.vm.scale[1] * persp,
+                    e.vm.rotation[2],
+                    e.vm.color,
+                    e.vm.additive,
+                );
+            }
+        }
         for layer in [0usize, 2, 3] {
             for &i in &self.layer[layer] {
                 let e = &self.effects[i];
@@ -1042,6 +1121,38 @@ mod tests {
                 .is_none(),
             "the normal bank is full"
         );
+    }
+
+    #[test]
+    fn weather_billboard_projection_maps_center_and_culls_behind_camera() {
+        let cam_pos = [0.0, 0.0, 0.0];
+        let cam_look = [0.0, 0.0, 1.0];
+        let (sx, sy, scale) =
+            EffectManager::project_weather_billboard([0.0, 0.0, 100.0], cam_pos, cam_look)
+                .expect("point in front of camera projects");
+        assert!((sx - (PLAYFIELD_X + 192.0)).abs() < 1e-3);
+        assert!((sy - (PLAYFIELD_Y + 224.0)).abs() < 1e-3);
+        assert!(scale > 0.2);
+        assert!(
+            EffectManager::project_weather_billboard([0.0, 0.0, -50.0], cam_pos, cam_look)
+                .is_none(),
+            "points behind the camera are culled"
+        );
+    }
+
+    #[test]
+    fn modify_effect_1e_acceleration_targets_weather_id_30() {
+        let mut fx = EffectManager::new();
+        fx.reset_for_stage(1);
+        let s30 = fx
+            .spawn_effect(30, [0.0; 3], 1, 0xffff_ffff, &ctx(), None)
+            .expect("slot 30");
+        let s3 = fx
+            .spawn_effect(3, [0.0; 3], 1, 0xffff_ffff, &ctx(), None)
+            .expect("slot 3");
+        fx.modify_effect_1e_acceleration();
+        assert!((fx.effects[s30].accel[2] - (-0.01)).abs() < 1e-6);
+        assert!(fx.effects[s3].accel[2].abs() < 1e-6);
     }
 }
 

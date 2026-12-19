@@ -225,12 +225,12 @@ mod tests {
         blob.extend_from_slice(&comp_table);
 
         let tmp = std::env::temp_dir().join("th07_test_pbg4.dat");
-        std::fs::write(&tmp, &blob).unwrap();
+        std::fs::write(&tmp, &blob).expect("write temp pbg4");
 
-        let arc = Pbg4Archive::open(&tmp).unwrap();
+        let arc = Pbg4Archive::open(&tmp).expect("open pbg4");
         assert_eq!(arc.entries().len(), 2);
-        assert_eq!(arc.read_entry("HELLO.TXT").unwrap(), payload_a);
-        assert_eq!(arc.read_entry("cherry.bin").unwrap(), payload_b);
+        assert_eq!(arc.read_entry("HELLO.TXT").expect("read HELLO.TXT"), payload_a);
+        assert_eq!(arc.read_entry("cherry.bin").expect("read cherry.bin"), payload_b);
         let _ = std::fs::remove_file(&tmp);
     }
 }

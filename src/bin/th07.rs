@@ -1,6 +1,7 @@
 //! `th07` CLI and game launcher for Touhou 07 (`東方妖々夢 ～ Perfect Cherry Blossom`).
 
 #![forbid(unsafe_code)]
+#![deny(clippy::unwrap_used, clippy::panic)]
 
 use std::path::PathBuf;
 use std::process::ExitCode;

@@ -1094,6 +1094,36 @@ impl AnmManager {
         self.draw_texture_rect(anm_key, tex_idx, 0.0, 0.0, 640.0, 480.0, color)
     }
 
+    /// Draws an arbitrary 4-corner textured quad using `sprite_id`'s texture
+    /// and a sub-slice `[v_frac0..=v_frac1]` of its UV range (used for
+    /// triangle-strip enemy trail ribbons).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_sprite_ribbon_quad(
+        &self,
+        anm_key: &str,
+        sprite_id: i32,
+        corners: [[f32; 2]; 4],
+        v_frac0: f32,
+        v_frac1: f32,
+        color: u32,
+        additive: bool,
+    ) -> bool {
+        let Some(sp) = self.get_sprite(anm_key, sprite_id) else {
+            return false;
+        };
+        let dv = sp.v1 - sp.v0;
+        let va = sp.v0 + dv * v_frac0;
+        let vb = sp.v0 + dv * v_frac1;
+        draw_textured_quad_corners(
+            sp.texture_id,
+            corners,
+            [[sp.u0, va], [sp.u1, va], [sp.u0, vb], [sp.u1, vb]],
+            color,
+            additive,
+        );
+        true
+    }
+
     /// Draws an `AnmVm` at its current position/scale/rotation/color.
     pub fn draw_vm(&self, vm: &AnmVm) {
         if !vm.visible || vm.active_sprite_id < 0 {
@@ -1118,6 +1148,48 @@ impl AnmManager {
 #[inline]
 fn to_ndc(x: f32, y: f32) -> [f32; 4] {
     [(x / 320.0) - 1.0, 1.0 - (y / 240.0), 0.0, 1.0]
+}
+
+/// Submits a textured 2D quad with arbitrary screen-space corners
+/// (`[TL, TR, BL, BR]`) and UVs directly to the GPU backend.
+pub fn draw_textured_quad_corners(
+    texture_id: i32,
+    corners: [[f32; 2]; 4],
+    uvs: [[f32; 2]; 4],
+    color: u32,
+    additive: bool,
+) {
+    #[cfg(feature = "vulkan")]
+    {
+        use crate::platform::{decode_argb, DrawQuad, GpuVertex, PipelineKey, TextureKey};
+        let col = decode_argb(color);
+        let mut verts = [GpuVertex::default(); 4];
+        for i in 0..4 {
+            verts[i] = GpuVertex {
+                clip_pos: to_ndc(corners[i][0], corners[i][1]),
+                uv: uvs[i],
+                color: col,
+                fog_color_op: [0.0, 0.0, 0.0, 0.0],
+                fog_factor: 1.0,
+                _pad: 0.0,
+            };
+        }
+        crate::platform::queue_quad(DrawQuad {
+            vertices: verts,
+            texture: TextureKey::Anm(texture_id),
+            pipeline: PipelineKey {
+                additive,
+                z_write: false,
+                z_test: false,
+            },
+            is_3d: false,
+            viewport: [0.0, 0.0, 640.0, 480.0, 0.0, 1.0],
+        });
+    }
+    #[cfg(not(feature = "vulkan"))]
+    {
+        let _ = (texture_id, corners, uvs, color, additive);
+    }
 }
 
 /// Submits a textured 2D quad in 640x480 logical coordinates to the GPU backend.

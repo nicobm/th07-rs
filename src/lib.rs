@@ -2,6 +2,7 @@
 //! v1.00b), based on the matching C++ decompilation `some100/th07`.
 
 #![forbid(unsafe_code)]
+#![deny(clippy::unwrap_used, clippy::panic)]
 
 pub mod anm;
 pub mod assets;

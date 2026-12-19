@@ -645,7 +645,7 @@ mod tests {
         let cfg = Th07Config::default();
         let raw = cfg.to_bytes();
         assert_eq!(raw.len(), 0x38);
-        let parsed = Th07Config::from_bytes(&raw).unwrap();
+        let parsed = Th07Config::from_bytes(&raw).expect("valid 56-byte cfg");
         assert_eq!(parsed, cfg);
     }
 
@@ -732,7 +732,7 @@ mod tests {
         // Flip a byte in the encrypted payload: decryption/checksum must reject it.
         let last = file.len() - 1;
         file[last] ^= 0xff;
-        let err = parse_replay(&file).unwrap_err();
+        let err = parse_replay(&file).expect_err("corrupted replay must be rejected");
         assert!(
             err.contains("checksum") || err.contains("decompress"),
             "unexpected error: {err}"

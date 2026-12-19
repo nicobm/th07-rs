@@ -4,7 +4,7 @@
 
 A **100% pure-Rust translation** of [some100/th07](https://github.com/some100/th07)'s **matching C++ decompilation** of **Touhou 07 (`東方妖々夢 ～ Perfect Cherry Blossom`, version 1.00b)** for 64-bit Linux, built on the same pure-Rust architecture as [nicobm/th06-rs](https://github.com/nicobm/th06-rs). It runs natively on Wayland with Vulkan (and automatic OpenGL / Mesa Zink fallback), a CJK-capable pure-Rust Adwaita CSD title bar (so `東方妖々夢` renders properly on GNOME / Fedora Silverblue as well as server-side decorators like LXQt/KDE), and a 100% pure-Rust `oxisound-pulse` audio mixer (native PulseAudio/PipeWire socket protocol), with no SDL, no X11, no C/C++ game code, no network, and no `-devel` build packages required.
 
-`th07-rs` is **100% safe Rust** across the entire crate — enforced at compile time via `#![forbid(unsafe_code)]` (plus `[lints.rust]` in `Cargo.toml`), verified warning-free under `cargo clippy --all-targets -- -D warnings` (both default and `--no-default-features` builds), and audited with `cargo audit` (0 security vulnerabilities) — covering graphics, CJK window decorations, audio, compression, image decoding, font rendering, plug-and-play Linux gamepads, and all engine subsystems using pure-Rust libraries while preserving faithful C++ gameplay behavior and byte-exact 2003 on-disk formats.
+`th07-rs` is **100% safe Rust** across the entire crate — enforced at compile time via `#![forbid(unsafe_code)]` and `#![deny(clippy::unwrap_used, clippy::panic)]` (plus `[lints]` in `Cargo.toml`), verified warning-free under `cargo clippy --all-targets -- -D warnings` (both default and `--no-default-features` builds), and audited with `cargo audit` (0 security vulnerabilities) — covering graphics, CJK window decorations, audio, compression, image decoding, font rendering, plug-and-play Linux gamepads, and all engine subsystems using pure-Rust libraries while preserving faithful C++ gameplay behavior and byte-exact 2003 on-disk formats.
 
 > **Important:** This repository contains **no game data or copyrighted assets**. You must legally own a copy of *Touhou Youyoumu ~ Perfect Cherry Blossom* (v1.00b, original Japanese edition) by Team Shanghai Alice and supply your own game files.
 
@@ -60,8 +60,8 @@ It preserves:
 | ECL variable space | Local int/float banks (`LOCAL_INT3`/`FLOAT3`), stage-wide `g_GlobalEclVars` (`GLOBAL_INT_1..4` / `GLOBAL_FLOAT_1..4`), and engine-backed fields (`POS_X/Y`, `ANGLE`, `ANGULAR_VELOCITY`, `SPEED`, `ACCELERATION`, `ORBIT_*`, `MOVE_INTERP_*`, `LIFE`, `CUR_TIME`, `LAST_DAMAGE`, `BOSS_ID`, `DELTA_POS_*`, `ITEMDROP`, `SCORE`, boss life thresholds) readable **and writable** | Complete |
 | Bullet engine | `SpawnBulletPattern`/`SpawnSingleBullet` layout, accurate `etama.anm` entry/sprite mapping (including butterflies, knives, and 64px bubbles), all 9 aim modes, `count2` speed layering, rank-scaled counts/speeds, `ECL_SET_SHOOT_INTERVAL` (+rand), shoot offset, bullet enable/disable, sprite-height hitboxes, fast/normal/slow spawn animations (`flags & 2/4/8`), and per-bullet command list (`ECL_INIT_BULLET_CMD` 79: burst speed, target velocity, angle accel, relative/absolute/aimed direction change, spawn delay, wall bounce `0x400`/`0x800`) | Complete |
 | Enemy collision | Player shots (`hitboxSize` + half-damage `grazeSize`), contact hitboxes, `canDie`/`isHittable`, `hasNoCollision` (132), and projectile enemy behaviour (136: graze every 6 frames, 10 life per contact, no player damage) | Substantial |
-| Effects | `EffectManager` pool (400 normal + 8 special slots, 34-type `g_EffectMapping`), burst/gather/orbit/weather physics, camera- and player-following effects, ECL opcodes 100/117/118/140/149, spell ring (90/91), `ModifyEffect1eAcceleration`, and playfield `ScreenEffect` shake & pulse overlays; 3D billboard weather layer (1) is approximated in 2D | Substantial |
-| Enemy trails | `ECL_SET_TRAIL` (138): 96-node position/velocity/angle history, history-keeping OOB despawn, trail hitboxes every 6th node with `flags & 2` taper and `flags & 16` head-hide; ribbon rendered as sprite ghosts rather than a triangle-strip mesh | Partial |
+| Effects | `EffectManager` pool (400 normal + 8 special slots, 34-type `g_EffectMapping`), burst/gather/orbit/weather physics, camera- and player-following effects, ECL opcodes 100/117/118/140/149, spell ring (90/91), `ModifyEffect1eAcceleration`, playfield `ScreenEffect` shake & pulse overlays, and camera-projected 3D weather billboards (layer 1) | Complete |
+| Enemy trails | `ECL_SET_TRAIL` (138): 96-node position/velocity/angle history, history-keeping OOB despawn, trail hitboxes every 6th node with `flags & 2` taper and `flags & 16` head-hide, rendered as continuous tapered triangle-strip ribbon meshes | Complete |
 | EX instructions (`EnemyEclInstr.cpp`) | Complete 24-entry table (`0..=23`) with `ECL_RUN_EX_INS` (121) / `ECL_SET_EX_INS` (122) dispatch: boss sync, Alice curve & split patterns, Prismriver laser reflections & along-laser shots, Youmu slow-motion game speed / curve / redirect, Yuyuko butterfly count / transform / enemy spawn / Resurrection Butterfly BGM, screen flash/shake, and Ran/Yukari dir-change emitters | Complete |
 | Replays, `score.dat` & endings | Byte-exact `T7RP` replay format (`ReplayHeader`/`ReplayData`/stage blocks, obfuscation, checksum, LZSS), live per-stage recording, saving from Pause/GameOver into `replay/th7_XX.rpy`, deterministic playback from the Replay menu, `TH7K` score file, and ending screens | Complete |
 
@@ -246,6 +246,7 @@ Both ergonomic **WASD + JKL** and classic Touhou bindings are active simultaneou
 Safety and code-quality guarantees enforced across the crate (`Cargo.toml`, `src/lib.rs`, and `src/bin/th07.rs`):
 
 - `#![forbid(unsafe_code)]` — zero `unsafe` blocks anywhere in the crate or tools.
+- `#![deny(clippy::unwrap_used, clippy::panic)]` — zero `.unwrap()` or `panic!()` calls.
 - Warning-free Clippy builds (`-D warnings`) across all targets and feature sets.
 - Dependency vulnerability auditing via `cargo audit` (0 security advisories).
 
@@ -253,7 +254,7 @@ Safety and code-quality guarantees enforced across the crate (`Cargo.toml`, `src
 cargo clippy --all-targets -- -D warnings
 cargo clippy --no-default-features --all-targets -- -D warnings
 cargo audit
-cargo test                 # 108 unit tests + 5 byte-exact tests
+cargo test                 # 110 unit tests + 5 byte-exact tests
 cargo build --examples     # helper utilities in tools/
 ```
 

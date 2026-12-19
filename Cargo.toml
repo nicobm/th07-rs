@@ -53,5 +53,9 @@ flate2 = { version = "1.1.11", default-features = false, features = ["rust_backe
 [lints.rust]
 unsafe_code = "forbid"
 
+[lints.clippy]
+unwrap_used = "deny"
+panic = "deny"
+
 [profile.dev]
 opt-level = 1

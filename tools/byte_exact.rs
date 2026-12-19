@@ -35,7 +35,7 @@ fn th07_cfg_roundtrip_exact_56_bytes() {
     let cfg = Th07Config::default();
     let raw = cfg.to_bytes();
     assert_eq!(raw.len(), 56);
-    assert_eq!(Th07Config::from_bytes(&raw).unwrap(), cfg);
+    assert_eq!(Th07Config::from_bytes(&raw).expect("valid Th07.cfg"), cfg);
 }
 
 #[test]

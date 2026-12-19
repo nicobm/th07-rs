@@ -23,29 +23,53 @@ fn main() {
     let mut bgm_tracks = 0usize;
 
     for e in arc.entries() {
-        let data = arc
-            .read_entry(&e.filename)
-            .unwrap_or_else(|err| panic!("failed to decompress {}: {err}", e.filename));
+        let data = match arc.read_entry(&e.filename) {
+            Ok(d) => d,
+            Err(err) => {
+                eprintln!("failed to decompress {}: {err}", e.filename);
+                std::process::exit(1);
+            }
+        };
         total += 1;
         let lower = e.filename.to_ascii_lowercase();
         if lower.ends_with(".anm") {
-            let parsed = th07::anm::AnmFile::parse(&data)
-                .unwrap_or_else(|err| panic!("failed to parse {}: {err}", e.filename));
+            let parsed = match th07::anm::AnmFile::parse(&data) {
+                Ok(p) => p,
+                Err(err) => {
+                    eprintln!("failed to parse {}: {err}", e.filename);
+                    std::process::exit(1);
+                }
+            };
             assert!(!parsed.entries.is_empty(), "empty ANM {}", e.filename);
             anm_ok += 1;
         } else if lower.ends_with(".std") {
-            let parsed = th07::player::StdFile::parse(&data)
-                .unwrap_or_else(|err| panic!("failed to parse {}: {err}", e.filename));
+            let parsed = match th07::player::StdFile::parse(&data) {
+                Ok(p) => p,
+                Err(err) => {
+                    eprintln!("failed to parse {}: {err}", e.filename);
+                    std::process::exit(1);
+                }
+            };
             assert!(!parsed.objects.is_empty(), "empty STD {}", e.filename);
             std_ok += 1;
         } else if lower.ends_with(".ecl") {
-            let parsed = th07::combat::EclFile::parse(&data)
-                .unwrap_or_else(|err| panic!("failed to parse {}: {err}", e.filename));
+            let parsed = match th07::combat::EclFile::parse(&data) {
+                Ok(p) => p,
+                Err(err) => {
+                    eprintln!("failed to parse {}: {err}", e.filename);
+                    std::process::exit(1);
+                }
+            };
             assert!(parsed.sub_count > 0, "empty ECL {}", e.filename);
             ecl_ok += 1;
         } else if lower.ends_with(".msg") || (lower.starts_with("msg") && lower.ends_with(".dat")) {
-            let parsed = th07::ui::msg_parser::MsgFile::parse(&data)
-                .unwrap_or_else(|err| panic!("failed to parse {}: {err}", e.filename));
+            let parsed = match th07::ui::msg_parser::MsgFile::parse(&data) {
+                Ok(p) => p,
+                Err(err) => {
+                    eprintln!("failed to parse {}: {err}", e.filename);
+                    std::process::exit(1);
+                }
+            };
             assert!(!parsed.scripts.is_empty(), "empty MSG {}", e.filename);
             msg_ok += 1;
         } else if lower == "thbgm.fmt" {

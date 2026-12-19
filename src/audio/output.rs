@@ -539,7 +539,7 @@ mod tests {
     #[test]
     fn parses_pcm16_wav_and_mixes_stereo() {
         let wav = synthetic_pcm16_wav(&[16_384, -16_384, 8_192, -8_192], 44_100, 2);
-        let clip = StereoClip::from_wav_bytes(&wav).unwrap();
+        let clip = StereoClip::from_wav_bytes(&wav).expect("valid synthetic WAV");
         assert_eq!(clip.sample_rate, 44_100);
         assert_eq!(clip.frames, 2);
 

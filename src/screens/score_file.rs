@@ -286,7 +286,7 @@ mod tests {
         sc.record_score(42_500_000, ShotType::SakuyaA, Difficulty::Lunatic, 6, "NICO");
         let bytes = sc.to_bytes();
         assert_eq!(&bytes[0..4], b"TH7K");
-        let loaded = ScoreData::parse(&bytes).unwrap();
+        let loaded = ScoreData::parse(&bytes).expect("valid TH7K score data");
         let top = loaded.top_for_difficulty(Difficulty::Lunatic);
         assert_eq!(top[0].name, "NICO");
         assert_eq!(top[0].score, 42_500_000);
