@@ -32,7 +32,7 @@ impl Rng {
 
     pub fn get_random_u16(&mut self) -> u16 {
         let a = (self.seed ^ 0x9630).wrapping_sub(0x6553);
-        self.seed = (((a & 0xc000) >> 14).wrapping_add(a.wrapping_mul(4))) & 0xffff;
+        self.seed = ((a & 0xc000) >> 14).wrapping_add(a.wrapping_mul(4));
         self.generation_count = self.generation_count.wrapping_add(1);
         self.seed
     }

@@ -92,10 +92,25 @@ pub struct GpuVertex {
 
 const _: () = assert!(std::mem::size_of::<GpuVertex>() == 64);
 
-fn vertices_as_bytes(verts: &[GpuVertex]) -> &[u8] {
-    // SAFETY: `GpuVertex` is `#[repr(C)]` composed solely of `f32` values with
-    // no padding bytes.
-    unsafe { std::slice::from_raw_parts(verts.as_ptr() as *const u8, std::mem::size_of_val(verts)) }
+fn vertices_as_bytes(verts: &[GpuVertex]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(std::mem::size_of_val(verts));
+    for v in verts {
+        for f in v.clip_pos {
+            out.extend_from_slice(&f.to_le_bytes());
+        }
+        for f in v.uv {
+            out.extend_from_slice(&f.to_le_bytes());
+        }
+        for f in v.color {
+            out.extend_from_slice(&f.to_le_bytes());
+        }
+        for f in v.fog_color_op {
+            out.extend_from_slice(&f.to_le_bytes());
+        }
+        out.extend_from_slice(&v.fog_factor.to_le_bytes());
+        out.extend_from_slice(&v._pad.to_le_bytes());
+    }
+    out
 }
 
 /// Identifies a cached GPU texture.
@@ -397,15 +412,37 @@ fn script_key_bits(frame: u32) -> u16 {
         .fold(0u16, |acc, &(_, _, bit)| acc | bit)
 }
 
+fn has_xkbcommon_lib() -> bool {
+    if let Ok(out) = std::process::Command::new("ldconfig").arg("-p").output() {
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            if text.contains("libxkbcommon.so.0") || text.contains("libxkbcommon.so") {
+                return true;
+            }
+        }
+    }
+    let mut dirs: Vec<std::path::PathBuf> = vec![
+        "/usr/lib".into(),
+        "/usr/lib64".into(),
+        "/lib".into(),
+        "/lib64".into(),
+        "/usr/lib/x86_64-linux-gnu".into(),
+        "/usr/lib/aarch64-linux-gnu".into(),
+    ];
+    if let Ok(ld_path) = std::env::var("LD_LIBRARY_PATH") {
+        for p in std::env::split_paths(&ld_path) {
+            dirs.push(p);
+        }
+    }
+    dirs.iter().any(|dir| {
+        dir.join("libxkbcommon.so.0").exists() || dir.join("libxkbcommon.so").exists()
+    })
+}
+
 fn check_wayland_runtime_deps() -> Result<(), String> {
     // Probe `libxkbcommon.so.0` before starting `winit` so missing XKB fails
     // with a friendly distro install hint instead of an `XKBNotFound` panic.
-    let has_xkb = unsafe {
-        libloading::Library::new("libxkbcommon.so.0")
-            .or_else(|_| libloading::Library::new("libxkbcommon.so"))
-            .is_ok()
-    };
-    if has_xkb {
+    if has_xkbcommon_lib() {
         return Ok(());
     }
     let hint = detect_xkb_install_hint();
@@ -1164,7 +1201,7 @@ fn fs_textured(input: VertexOutput) -> @location(0) vec4f {
             }
         }
         let row_bytes = tex_width as usize * 4;
-        let bytes_per_row = ((row_bytes as u32 + 255) / 256) * 256;
+        let bytes_per_row = (row_bytes as u32).div_ceil(256) * 256;
         let mut padded = vec![0u8; bytes_per_row as usize * tex_height as usize];
         for row in 0..tex_height as usize {
             let src = row * row_bytes;
@@ -1236,7 +1273,7 @@ fn fs_textured(input: VertexOutput) -> @location(0) vec4f {
 
     fn dump_frame(&self, texture: &wgpu::Texture) {
         let Some(path) = &self.dump_path else { return };
-        let bytes_per_row = ((self.width * 4 + 255) / 256) * 256;
+        let bytes_per_row = (self.width * 4).div_ceil(256) * 256;
         let size = bytes_per_row * self.height;
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("th07-frame-dump"),
@@ -1294,7 +1331,7 @@ fn fs_textured(input: VertexOutput) -> @location(0) vec4f {
                 tight.extend_from_slice(&mapped[start..start + row_bytes]);
             }
             if self.bgra {
-                for pixel in tight.chunks_exact_mut(4) {
+                for pixel in tight.as_chunks_mut::<4>().0 {
                     pixel.swap(0, 2);
                 }
             }
@@ -1540,7 +1577,7 @@ fn fs_textured(input: VertexOutput) -> @location(0) vec4f {
                 self.vertex_buffer_capacity = next_cap;
             }
             if let Some(buf) = self.vertex_buffer.as_ref() {
-                self.queue.write_buffer(buf, 0, bytes);
+                self.queue.write_buffer(buf, 0, &bytes);
             }
         }
         let vertex_buffer = if all_vertices.is_empty() {
@@ -1615,7 +1652,7 @@ fn fs_textured(input: VertexOutput) -> @location(0) vec4f {
         if tex_width == 0 || tex_height == 0 || rgba.len() < (tex_width * tex_height * 4) as usize {
             return;
         }
-        let bytes_per_row = ((tex_width * 4 + 255) / 256) * 256;
+        let bytes_per_row = (tex_width * 4).div_ceil(256) * 256;
         let mut padded = vec![0u8; bytes_per_row as usize * tex_height as usize];
         for row in 0..tex_height as usize {
             let src = row * tex_width as usize * 4;

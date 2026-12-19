@@ -19,5 +19,5 @@
     { "label": "GitHub", "url": "https://github.com/nicobm/th07-rs" }
   ],
   "tags": ["rust", "touhou", "linux", "wayland", "vulkan", "source-port"],
-  "notes": "100% Rust translation of the Touhou 07 v1.00b decompilation (original Japanese edition). Runs natively on Linux x86_64 with Wayland, Vulkan (GL/Zink fallback), and a pure-Rust audio mixer. Users must supply their own game files; the repo includes no assets. In-progress: most engine, ECL, bullet, laser, and effect systems are substantial or complete; replay recording/playback wiring and some EX instructions remain."
+  "notes": "100% safe pure-Rust (`#![forbid(unsafe_code)]`) translation of the Touhou 07 v1.00b decompilation (original Japanese edition). Runs natively on Linux x86_64 with Wayland, Vulkan (GL/Zink fallback), pure-Rust oxisound-pulse audio, plug-and-play Linux gamepads, full 24-entry EX instruction table, and wired T7RP replay recording/playback. Users must supply their own game files; the repo includes no assets."
 }

@@ -34,6 +34,7 @@ pub enum MenuAction {
         stage: i32,
         practice: bool,
     },
+    PlayReplay(String),
     SaveConfig,
     Quit,
 }
@@ -46,7 +47,7 @@ pub struct MainMenu {
     pub practice_mode: bool,
     pub result_diff_idx: usize,
     pub music_cursor: usize,
-    pub replay_files: Vec<String>,
+    pub replay_files: Vec<(String, String)>,
     pub frame: i32,
     pub anm_loaded: bool,
 }
@@ -105,17 +106,20 @@ impl MainMenu {
     fn scan_replays(&mut self) {
         self.replay_files.clear();
         if let Some(dir) = crate::assets::resolve_path("replay") {
-            if let Ok(rd) = std::fs::read_dir(dir) {
+            if let Ok(rd) = std::fs::read_dir(&dir) {
                 for entry in rd.flatten() {
+                    let path = entry.path();
                     if let Some(name) = entry.file_name().to_str() {
                         if name.to_ascii_lowercase().ends_with(".rpy") {
-                            self.replay_files.push(name.to_owned());
+                            let info = crate::replay::ReplayController::summarize_file(&path)
+                                .unwrap_or_else(|| "T7RP replay".to_owned());
+                            self.replay_files.push((name.to_owned(), info));
                         }
                     }
                 }
             }
         }
-        self.replay_files.sort();
+        self.replay_files.sort_by(|a, b| a.0.cmp(&b.0));
     }
 
     pub fn update(&mut self, input: u16, prev_input: u16) -> MenuAction {
@@ -268,6 +272,11 @@ impl MainMenu {
                     } else if down {
                         self.cursor = (self.cursor + 1) % len;
                         self.play_sfx(sfx::MOVE_MENU);
+                    } else if confirm {
+                        if let Some((file, _)) = self.replay_files.get(self.cursor) {
+                            self.play_sfx(sfx::SELECT);
+                            return MenuAction::PlayReplay(file.clone());
+                        }
                     }
                 }
                 if cancel {
@@ -450,12 +459,13 @@ impl MainMenu {
                 if self.replay_files.is_empty() {
                     draw_text_centered("NO .RPY FILES IN REPLAY/", 320.0, 210.0, 1.6, 0xffcc_bbdd);
                 } else {
-                    for (i, f) in self.replay_files.iter().take(12).enumerate() {
+                    for (i, (f, info)) in self.replay_files.iter().take(12).enumerate() {
                         let col = if i == self.cursor { 0xffff_ee66 } else { 0xffdd_ccee };
-                        draw_text_shadow(f, 100.0, 104.0 + i as f32 * 24.0, 1.4, col);
+                        let line = format!("{f:<14} {info}");
+                        draw_text_shadow(&line, 76.0, 104.0 + i as f32 * 24.0, 1.15, col);
                     }
                 }
-                draw_text_centered("K/X/ESC: RETURN", 320.0, 424.0, 1.2, 0xffcc_bbdd);
+                draw_text_centered("J/Z: PLAY REPLAY    K/X/ESC: RETURN", 320.0, 424.0, 1.2, 0xffcc_bbdd);
             }
             MenuPage::Result => {
                 let diff = Difficulty::ALL[self.result_diff_idx];

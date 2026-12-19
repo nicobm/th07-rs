@@ -29,7 +29,7 @@ impl ThBgmFormat {
     #[must_use]
     pub fn parse_table(data: &[u8]) -> Vec<Self> {
         let mut tracks = Vec::new();
-        for chunk in data.chunks_exact(THBGM_FMT_RECORD_SIZE) {
+        for chunk in data.as_chunks::<THBGM_FMT_RECORD_SIZE>().0 {
             if chunk[0] == 0 {
                 break;
             }

@@ -67,11 +67,51 @@ impl Default for Th07Config {
     }
 }
 
+fn le_u16(b: &[u8], off: usize) -> u16 {
+    u16::from_le_bytes([b[off], b[off + 1]])
+}
+
+fn le_i16(b: &[u8], off: usize) -> i16 {
+    i16::from_le_bytes([b[off], b[off + 1]])
+}
+
+fn le_u32(b: &[u8], off: usize) -> u32 {
+    u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+}
+
+fn le_i32(b: &[u8], off: usize) -> i32 {
+    i32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+}
+
+fn le_f32(b: &[u8], off: usize) -> f32 {
+    f32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+}
+
 impl Th07Config {
     #[must_use]
     pub fn to_bytes(&self) -> [u8; CFG_SIZE] {
-        // SAFETY: `Th07Config` is `#[repr(C)]` with size == CFG_SIZE and no uninit padding.
-        unsafe { std::mem::transmute_copy(self) }
+        let mut out = [0u8; CFG_SIZE];
+        for (i, v) in self.controller_mapping.iter().enumerate() {
+            out[i * 2..i * 2 + 2].copy_from_slice(&v.to_le_bytes());
+        }
+        out[0x12..0x14].copy_from_slice(&self._pad_12.to_le_bytes());
+        out[0x14..0x18].copy_from_slice(&self.version.to_le_bytes());
+        out[0x18..0x1a].copy_from_slice(&self.pad_axis_x.to_le_bytes());
+        out[0x1a..0x1c].copy_from_slice(&self.pad_axis_y.to_le_bytes());
+        out[0x1c] = self.life_count;
+        out[0x1d] = self.bomb_count;
+        out[0x1e] = self.color_mode_16bit;
+        out[0x1f] = self.music_mode;
+        out[0x20] = self.play_sounds;
+        out[0x21] = self.default_difficulty;
+        out[0x22] = self.windowed;
+        out[0x23] = self.frameskip_config;
+        out[0x24] = self.effect_quality;
+        out[0x25] = self.slow_mode;
+        out[0x26] = self.shot_slow;
+        out[0x27..0x34].copy_from_slice(&self.unused_27);
+        out[0x34..0x38].copy_from_slice(&self.opts.to_le_bytes());
+        out
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
@@ -81,10 +121,32 @@ impl Th07Config {
                 bytes.len()
             ));
         }
-        let mut arr = [0u8; CFG_SIZE];
-        arr.copy_from_slice(&bytes[..CFG_SIZE]);
-        // SAFETY: `Th07Config` is POD `#[repr(C)]` of size `CFG_SIZE`.
-        Ok(unsafe { std::mem::transmute(arr) })
+        let mut controller_mapping = [0i16; 9];
+        for (i, slot) in controller_mapping.iter_mut().enumerate() {
+            *slot = le_i16(bytes, i * 2);
+        }
+        let mut unused_27 = [0u8; 13];
+        unused_27.copy_from_slice(&bytes[0x27..0x34]);
+        Ok(Self {
+            controller_mapping,
+            _pad_12: le_u16(bytes, 0x12),
+            version: le_i32(bytes, 0x14),
+            pad_axis_x: le_i16(bytes, 0x18),
+            pad_axis_y: le_i16(bytes, 0x1a),
+            life_count: bytes[0x1c],
+            bomb_count: bytes[0x1d],
+            color_mode_16bit: bytes[0x1e],
+            music_mode: bytes[0x1f],
+            play_sounds: bytes[0x20],
+            default_difficulty: bytes[0x21],
+            windowed: bytes[0x22],
+            frameskip_config: bytes[0x23],
+            effect_quality: bytes[0x24],
+            slow_mode: bytes[0x25],
+            shot_slow: bytes[0x26],
+            unused_27,
+            opts: le_u32(bytes, 0x34),
+        })
     }
 }
 
@@ -111,8 +173,26 @@ const _: () = assert!(std::mem::size_of::<ReplayHeader>() == REPLAY_HEADER_SIZE)
 impl ReplayHeader {
     #[must_use]
     pub fn to_bytes(&self) -> [u8; REPLAY_HEADER_SIZE] {
-        // SAFETY: POD `#[repr(C)]`, size == REPLAY_HEADER_SIZE, no uninit padding.
-        unsafe { std::mem::transmute_copy(self) }
+        let mut out = [0u8; REPLAY_HEADER_SIZE];
+        out[0x00..0x04].copy_from_slice(&self.magic);
+        out[0x04..0x06].copy_from_slice(&self.version.to_le_bytes());
+        out[0x06..0x08].copy_from_slice(&self._pad_06.to_le_bytes());
+        out[0x08..0x0c].copy_from_slice(&self.checksum.to_le_bytes());
+        out[0x0c] = self.rng_value1;
+        out[0x0d] = self.key;
+        out[0x0e..0x10].copy_from_slice(&self._pad_0e.to_le_bytes());
+        out[0x10..0x14].copy_from_slice(&self.replay_size.to_le_bytes());
+        out[0x14..0x18].copy_from_slice(&self.compressed_size.to_le_bytes());
+        out[0x18..0x1c].copy_from_slice(&self.size_without_header.to_le_bytes());
+        for (i, v) in self.stage_replay_offsets.iter().enumerate() {
+            let off = 0x1c + i * 4;
+            out[off..off + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        for (i, v) in self.stage_fps_offsets.iter().enumerate() {
+            let off = 0x38 + i * 4;
+            out[off..off + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        out
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
@@ -122,10 +202,28 @@ impl ReplayHeader {
                 bytes.len()
             ));
         }
-        let mut arr = [0u8; REPLAY_HEADER_SIZE];
-        arr.copy_from_slice(&bytes[..REPLAY_HEADER_SIZE]);
-        // SAFETY: POD `#[repr(C)]`, size == REPLAY_HEADER_SIZE.
-        Ok(unsafe { std::mem::transmute(arr) })
+        let mut stage_replay_offsets = [0i32; REPLAY_STAGE_COUNT];
+        for (i, slot) in stage_replay_offsets.iter_mut().enumerate() {
+            *slot = le_i32(bytes, 0x1c + i * 4);
+        }
+        let mut stage_fps_offsets = [0i32; REPLAY_STAGE_COUNT];
+        for (i, slot) in stage_fps_offsets.iter_mut().enumerate() {
+            *slot = le_i32(bytes, 0x38 + i * 4);
+        }
+        Ok(Self {
+            magic: [bytes[0], bytes[1], bytes[2], bytes[3]],
+            version: le_u16(bytes, 0x04),
+            _pad_06: le_u16(bytes, 0x06),
+            checksum: le_u32(bytes, 0x08),
+            rng_value1: bytes[0x0c],
+            key: bytes[0x0d],
+            _pad_0e: le_u16(bytes, 0x0e),
+            replay_size: le_i32(bytes, 0x10),
+            compressed_size: le_i32(bytes, 0x14),
+            size_without_header: le_i32(bytes, 0x18),
+            stage_replay_offsets,
+            stage_fps_offsets,
+        })
     }
 }
 
@@ -215,8 +313,30 @@ const _: () = assert!(std::mem::size_of::<ReplayData>() == REPLAY_DATA_SIZE);
 impl ReplayData {
     #[must_use]
     pub fn to_bytes(&self) -> [u8; REPLAY_DATA_SIZE] {
-        // SAFETY: `ReplayData` is `#[repr(C)]`, size == REPLAY_DATA_SIZE, no uninit padding.
-        unsafe { std::mem::transmute_copy(self) }
+        let mut out = [0u8; REPLAY_DATA_SIZE];
+        out[0x00] = self.rng_value3;
+        out[0x01] = self.minor_version as u8;
+        out[0x02] = self.shot_type;
+        out[0x03] = self.difficulty;
+        out[0x04..0x0a].copy_from_slice(&self.date);
+        out[0x0a..0x16].copy_from_slice(&self.name);
+        out[0x16..0x18].copy_from_slice(&self.major_version.to_le_bytes());
+        out[0x18..0x1c].copy_from_slice(&self.score.to_le_bytes());
+        out[0x1c..0x54].copy_from_slice(&self.cfg.to_bytes());
+        for (i, v) in self.unused_a8.iter().enumerate() {
+            let off = 0x54 + i * 4;
+            out[off..off + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        out[0x74..0x78].copy_from_slice(&self.slowdown_rate2.to_le_bytes());
+        out[0x78..0x7c].copy_from_slice(&self.slowdown_rate.to_le_bytes());
+        out[0x7c..0x80].copy_from_slice(&self.slowdown_rate3.to_le_bytes());
+        out[0x80..0x84].copy_from_slice(&self.magic30.to_le_bytes());
+        out[0x84..0x88].copy_from_slice(&self.exe_size.to_le_bytes());
+        out[0x88..0x8c].copy_from_slice(&self.exe_checksum.to_le_bytes());
+        out[0x8c..0x90].copy_from_slice(&self.replay_str);
+        out[0x90..0x92].copy_from_slice(&self.unk_90.to_le_bytes());
+        out[0x92..0x94].copy_from_slice(&self._pad_92);
+        out
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
@@ -226,10 +346,36 @@ impl ReplayData {
                 bytes.len()
             ));
         }
-        let mut arr = [0u8; REPLAY_DATA_SIZE];
-        arr.copy_from_slice(&bytes[..REPLAY_DATA_SIZE]);
-        // SAFETY: POD `#[repr(C)]`, size == REPLAY_DATA_SIZE.
-        Ok(unsafe { std::mem::transmute(arr) })
+        let mut date = [0u8; 6];
+        date.copy_from_slice(&bytes[0x04..0x0a]);
+        let mut name = [0u8; 12];
+        name.copy_from_slice(&bytes[0x0a..0x16]);
+        let cfg = Th07Config::from_bytes(&bytes[0x1c..0x54])?;
+        let mut unused_a8 = [0i32; 8];
+        for (i, slot) in unused_a8.iter_mut().enumerate() {
+            *slot = le_i32(bytes, 0x54 + i * 4);
+        }
+        Ok(Self {
+            rng_value3: bytes[0x00],
+            minor_version: bytes[0x01] as i8,
+            shot_type: bytes[0x02],
+            difficulty: bytes[0x03],
+            date,
+            name,
+            major_version: le_u16(bytes, 0x16),
+            score: le_i32(bytes, 0x18),
+            cfg,
+            unused_a8,
+            slowdown_rate2: le_f32(bytes, 0x74),
+            slowdown_rate: le_f32(bytes, 0x78),
+            slowdown_rate3: le_f32(bytes, 0x7c),
+            magic30: le_i32(bytes, 0x80),
+            exe_size: le_i32(bytes, 0x84),
+            exe_checksum: le_i32(bytes, 0x88),
+            replay_str: [bytes[0x8c], bytes[0x8d], bytes[0x8e], bytes[0x8f]],
+            unk_90: le_i16(bytes, 0x90),
+            _pad_92: [bytes[0x92], bytes[0x93]],
+        })
     }
 }
 
@@ -289,32 +435,31 @@ impl ReplayStage {
         if bytes.len() < STAGE_REPLAY_HEADER_SIZE {
             return Err(format!("stage replay block too short: {}", bytes.len()));
         }
-        let read_i32 = |off: usize| i32::from_le_bytes(bytes[off..off + 4].try_into().unwrap());
         let mut stage = Self {
-            score: u32::from_le_bytes(bytes[0..4].try_into().unwrap()),
-            point_items_collected_for_extend: read_i32(4),
-            cherry: read_i32(8),
-            cherry_max: read_i32(12),
-            cherry_plus: read_i32(16),
-            graze_in_total: read_i32(20),
-            extends_from_point_items: read_i32(24),
-            next_needed_point_items_for_extend: read_i32(28),
-            stage_rng_seed: i16::from_le_bytes(bytes[32..34].try_into().unwrap()),
+            score: le_u32(bytes, 0),
+            point_items_collected_for_extend: le_i32(bytes, 4),
+            cherry: le_i32(bytes, 8),
+            cherry_max: le_i32(bytes, 12),
+            cherry_plus: le_i32(bytes, 16),
+            graze_in_total: le_i32(bytes, 20),
+            extends_from_point_items: le_i32(bytes, 24),
+            next_needed_point_items_for_extend: le_i32(bytes, 28),
+            stage_rng_seed: le_i16(bytes, 32),
             current_power: bytes[34],
             lives_remaining: bytes[35],
             bombs_remaining: bytes[36],
             rank: bytes[37],
             power_item_count_for_score: bytes[38],
             spell_cards_captured: bytes[39],
-            unused_28: read_i32(40),
+            unused_28: le_i32(bytes, 40),
             inputs: Vec::new(),
             fps: Vec::new(),
         };
         let mut off = STAGE_REPLAY_HEADER_SIZE;
         while off + 4 <= bytes.len() {
             stage.inputs.push(ReplayDataInput {
-                frame_num: u16::from_le_bytes(bytes[off..off + 2].try_into().unwrap()),
-                input_key: u16::from_le_bytes(bytes[off + 2..off + 4].try_into().unwrap()),
+                frame_num: le_u16(bytes, off),
+                input_key: le_u16(bytes, off + 2),
             });
             off += 4;
         }
@@ -346,7 +491,7 @@ pub fn parse_replay(bytes: &[u8]) -> Result<ReplayBundle, String> {
     if bytes[..4] != REPLAY_MAGIC {
         return Err("replay magic is not T7RP".into());
     }
-    let version = u16::from_le_bytes(bytes[4..6].try_into().unwrap());
+    let version = le_u16(bytes, 4);
     if version != REPLAY_VERSION {
         return Err(format!("unsupported replay version {version:#06x}"));
     }
@@ -367,7 +512,8 @@ pub fn parse_replay(bytes: &[u8]) -> Result<ReplayBundle, String> {
     }
 
     // Checksum covers header[0x0e..0x54] + the decrypted (plain) compressed body.
-    let header_bytes: [u8; REPLAY_HEADER_SIZE] = buf[..REPLAY_HEADER_SIZE].try_into().unwrap();
+    let mut header_bytes = [0u8; REPLAY_HEADER_SIZE];
+    header_bytes.copy_from_slice(&buf[..REPLAY_HEADER_SIZE]);
     let expected = replay_checksum(
         &header_bytes,
         &buf[REPLAY_HEADER_SIZE..REPLAY_HEADER_SIZE + compressed_size],

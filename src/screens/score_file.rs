@@ -96,7 +96,7 @@ impl ScoreData {
         }
         // Official TH07 score.dat begins with a 2-byte xor key + checksum or `TH7K`
         // after deobfuscation; also support our clean `TH7K` persisted format.
-        if &raw[0..4] == &SCORE_MAGIC {
+        if raw[0..4] == SCORE_MAGIC {
             let decomp_len = u32::from_le_bytes([raw[8], raw[9], raw[10], raw[11]]) as usize;
             let key = raw[12];
             let mut body = raw[0x14..].to_vec();
@@ -173,7 +173,7 @@ impl ScoreData {
     }
 
     pub fn sort_scores(&mut self) {
-        self.high_scores.sort_by(|a, b| b.score.cmp(&a.score));
+        self.high_scores.sort_by_key(|a| std::cmp::Reverse(a.score));
     }
 
     pub fn record_score(

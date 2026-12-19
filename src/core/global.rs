@@ -220,7 +220,6 @@ impl GameErrorContext {
     }
 
     /// C-style varargs convenience: formats a NUL-terminated format string.
-    #[must_use]
     pub fn log_fmt(&mut self, fmt: &CStr, args: &[&dyn std::fmt::Display]) {
         let mut text = fmt.to_string_lossy().into_owned();
         for arg in args {

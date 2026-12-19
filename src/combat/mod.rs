@@ -61,6 +61,81 @@ pub struct BulletCmdState {
     pub min_times: i32,
 }
 
+/// `Bullet::state` spawning phases from `BulletManager.cpp`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BulletSpawnState {
+    #[default]
+    Normal,
+    /// `flags & 2`: `BULLET_SPAWNING_FAST` (8 frames, moves at `vel / 2.0`).
+    SpawningFast,
+    /// `flags & 4`: `BULLET_SPAWNING_NORMAL` (12 frames, moves at `vel / 2.5`).
+    SpawningNormal,
+    /// `flags & 8`: `BULLET_SPAWNING_SLOW` (16 frames, moves at `vel / 3.0`).
+    SpawningSlow,
+}
+
+/// Active playfield pulse overlay (`ScreenEffect::RegisterChain(SCREEN_EFFECT_PULSE, ...)`).
+#[derive(Clone, Copy, Debug)]
+pub struct ScreenPulse {
+    pub timer: i32,
+    pub duration: i32,
+    pub repeats: i32,
+    pub color: u32,
+    pub alpha: u8,
+}
+
+/// Active screen shake (`ScreenEffect::RegisterChain(SCREEN_EFFECT_SHAKE, ...)`).
+#[derive(Clone, Copy, Debug)]
+pub struct ScreenShake {
+    pub timer: i32,
+    pub duration: i32,
+    pub start_amp: f32,
+    pub end_amp: f32,
+}
+
+/// Maps a TH07 bullet type (`0..=10`) to `(etama_entry, base_sprite_id, default_height_px)`.
+/// Matches `g_BulletTypeInfos` / `AnmIdx.hpp` (`ANM_OFFSET_BULLETS_0/1`).
+#[must_use]
+fn bullet_type_layout(bullet_type: i32) -> (usize, i32, f32) {
+    match bullet_type {
+        0 => (0, 0, 8.0),    // pellet (16 colors)
+        1 => (0, 16, 16.0),  // ring ball (16 colors)
+        2 => (0, 32, 16.0),  // rice (16 colors)
+        3 => (0, 48, 16.0),  // ball (16 colors)
+        4 => (0, 64, 16.0),  // kunai (16 colors)
+        5 => (0, 80, 16.0),  // shard (16 colors)
+        6 => (0, 96, 16.0),  // arrowhead (16 colors; 111 = white)
+        7 => (0, 112, 32.0), // big ball (8 colors)
+        8 => (0, 120, 32.0), // butterfly (8 colors; 124 = lblue, 127 = white)
+        9 => (0, 128, 32.0), // knife (8 colors)
+        10 => (1, 0, 64.0),  // bubble (4 colors, etama entry 1)
+        _ => (0, (bullet_type * 16).max(0), 16.0),
+    }
+}
+
+/// Exact port of `IsPointInRotatedRect` (`EnemyEclInstr.cpp`, `0x004185d0`).
+#[must_use]
+fn is_point_in_rotated_rect(
+    point: [f32; 2],
+    center: [f32; 2],
+    size: [f32; 2],
+    pivot: [f32; 2],
+    sine: f32,
+    cosine: f32,
+) -> bool {
+    let dx = point[0] - pivot[0];
+    let dy = point[1] - pivot[1];
+    let rot_x = dx * cosine + dy * sine;
+    let rot_y = dy * cosine - dx * sine;
+    let px = rot_x + pivot[0];
+    let py = rot_y + pivot[1];
+    let min_x = center[0] - size[0] * 0.5;
+    let min_y = center[1] - size[1] * 0.5;
+    let max_x = center[0] + size[0] * 0.5;
+    let max_y = center[1] + size[1] * 0.5;
+    !(px > max_x || px < min_x || py > max_y || py < min_y)
+}
+
 #[derive(Clone, Debug)]
 pub struct EnemyBullet {
     pub x: f32,
@@ -71,7 +146,13 @@ pub struct EnemyBullet {
     /// `Bullet::speed` (kept in sync by the command handlers).
     pub speed: f32,
     pub radius: f32,
+    /// `Bullet` template index (`0..=10`), `etama.anm` entry (`0` or `1`), and color offset.
+    pub bullet_type: i32,
+    pub anm_entry: usize,
+    pub sprite_offset: i32,
     pub sprite_id: i32,
+    /// Saved `baseSpriteIdx` used by `ExInsYoumuSetGameSpeed` / `RestoreGameSpeed`.
+    pub base_sprite_id: i32,
     pub color: u32,
     pub grazed: bool,
     pub active: bool,
@@ -85,8 +166,11 @@ pub struct EnemyBullet {
     pub more_flags: u32,
     /// `Bullet::spawnDelay`: frames the bullet stays inert and uncollidable.
     pub spawn_delay: i32,
+    /// `Bullet::state` spawning animation phase (`flags & 2 / 4 / 8`).
+    pub spawn_state: BulletSpawnState,
+    pub spawn_timer: i32,
     /// `Bullet::state2`: per-bullet gate reused by the EX instructions
-    /// (Alice's curve bullets and the laser reflections).
+    /// (Alice's curve bullets, Youmu's redirects, and the laser reflections).
     pub state2: i32,
 }
 
@@ -366,6 +450,9 @@ pub enum LaserOp {
 /// `ECL_SET_SHOOT_INTERVAL` can re-fire it every N frames.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct BulletProps {
+    pub bullet_type: i32,
+    pub anm_entry: usize,
+    pub sprite_offset: i32,
     pub sprite_id: i32,
     pub radius: f32,
     pub color: u32,
@@ -588,6 +675,14 @@ pub struct CombatWorld {
     pub rng: Rng,
     /// `g_GlobalEclVars`: shared with every enemy of the stage.
     pub ecl_globals: EclGlobalsHandle,
+    /// `g_Supervisor.effectiveFramerateMultiplier` (modified by Youmu's EX 10/11).
+    pub effective_framerate_multiplier: f32,
+    /// Active playfield pulse overlays (`SCREEN_EFFECT_PULSE`).
+    pub screen_pulses: Vec<ScreenPulse>,
+    /// Active screen shake effects (`SCREEN_EFFECT_SHAKE`).
+    pub screen_shakes: Vec<ScreenShake>,
+    /// Current per-frame screen shake pixel offset `[x, y]`.
+    pub shake_offset: [f32; 2],
     pub boss_spawned: bool,
     pub stage_cleared: bool,
     pub clear_timer: i32,
@@ -661,6 +756,10 @@ impl CombatWorld {
             items: Vec::with_capacity(256),
             rng: Rng::new((stage as u16).wrapping_mul(0x1337).wrapping_add(7)),
             ecl_globals: std::sync::Arc::default(),
+            effective_framerate_multiplier: 1.0,
+            screen_pulses: Vec::new(),
+            screen_shakes: Vec::new(),
+            shake_offset: [0.0, 0.0],
             boss_spawned: false,
             stage_cleared: false,
             clear_timer: 0,
@@ -876,10 +975,8 @@ impl CombatWorld {
                 10 => {
                     self.pending_msg = Some(i32::from(ins.arg0));
                 }
-                12 => {
-                    if self.pending_msg.is_some() {
-                        return;
-                    }
+                12 if self.pending_msg.is_some() => {
+                    return;
                 }
                 _ => {}
             }
@@ -1035,12 +1132,29 @@ impl CombatWorld {
         rank as f32 * (high - low) / 32.0 + low
     }
 
+    /// Bullet sprite height in pixels from `etama.anm`, falling back to the
+    /// canonical height for `bullet_type` when ANM assets are not loaded.
+    fn bullet_height_px(
+        mgr: Option<&AnmManager>,
+        bullet_type: i32,
+        anm_entry: usize,
+        sprite_id: i32,
+    ) -> f32 {
+        mgr.and_then(|m| m.get_entry_sprite("etama.anm", anm_entry, sprite_id))
+            .map_or_else(|| bullet_type_layout(bullet_type).2, |sp| sp.height)
+    }
+
     /// Bullet hitbox radius from the `grazeSize` table in `BulletManager.cpp`
     /// (this port uses a circle instead of the original rotated rectangle).
-    fn bullet_graze_radius(mgr: Option<&AnmManager>, type_idx: i32, sprite_id: i32) -> f32 {
+    fn bullet_graze_radius(
+        mgr: Option<&AnmManager>,
+        type_idx: i32,
+        anm_entry: usize,
+        sprite_id: i32,
+    ) -> f32 {
         let height = mgr
-            .and_then(|m| m.get_entry_sprite("etama.anm", 0, sprite_id))
-            .map_or(8.0, |sp| sp.height.max(sp.width));
+            .and_then(|m| m.get_entry_sprite("etama.anm", anm_entry, sprite_id))
+            .map_or_else(|| bullet_type_layout(type_idx).2, |sp| sp.height.max(sp.width));
         if height <= 8.0 {
             4.0
         } else if height <= 16.0 {
@@ -1142,8 +1256,9 @@ impl CombatWorld {
             return;
         }
 
-        let sprite_id = (bullet_type * 16 + sprite_offset).max(0);
-        let radius = Self::bullet_graze_radius(mgr, bullet_type, sprite_id);
+        let (anm_entry, base_sprite_id, _) = bullet_type_layout(bullet_type);
+        let sprite_id = (base_sprite_id + sprite_offset).max(0);
+        let radius = Self::bullet_graze_radius(mgr, bullet_type, anm_entry, sprite_id);
         let color = match sprite_offset.rem_euclid(4) {
             0 => 0xffff_6688,
             1 => 0xff66_bbff,
@@ -1152,6 +1267,9 @@ impl CombatWorld {
         };
         let prev_props = e.bullet_props;
         let props = BulletProps {
+            bullet_type,
+            anm_entry,
+            sprite_offset,
             sprite_id,
             radius,
             color,
@@ -1174,7 +1292,16 @@ impl CombatWorld {
         // The original keeps the evaluated props on the enemy so that
         // `ECL_SET_SHOOT_INTERVAL` can replay the pattern later.
         e.bullet_props = Some(props);
-        Self::emit_bullet_props(e, &props, player_x, player_y, rng, out);
+        Self::emit_bullet_props_at(
+            e.x + e.shoot_offset[0],
+            e.y + e.shoot_offset[1],
+            &props,
+            player_x,
+            player_y,
+            1.0,
+            rng,
+            &mut out.new_bullets,
+        );
     }
 
     /// `Bullet::RunCommands`: activates at most one pending command (the
@@ -1467,11 +1594,34 @@ impl CombatWorld {
         rng: &mut Rng,
         out: &mut EclStepOutputs,
     ) {
-        let angle_to_player = (player_y - e.y).atan2(player_x - e.x);
-        let origin_x = e.x + e.shoot_offset[0];
-        let origin_y = e.y + e.shoot_offset[1];
+        Self::emit_bullet_props_at(
+            e.x + e.shoot_offset[0],
+            e.y + e.shoot_offset[1],
+            props,
+            player_x,
+            player_y,
+            1.0,
+            rng,
+            &mut out.new_bullets,
+        );
+    }
+
+    /// Core `SpawnBulletPattern` emitter usable both from enemy ECL opcodes
+    /// and from EX instructions spawning patterns at arbitrary bullet positions.
+    #[allow(clippy::too_many_arguments)]
+    fn emit_bullet_props_at(
+        origin_x: f32,
+        origin_y: f32,
+        props: &BulletProps,
+        player_x: f32,
+        player_y: f32,
+        framerate_mul: f32,
+        rng: &mut Rng,
+        dest: &mut Vec<EnemyBullet>,
+    ) {
+        let angle_to_player = (player_y - origin_y).atan2(player_x - origin_x);
         let two_pi = std::f32::consts::TAU;
-        let count1_f = props.count1 as f32;
+        let count1_f = props.count1.max(1) as f32;
 
         // Outer loop = count2 (`layer` picks the interpolated speed), inner
         // loop = count1 (the ring/spread slot).
@@ -1539,15 +1689,45 @@ impl CombatWorld {
                     }
                 }
 
+                let vx = angle.cos() * speed * framerate_mul;
+                let vy = angle.sin() * speed * framerate_mul;
+                // `BulletManager::SpawnSingleBullet`: flags 2 / 4 / 8 select
+                // fast / normal / slow spawn animations and pull back by `4 * vel`.
+                let (spawn_state, x, y) = if props.flags & 2 != 0 {
+                    (
+                        BulletSpawnState::SpawningFast,
+                        origin_x - vx * 4.0,
+                        origin_y - vy * 4.0,
+                    )
+                } else if props.flags & 4 != 0 {
+                    (
+                        BulletSpawnState::SpawningNormal,
+                        origin_x - vx * 4.0,
+                        origin_y - vy * 4.0,
+                    )
+                } else if props.flags & 8 != 0 {
+                    (
+                        BulletSpawnState::SpawningSlow,
+                        origin_x - vx * 4.0,
+                        origin_y - vy * 4.0,
+                    )
+                } else {
+                    (BulletSpawnState::Normal, origin_x, origin_y)
+                };
+
                 let mut bullet = EnemyBullet {
-                    x: origin_x,
-                    y: origin_y,
-                    vx: angle.cos() * speed,
-                    vy: angle.sin() * speed,
+                    x,
+                    y,
+                    vx,
+                    vy,
                     angle: crate::core::zun_math::reduce_angle(angle),
                     speed,
                     radius: props.radius,
+                    bullet_type: props.bullet_type,
+                    anm_entry: props.anm_entry,
+                    sprite_offset: props.sprite_offset,
                     sprite_id: props.sprite_id,
+                    base_sprite_id: props.sprite_id,
                     color: props.color,
                     grazed: false,
                     active: true,
@@ -1557,12 +1737,14 @@ impl CombatWorld {
                     ex_flags: 0,
                     more_flags: props.flags,
                     spawn_delay: 0,
+                    spawn_state,
+                    spawn_timer: 0,
                     state2: 0,
                 };
                 // `SpawnSingleBullet` runs the command list right after the
                 // bullet is initialised.
                 Self::run_bullet_commands(&mut bullet);
-                out.new_bullets.push(bullet);
+                dest.push(bullet);
             }
         }
     }
@@ -1718,21 +1900,133 @@ impl CombatWorld {
         }
     }
 
-    /// `g_EclExInstr[index](enemy, instr)`: the EX instruction table. The
-    /// bullet-internal variants that need sprite slicing, `ScreenEffect`
-    /// shake/pulse, music fades or game-speed changes are not modelled and act
-    /// as explicit no-ops here.
+    /// Registers a playfield flash/pulse (`ScreenEffect::RegisterChain(SCREEN_EFFECT_PULSE, ...)`).
+    fn register_pulse(&mut self, duration: i32, repeats: i32, color: u32) {
+        let dur = duration.max(1);
+        let alpha = ((color >> 24) & 0xff) as u8;
+        self.screen_pulses.push(ScreenPulse {
+            timer: 0,
+            duration: dur,
+            repeats: repeats.max(1),
+            color,
+            alpha,
+        });
+    }
+
+    /// Registers a screen shake (`ScreenEffect::RegisterChain(SCREEN_EFFECT_SHAKE, ...)`).
+    fn register_shake(&mut self, duration: i32, start_amp: f32, end_amp: f32) {
+        self.screen_shakes.push(ScreenShake {
+            timer: 0,
+            duration: duration.max(1),
+            start_amp,
+            end_amp,
+        });
+    }
+
+    /// Advances active screen pulses and shakes (`ScreenEffect::OnUpdate*`).
+    fn update_screen_effects(&mut self) {
+        self.screen_pulses.retain_mut(|p| {
+            let max_alpha = ((p.color >> 24) & 0xff) as f32;
+            if p.timer < p.duration {
+                let a = max_alpha - max_alpha * (p.timer as f32) / (p.duration.max(1) as f32);
+                p.alpha = a.clamp(0.0, 255.0) as u8;
+            } else {
+                p.alpha = 0;
+                p.repeats -= 1;
+                if p.repeats <= 0 {
+                    return false;
+                }
+                p.timer = 0;
+            }
+            p.timer += 1;
+            true
+        });
+
+        self.shake_offset = [0.0, 0.0];
+        let rng = &mut self.rng;
+        let shake_out = &mut self.shake_offset;
+        self.screen_shakes.retain_mut(|s| {
+            s.timer += 1;
+            if s.timer >= s.duration {
+                return false;
+            }
+            let offset = (s.end_amp - s.start_amp) * (s.timer as f32) / (s.duration.max(1) as f32)
+                + s.start_amp;
+            shake_out[0] = match rng.get_random_u16() % 3 {
+                1 => offset,
+                2 => -offset,
+                _ => 0.0,
+            };
+            shake_out[1] = match rng.get_random_u16() % 3 {
+                1 => offset,
+                2 => -offset,
+                _ => 0.0,
+            };
+            true
+        });
+    }
+
+    /// Helper to build a `BulletProps` for EX-spawned bullet patterns.
+    #[allow(clippy::too_many_arguments)]
+    fn ex_bullet_props(
+        mgr: Option<&AnmManager>,
+        bullet_type: i32,
+        sprite_offset: i32,
+        count1: i32,
+        count2: i32,
+        speed1: f32,
+        angle1: f32,
+        angle2: f32,
+        aim_mode: i16,
+        flags: u32,
+    ) -> BulletProps {
+        let (anm_entry, base_sprite_id, _) = bullet_type_layout(bullet_type);
+        let sprite_id = (base_sprite_id + sprite_offset).max(0);
+        let radius = Self::bullet_graze_radius(mgr, bullet_type, anm_entry, sprite_id);
+        let color = match sprite_offset.rem_euclid(4) {
+            0 => 0xffff_6688,
+            1 => 0xff66_bbff,
+            2 => 0xff88_ffaa,
+            _ => 0xffff_ee77,
+        };
+        BulletProps {
+            bullet_type,
+            anm_entry,
+            sprite_offset,
+            sprite_id,
+            radius,
+            color,
+            count1,
+            count2,
+            speed1,
+            speed2: speed1,
+            angle1,
+            angle2,
+            aim_mode,
+            flags,
+            sound_idx: 0,
+            sound_override: 0,
+            commands: [BulletCommand::default(); 6],
+        }
+    }
+
+    /// `g_EclExInstr[index](enemy, instr)`: complete 24-entry EX instruction
+    /// table translated from `some100/th07/src/th07/EnemyEclInstr.cpp`.
+    #[allow(clippy::too_many_arguments)]
     fn apply_ex_ins(
         &mut self,
         uid: u32,
         index: u8,
         args: &[i32; 8],
-        lunatic: bool,
+        difficulty: crate::game::Difficulty,
+        player_x: f32,
+        player_y: f32,
         mgr: Option<&AnmManager>,
     ) {
         let Some(enemy_idx) = self.enemies.iter().position(|x| x.uid == uid) else {
             return;
         };
+        let lunatic = difficulty == crate::game::Difficulty::Lunatic;
         match index {
             0 => {
                 // ExInsSetPosToBoss: copy the boss position/velocity/angle.
@@ -1748,10 +2042,12 @@ impl CombatWorld {
                     e.vx = bvx;
                     e.vy = bvy;
                     e.angle = bang;
+                    e.move_mode = MoveMode::Axis;
                 }
             }
             1 => self.ex_alice_curve(enemy_idx, args[1], lunatic),
-            3 => {}
+            2 => self.ex_turn_bullets_into_other_bullets(enemy_idx, args[1], player_x, player_y, mgr),
+            3 => {} // ExInsNoOp
             4 => self.ex_despawn_large_bullet(enemy_idx, mgr),
             5 => {
                 // ExInsCopyMainBossMovement: adopt the main boss movement.
@@ -1766,6 +2062,43 @@ impl CombatWorld {
                     e.orbit_angle_vel = angle_vel;
                 }
             }
+            6 => self.ex_split_bullets_or_shoot_backwards(args[1], lunatic, player_x, player_y, mgr),
+            7 => self.ex_reflect_bullets_from_lasers(enemy_idx),
+            8 => self.ex_shoot_bullets_along_laser(enemy_idx, difficulty),
+            9 => {
+                // ExInsEffect1eAccel
+                self.register_shake(80, 8.0, 0.0);
+                if let Ok(mut fx) = crate::effect::global_effects().lock() {
+                    fx.modify_effect_1e_acceleration();
+                }
+            }
+            10 => self.ex_youmu_set_game_speed(args[1]),
+            11 => self.ex_youmu_restore_game_speed(),
+            12 => self.ex_burst_large_bullets(enemy_idx, args[1], difficulty, player_x, player_y, mgr),
+            13 => self.ex_youmu_curve_bullets_below(enemy_idx),
+            14 => self.ex_youmu_redirect_bullets_to_player(player_x, player_y),
+            15 => {
+                // ExInsFlashScreen
+                self.register_pulse(args[1].max(1), 1, 0xd0cf_cfff);
+            }
+            16 => self.ex_yuyuko_transform_butterfly_bullets(enemy_idx, player_x, player_y, mgr),
+            17 => self.ex_yuyuko_butterfly_spawn_enemy(enemy_idx, mgr),
+            18 => self.ex_yuyuko_count_butterfly_bullets(enemy_idx),
+            19 => {
+                // ExInsYuyukoFadeOutMusic
+                if let Ok(mut snd) = global_sound().lock() {
+                    snd.fade_out_bgm(3.0);
+                }
+            }
+            20 => {
+                // ExInsYuyukoPlayResurrectionButterflyBgm ("Border of Life")
+                if let Ok(mut snd) = global_sound().lock() {
+                    snd.play_bgm_by_name("th07_14.wav");
+                }
+            }
+            21 => self.ex_burst_large_bullets_2(enemy_idx, args[1], difficulty, player_x, player_y, mgr),
+            22 => self.ex_spawn_bullets_with_dir_change(enemy_idx, player_x, player_y, mgr),
+            23 => self.ex_spawn_bullets_with_dir_change_2(enemy_idx, player_x, player_y, mgr),
             _ => {}
         }
     }
@@ -1780,9 +2113,11 @@ impl CombatWorld {
             .map(|(i, _)| i)
     }
 
-    /// `ExInsAliceCurveBullets`: slow every live bullet of the selected sprite
-    /// offsets and give it one angular-acceleration command.
+    /// `ExInsAliceCurveBullets` (EX 1): slow every live bullet of the selected
+    /// sprite offsets and give it one angular-acceleration command.
     fn ex_alice_curve(&mut self, _enemy_idx: usize, selector: i32, lunatic: bool) {
+        self.register_shake(30, 12.0, 0.0);
+        self.register_pulse(4, 3, 0x80ff_cfcf);
         let duration = if lunatic { 240 } else { 60 };
         let accel = if lunatic { 1.0 / 190.0 } else { 1.0 / 60.0 };
         let rng = &mut self.rng;
@@ -1790,7 +2125,7 @@ impl CombatWorld {
             if !b.active || b.state2 != 0 {
                 continue;
             }
-            let offset = b.sprite_id.rem_euclid(16);
+            let offset = b.sprite_offset;
             if selector == 1 && offset != 8 {
                 continue;
             }
@@ -1822,7 +2157,76 @@ impl CombatWorld {
         }
     }
 
-    /// `ExInsDespawnLargeBulletAndSavePos`: consume the first bullet whose
+    /// `ExInsTurnBulletsIntoOtherBullets` (EX 2): turns nearby `sprite_offset == 2`
+    /// bullets into falling random-angle pairs.
+    fn ex_turn_bullets_into_other_bullets(
+        &mut self,
+        enemy_idx: usize,
+        stage_arg: i32,
+        player_x: f32,
+        player_y: f32,
+        mgr: Option<&AnmManager>,
+    ) {
+        let max_dist = match stage_arg {
+            0 => {
+                self.register_shake(32, 12.0, 0.0);
+                self.register_pulse(4, 1, 0x80cf_cfff);
+                128.0
+            }
+            1 => 192.0,
+            2 => 256.0,
+            _ => 999.0,
+        };
+        let (ex, ey) = (self.enemies[enemy_idx].x, self.enemies[enemy_idx].y);
+        let mul = self.effective_framerate_multiplier;
+        let mut spawned = Vec::new();
+        for b in &mut self.bullets {
+            if !b.active || b.sprite_offset != 2 {
+                continue;
+            }
+            let dist = ((ex - b.x).powi(2) + (ey - b.y).powi(2)).sqrt();
+            if dist < max_dist {
+                let mut props = Self::ex_bullet_props(
+                    mgr,
+                    0,
+                    6,
+                    2,
+                    1,
+                    0.7,
+                    0.0,
+                    -std::f32::consts::PI,
+                    6,
+                    2 | 0x10,
+                );
+                props.commands[0] = BulletCommand {
+                    speed: self.rng.get_random_f32_in_range(0.005) + 0.013,
+                    angle: std::f32::consts::FRAC_PI_2,
+                    duration: 180,
+                    loop_count: 0,
+                    kind: 0x10,
+                    flag: 0,
+                };
+                Self::emit_bullet_props_at(
+                    b.x,
+                    b.y,
+                    &props,
+                    player_x,
+                    player_y,
+                    mul,
+                    &mut self.rng,
+                    &mut spawned,
+                );
+                b.active = false;
+            }
+        }
+        let budget = MAX_BULLETS.saturating_sub(self.bullets.len());
+        if spawned.len() > budget {
+            spawned.truncate(budget);
+        }
+        self.bullets.extend(spawned);
+    }
+
+    /// `ExInsDespawnLargeBulletAndSavePos` (EX 4): consume the first bullet whose
     /// sprite is at least 60px tall, store its position in context float
     /// vars 1/2 and spawn effect 2 there.
     fn ex_despawn_large_bullet(&mut self, enemy_idx: usize, mgr: Option<&AnmManager>) {
@@ -1832,9 +2236,7 @@ impl CombatWorld {
             if !b.active {
                 continue;
             }
-            let tall = mgr
-                .and_then(|m| m.get_entry_sprite("etama.anm", 0, b.sprite_id))
-                .is_some_and(|s| s.height >= 60.0);
+            let tall = Self::bullet_height_px(mgr, b.bullet_type, b.anm_entry, b.sprite_id) >= 60.0;
             if tall {
                 saved = Some((b.x, b.y));
                 b.active = false;
@@ -1856,6 +2258,737 @@ impl CombatWorld {
                 );
             }
         }
+    }
+
+    /// `ExInsSplitBulletsOrShootBackwards` (EX 6): Prismriver / Alice split
+    /// patterns firing 3 backward arrowhead bursts with a 130-frame spawn delay.
+    fn ex_split_bullets_or_shoot_backwards(
+        &mut self,
+        mode: i32,
+        lunatic: bool,
+        player_x: f32,
+        player_y: f32,
+        mgr: Option<&AnmManager>,
+    ) {
+        let mul = self.effective_framerate_multiplier;
+        let mut spawned = Vec::new();
+        for b in &mut self.bullets {
+            if !b.active {
+                continue;
+            }
+            let matched = (mode == 0 && b.sprite_offset == 6)
+                || (mode == 1 && b.sprite_offset == 15)
+                || (mode == 2 && b.sprite_offset == 2);
+            if !matched {
+                continue;
+            }
+            let back_angle = crate::core::zun_math::reduce_angle(b.angle + std::f32::consts::PI);
+            let (count1_first, angle2_first) = if lunatic {
+                (2, std::f32::consts::FRAC_PI_2)
+            } else {
+                (4, std::f32::consts::PI / 6.0)
+            };
+            let (flags_first, flags_rest, offset) = match mode {
+                0 => (0x2002u32, 0x2000u32, 15),
+                1 => {
+                    if lunatic {
+                        (0x2002, 0x2000, 2)
+                    } else {
+                        (2, 0, 2)
+                    }
+                }
+                2 => (2, 0, 10),
+                _ => (2, 0, 15),
+            };
+            let delay_cmd = BulletCommand {
+                speed: 0.0,
+                angle: 0.0,
+                duration: 130,
+                loop_count: 0,
+                kind: 0x2000,
+                flag: 0,
+            };
+
+            let mut props = Self::ex_bullet_props(
+                mgr,
+                6,
+                offset,
+                count1_first,
+                1,
+                b.speed * 1.1,
+                back_angle,
+                angle2_first,
+                1,
+                flags_first,
+            );
+            props.commands[0] = delay_cmd;
+            Self::emit_bullet_props_at(
+                b.x,
+                b.y,
+                &props,
+                player_x,
+                player_y,
+                mul,
+                &mut self.rng,
+                &mut spawned,
+            );
+
+            props.angle2 = std::f32::consts::PI / 3.0;
+            props.flags = flags_rest;
+            props.speed1 = b.speed * 0.7;
+            props.count1 = 2;
+            Self::emit_bullet_props_at(
+                b.x,
+                b.y,
+                &props,
+                player_x,
+                player_y,
+                mul,
+                &mut self.rng,
+                &mut spawned,
+            );
+
+            props.speed1 = b.speed * 0.85;
+            props.count1 = 1;
+            Self::emit_bullet_props_at(
+                b.x,
+                b.y,
+                &props,
+                player_x,
+                player_y,
+                mul,
+                &mut self.rng,
+                &mut spawned,
+            );
+
+            b.active = false;
+        }
+        let budget = MAX_BULLETS.saturating_sub(self.bullets.len());
+        if spawned.len() > budget {
+            spawned.truncate(budget);
+        }
+        self.bullets.extend(spawned);
+    }
+
+    /// `ExInsReflectBulletsFromLasers` (EX 7): reflects bullets crossing an
+    /// active/spawning laser perpendicularly and converts them to shards.
+    fn ex_reflect_bullets_from_lasers(&mut self, enemy_idx: usize) {
+        let timer = self.enemies[enemy_idx].timer;
+        let mul = self.effective_framerate_multiplier;
+        let (shard_entry, shard_base, _) = bullet_type_layout(5);
+        for (i, laser) in self.lasers.iter().enumerate() {
+            if !laser.active || laser.state == LaserState::Despawning {
+                continue;
+            }
+            if timer % 2 != i as i32 {
+                continue;
+            }
+            let size = [laser.end_offset - laser.start_offset, laser.width];
+            let center = [
+                (laser.end_offset - laser.start_offset) * 0.5 + laser.start_offset + laser.x,
+                laser.y,
+            ];
+            let (sine, cosine) = laser.angle.sin_cos();
+            for b in &mut self.bullets {
+                if !b.active {
+                    continue;
+                }
+                if !is_point_in_rotated_rect(
+                    [b.x, b.y],
+                    center,
+                    size,
+                    [laser.x, laser.y],
+                    sine,
+                    cosine,
+                ) {
+                    continue;
+                }
+                if b.state2 > 0 {
+                    b.state2 -= 1;
+                }
+                if b.state2 == 0 {
+                    if b.speed > 0.5 {
+                        b.speed -= 0.1;
+                    }
+                    let dot = cosine * b.vy + sine * b.vx;
+                    let delta = if dot >= 0.0 {
+                        std::f32::consts::FRAC_PI_2
+                    } else {
+                        -std::f32::consts::FRAC_PI_2
+                    };
+                    b.angle = crate::core::zun_math::reduce_angle(laser.angle + delta);
+                    b.vx = b.angle.cos() * b.speed * mul;
+                    b.vy = b.angle.sin() * b.speed * mul;
+                    b.state2 = 10;
+                    b.bullet_type = 5;
+                    b.anm_entry = shard_entry;
+                    b.sprite_id = (shard_base + b.sprite_offset).max(0);
+                    b.base_sprite_id = b.sprite_id;
+                }
+            }
+        }
+    }
+
+    /// `ExInsShootBulletsAlongLaser` (EX 8): redirects bullets touching a laser
+    /// perpendicular to its axis, randomises speed by difficulty, and swaps to shards.
+    fn ex_shoot_bullets_along_laser(
+        &mut self,
+        enemy_idx: usize,
+        difficulty: crate::game::Difficulty,
+    ) {
+        let timer = self.enemies[enemy_idx].timer;
+        let hard_plus = (difficulty as u8) >= (crate::game::Difficulty::Hard as u8);
+        let (shard_entry, shard_base, _) = bullet_type_layout(5);
+        for (i, laser) in self.lasers.iter().enumerate() {
+            if !laser.active || laser.state == LaserState::Despawning {
+                continue;
+            }
+            if timer % 3 != (i as i32) % 3 {
+                continue;
+            }
+            let size = [laser.end_offset - laser.start_offset, laser.width * 1.5];
+            let center = [
+                (laser.end_offset - laser.start_offset) * 0.5 + laser.start_offset + laser.x,
+                laser.y,
+            ];
+            let (sine, cosine) = laser.angle.sin_cos();
+            let dir_x = -sine;
+            let dir_y = cosine;
+            for b in &mut self.bullets {
+                if !b.active || b.state2 == (i as i32) + 1 || b.state2 < 0 {
+                    continue;
+                }
+                if !is_point_in_rotated_rect(
+                    [b.x, b.y],
+                    center,
+                    size,
+                    [laser.x, laser.y],
+                    sine,
+                    cosine,
+                ) {
+                    continue;
+                }
+                if hard_plus {
+                    b.speed *= self.rng.get_random_f32_in_range(0.4) + 0.8;
+                } else {
+                    b.speed *= self.rng.get_random_f32_in_range(0.3) + 0.7;
+                }
+                let dot = dir_x * b.vx + dir_y * b.vy;
+                let (nx, ny) = if dot >= 0.0 {
+                    (dir_x, dir_y)
+                } else {
+                    (-dir_x, -dir_y)
+                };
+                b.angle = ny.atan2(nx);
+                b.vx = b.angle.cos() * b.speed;
+                b.vy = b.angle.sin() * b.speed;
+                b.bullet_type = 5;
+                b.anm_entry = shard_entry;
+                b.sprite_id = (shard_base + b.sprite_offset).max(0);
+                b.base_sprite_id = b.sprite_id;
+                b.state2 = if hard_plus { (i as i32) + 1 } else { -1 };
+            }
+        }
+    }
+
+    /// `ExInsYoumuSetGameSpeed` (EX 10): slows bullets by `1 / divisor` and turns
+    /// arrowhead bullets (`96..=111`) white (`111`).
+    fn ex_youmu_set_game_speed(&mut self, divisor: i32) {
+        let denom = divisor.max(1) as f32;
+        self.effective_framerate_multiplier = 1.0 / denom;
+        let mul = self.effective_framerate_multiplier;
+        for b in &mut self.bullets {
+            if !b.active {
+                continue;
+            }
+            b.vx *= mul;
+            b.vy *= mul;
+            b.base_sprite_id = b.sprite_id;
+            if b.anm_entry == 0 && (96..=111).contains(&b.sprite_id) {
+                b.sprite_id = 111;
+            }
+        }
+    }
+
+    /// `ExInsYoumuRestoreGameSpeed` (EX 11): restores bullet speeds and arrowhead
+    /// colours after Youmu's slow-motion slash.
+    fn ex_youmu_restore_game_speed(&mut self) {
+        let inv = 1.0 / self.effective_framerate_multiplier.max(1e-4);
+        for b in &mut self.bullets {
+            if !b.active {
+                continue;
+            }
+            b.vx *= inv;
+            b.vy *= inv;
+            if b.anm_entry == 0 && (96..=111).contains(&b.sprite_id) {
+                b.sprite_id = b.base_sprite_id;
+            }
+        }
+        self.effective_framerate_multiplier = 1.0;
+    }
+
+    /// `ExInsBurstLargeBullets` (EX 12): shatters large bullets near the enemy's
+    /// Y coordinate into accelerating fragments.
+    fn ex_burst_large_bullets(
+        &mut self,
+        enemy_idx: usize,
+        dir_arg: i32,
+        difficulty: crate::game::Difficulty,
+        player_x: f32,
+        player_y: f32,
+        mgr: Option<&AnmManager>,
+    ) {
+        self.register_pulse(8, 1, 0x50cf_cfff);
+        let num_bullets = match difficulty {
+            crate::game::Difficulty::Easy => 10,
+            crate::game::Difficulty::Normal => 18,
+            crate::game::Difficulty::Hard => 22,
+            _ => 25,
+        };
+        let band = if (difficulty as u8) < (crate::game::Difficulty::Hard as u8) {
+            64.0
+        } else {
+            48.0
+        };
+        let ey = self.enemies[enemy_idx].y;
+        let mul = self.effective_framerate_multiplier;
+        let pi = std::f32::consts::PI;
+        let mut spawned = Vec::new();
+        for b in &mut self.bullets {
+            if !b.active {
+                continue;
+            }
+            let h = Self::bullet_height_px(mgr, b.bullet_type, b.anm_entry, b.sprite_id);
+            if h > 48.0 && b.y > ey - band && b.y < ey + band {
+                for j in 0..num_bullets {
+                    let ox = b.x + self.rng.get_random_f32_in_range(32.0) - 16.0;
+                    let oy = b.y + self.rng.get_random_f32_in_range(32.0) - 16.0;
+                    let (btype, boff) = match self.rng.get_random_u16() % 3 {
+                        0 => (0, 2),
+                        1 => (3, 2),
+                        _ => (7, 1),
+                    };
+                    let angle1 = if dir_arg == 0 {
+                        self.rng.get_random_f32_in_range(1.5 * pi) - pi * 0.5
+                    } else {
+                        crate::core::zun_math::reduce_angle(
+                            self.rng.get_random_f32_in_range(1.5 * pi) + pi * 0.25,
+                        )
+                    };
+                    let flags = if (j & 1) != 0 { 2 | 0x20 } else { 0x20 };
+                    let mut props = Self::ex_bullet_props(
+                        mgr, btype, boff, 1, 1, 0.1, angle1, 0.0, 1, flags,
+                    );
+                    props.commands[0] = BulletCommand {
+                        speed: self.rng.get_random_f32_in_range(0.008) + 0.01,
+                        angle: 0.0,
+                        duration: 100,
+                        loop_count: 0,
+                        kind: 0x20,
+                        flag: 0,
+                    };
+                    Self::emit_bullet_props_at(
+                        ox,
+                        oy,
+                        &props,
+                        player_x,
+                        player_y,
+                        mul,
+                        &mut self.rng,
+                        &mut spawned,
+                    );
+                }
+                b.active = false;
+            }
+        }
+        let budget = MAX_BULLETS.saturating_sub(self.bullets.len());
+        if spawned.len() > budget {
+            spawned.truncate(budget);
+        }
+        self.bullets.extend(spawned);
+    }
+
+    /// `ExInsYoumuCurveBulletsBelow` (EX 13): curves `state2 == 0` bullets in a
+    /// vertical strip directly below the enemy.
+    fn ex_youmu_curve_bullets_below(&mut self, enemy_idx: usize) {
+        let (ex, ey) = (self.enemies[enemy_idx].x, self.enemies[enemy_idx].y);
+        let pi = std::f32::consts::PI;
+        for (i, b) in self.bullets.iter_mut().enumerate() {
+            if !b.active {
+                continue;
+            }
+            if b.state2 == 0
+                && b.y > ey
+                && (b.y - PLAYFIELD_Y) < 352.0
+                && b.x > ex - 16.0
+                && b.x < ex + 16.0
+            {
+                let ang_vel = if (i & 1) != 0 {
+                    pi / 60.0
+                } else {
+                    -pi / 60.0
+                };
+                b.commands[0] = BulletCommand {
+                    speed: -b.speed / 180.0,
+                    angle: ang_vel,
+                    duration: 160,
+                    loop_count: 0,
+                    kind: 0x20,
+                    flag: 0,
+                };
+                b.more_flags |= 0x20;
+                b.cur_cmd = 0;
+                b.state2 = 1;
+            }
+        }
+    }
+
+    /// `ExInsYoumuRedirectBulletsToPlayer` (EX 14): accelerates all `state2 == 1`
+    /// bullets directly toward the player.
+    fn ex_youmu_redirect_bullets_to_player(&mut self, player_x: f32, player_y: f32) {
+        self.register_pulse(16, 1, 0x50cf_cfff);
+        for b in &mut self.bullets {
+            if !b.active || b.state2 != 1 {
+                continue;
+            }
+            let ang = (player_y - b.y).atan2(player_x - b.x);
+            b.commands[0] = BulletCommand {
+                speed: 2.0 / 75.0,
+                angle: ang,
+                duration: 90,
+                loop_count: 0,
+                kind: 0x10,
+                flag: 0,
+            };
+            b.commands[1] = BulletCommand::default();
+            b.more_flags |= 0x10;
+            b.cur_cmd = 0;
+            b.state2 = 2;
+        }
+    }
+
+    /// `ExInsYuyukoTransformButterflyBullets` (EX 16): spawns a 5-way backward
+    /// spread from every live butterfly bullet (`120..=127`).
+    fn ex_yuyuko_transform_butterfly_bullets(
+        &mut self,
+        enemy_idx: usize,
+        player_x: f32,
+        player_y: f32,
+        mgr: Option<&AnmManager>,
+    ) {
+        let speed1 = self.enemies[enemy_idx].vars_f[1];
+        let mul = self.effective_framerate_multiplier;
+        let mut spawned = Vec::new();
+        for b in &self.bullets {
+            if !b.active || b.state2 != 0 {
+                continue;
+            }
+            if b.anm_entry == 0 && (120..=127).contains(&b.sprite_id) {
+                let props = Self::ex_bullet_props(
+                    mgr,
+                    0,
+                    6,
+                    5,
+                    1,
+                    speed1,
+                    crate::core::zun_math::reduce_angle(b.angle + std::f32::consts::PI),
+                    std::f32::consts::PI / 8.0,
+                    1,
+                    2,
+                );
+                Self::emit_bullet_props_at(
+                    b.x,
+                    b.y,
+                    &props,
+                    player_x,
+                    player_y,
+                    mul,
+                    &mut self.rng,
+                    &mut spawned,
+                );
+            }
+        }
+        let budget = MAX_BULLETS.saturating_sub(self.bullets.len());
+        if spawned.len() > budget {
+            spawned.truncate(budget);
+        }
+        self.bullets.extend(spawned);
+    }
+
+    /// `ExInsYuyukoButterflySpawnEnemy` (EX 17): turns light-blue butterflies
+    /// (`124`) into child enemies running `sub_id + 1` and clears other butterflies.
+    fn ex_yuyuko_butterfly_spawn_enemy(&mut self, enemy_idx: usize, mgr: Option<&AnmManager>) {
+        self.register_pulse(12, 1, 0x80cf_cfff);
+        let (next_sub, vars_i, vars_f, vars_i3, vars_f3) = {
+            let e = &self.enemies[enemy_idx];
+            (
+                e.sub_id.unwrap_or(0) + 1,
+                e.vars_i,
+                e.vars_f,
+                e.vars_i3,
+                e.vars_f3,
+            )
+        };
+        let mut angle_offset = -std::f32::consts::PI;
+        let mut to_spawn = Vec::new();
+        for b in &mut self.bullets {
+            if !b.active {
+                continue;
+            }
+            if b.state2 == 0 && b.anm_entry == 0 && b.sprite_id == 124 {
+                let mut child_f = vars_f;
+                child_f[0] = b.angle;
+                child_f[7] = angle_offset;
+                angle_offset += std::f32::consts::FRAC_PI_4;
+                to_spawn.push((b.x, b.y, child_f));
+                b.active = false;
+            } else if b.anm_entry == 0 && (120..=127).contains(&b.sprite_id) {
+                b.active = false;
+            }
+        }
+        for (bx, by, child_f) in to_spawn {
+            let mut child = Self::make_enemy(
+                &self.enm_anm,
+                mgr,
+                next_sub,
+                bx,
+                by,
+                1,
+                -2,
+                10,
+            );
+            child.vars_i = vars_i;
+            child.vars_f = child_f;
+            child.vars_i3 = vars_i3;
+            child.vars_f3 = vars_f3;
+            child.ecl_globals = self.ecl_globals.clone();
+            self.enemies.push(child);
+        }
+    }
+
+    /// `ExInsYuyukoCountButterflyBullets` (EX 18): counts active light-blue
+    /// butterfly bullets (`124`) into `enemy.vars_i[0]`.
+    fn ex_yuyuko_count_butterfly_bullets(&mut self, enemy_idx: usize) {
+        let count = self
+            .bullets
+            .iter()
+            .filter(|b| b.active && b.state2 == 0 && b.anm_entry == 0 && b.sprite_id == 124)
+            .count() as i32;
+        self.enemies[enemy_idx].vars_i[0] = count;
+    }
+
+    /// `ExInsBurstLargeBullets2` (EX 21): shatters large bullets within
+    /// `128` (Hard) / `180` px vertically into 15 accelerating fragments.
+    fn ex_burst_large_bullets_2(
+        &mut self,
+        enemy_idx: usize,
+        dir_arg: i32,
+        difficulty: crate::game::Difficulty,
+        player_x: f32,
+        player_y: f32,
+        mgr: Option<&AnmManager>,
+    ) {
+        self.register_pulse(8, 1, 0x50cf_cfff);
+        let trigger_h = if difficulty == crate::game::Difficulty::Hard {
+            128.0
+        } else {
+            180.0
+        };
+        let ey = self.enemies[enemy_idx].y;
+        let mul = self.effective_framerate_multiplier;
+        let pi = std::f32::consts::PI;
+        let mut spawned = Vec::new();
+        for b in &mut self.bullets {
+            if !b.active {
+                continue;
+            }
+            let h = Self::bullet_height_px(mgr, b.bullet_type, b.anm_entry, b.sprite_id);
+            if h > 48.0 && ey - trigger_h < b.y && b.y < ey + trigger_h {
+                for _ in 0..15 {
+                    let ox = b.x + self.rng.get_random_f32_in_range(32.0) - 16.0;
+                    let oy = b.y + self.rng.get_random_f32_in_range(32.0) - 16.0;
+                    let (btype, boff) = match self.rng.get_random_u16() % 3 {
+                        0 => (0, 4),
+                        1 => (3, 4),
+                        _ => (7, 2),
+                    };
+                    let angle1 = if dir_arg == 0 {
+                        self.rng.get_random_f32_in_range(1.5 * pi) - pi * 0.5
+                    } else {
+                        crate::core::zun_math::reduce_angle(
+                            self.rng.get_random_f32_in_range(1.5 * pi) + pi * 0.25,
+                        )
+                    };
+                    let mut props = Self::ex_bullet_props(
+                        mgr, btype, boff, 1, 1, 0.1, angle1, 0.0, 1, 0x20,
+                    );
+                    props.commands[0] = BulletCommand {
+                        speed: self.rng.get_random_f32_in_range(0.008) + 0.01,
+                        angle: 0.0,
+                        duration: 100,
+                        loop_count: 0,
+                        kind: 0x20,
+                        flag: 0,
+                    };
+                    Self::emit_bullet_props_at(
+                        ox,
+                        oy,
+                        &props,
+                        player_x,
+                        player_y,
+                        mul,
+                        &mut self.rng,
+                        &mut spawned,
+                    );
+                }
+                b.active = false;
+            }
+        }
+        let budget = MAX_BULLETS.saturating_sub(self.bullets.len());
+        if spawned.len() > budget {
+            spawned.truncate(budget);
+        }
+        self.bullets.extend(spawned);
+    }
+
+    /// `ExInsSpawnBulletsWithDirChange` (EX 22): Ran / Yukari orb emitters
+    /// spawning aimed dir-change bullets from large orbs (`y < 320`, `h > 60`).
+    fn ex_spawn_bullets_with_dir_change(
+        &mut self,
+        enemy_idx: usize,
+        player_x: f32,
+        player_y: f32,
+        mgr: Option<&AnmManager>,
+    ) {
+        let timer = self.enemies[enemy_idx].timer;
+        if timer % 3 == 0 {
+            return;
+        }
+        let timer_mod_2 = timer % 2;
+        let mul = self.effective_framerate_multiplier;
+        let mut spawned = Vec::new();
+        for b in &self.bullets {
+            if !b.active || (b.ex_flags & 0x40) != 0 || (b.y - PLAYFIELD_Y) >= 320.0 {
+                continue;
+            }
+            let h = Self::bullet_height_px(mgr, b.bullet_type, b.anm_entry, b.sprite_id);
+            if h <= 60.0 {
+                continue;
+            }
+            let btype = if timer_mod_2 != 0 { 1 } else { 3 };
+            let boff = if b.sprite_offset == 1 { 6 } else { 2 };
+            let angle1 = self.rng.get_random_f32_in_range(std::f32::consts::TAU)
+                - std::f32::consts::PI;
+            let speed1 = if timer_mod_2 != 0 { 1.2 } else { 0.8 };
+            let count1 = if timer_mod_2 != 0 { 1 } else { 2 };
+            let flags = if timer_mod_2 != 0 { 0x208 | 0x80 } else { 0x208 };
+            let mut props = Self::ex_bullet_props(
+                mgr,
+                btype,
+                boff,
+                count1,
+                1,
+                speed1,
+                angle1,
+                -std::f32::consts::PI,
+                3,
+                flags,
+            );
+            if timer_mod_2 != 0 {
+                props.commands[0] = BulletCommand {
+                    speed: 0.0,
+                    angle: 3.1,
+                    duration: 60,
+                    loop_count: 1,
+                    kind: 0x80,
+                    flag: 0,
+                };
+            }
+            Self::emit_bullet_props_at(
+                b.x,
+                b.y,
+                &props,
+                player_x,
+                player_y,
+                mul,
+                &mut self.rng,
+                &mut spawned,
+            );
+        }
+        let budget = MAX_BULLETS.saturating_sub(self.bullets.len());
+        if spawned.len() > budget {
+            spawned.truncate(budget);
+        }
+        self.bullets.extend(spawned);
+    }
+
+    /// `ExInsSpawnBulletsWithDirChange2` (EX 23): Phantasm Yukari variant of EX 22.
+    fn ex_spawn_bullets_with_dir_change_2(
+        &mut self,
+        enemy_idx: usize,
+        player_x: f32,
+        player_y: f32,
+        mgr: Option<&AnmManager>,
+    ) {
+        let timer = self.enemies[enemy_idx].timer;
+        if timer % 3 == 2 {
+            return;
+        }
+        let timer_mod_3 = timer % 3;
+        let mul = self.effective_framerate_multiplier;
+        let mut spawned = Vec::new();
+        for b in &self.bullets {
+            if !b.active || (b.ex_flags & 0x40) != 0 || (b.y - PLAYFIELD_Y) >= 320.0 {
+                continue;
+            }
+            let h = Self::bullet_height_px(mgr, b.bullet_type, b.anm_entry, b.sprite_id);
+            if h <= 60.0 {
+                continue;
+            }
+            let btype = if timer_mod_3 != 0 { 1 } else { 3 };
+            let boff = if b.sprite_offset == 2 { 10 } else { 13 };
+            let angle1 = self.rng.get_random_f32_in_range(std::f32::consts::TAU)
+                - std::f32::consts::PI;
+            let speed1 = if timer_mod_3 != 0 { 1.2 } else { 0.8 };
+            let flags = if timer_mod_3 != 0 { 0x208 | 0x80 } else { 0x208 };
+            let mut props = Self::ex_bullet_props(
+                mgr,
+                btype,
+                boff,
+                1,
+                1,
+                speed1,
+                angle1,
+                -std::f32::consts::PI,
+                3,
+                flags,
+            );
+            if timer_mod_3 != 0 {
+                props.commands[0] = BulletCommand {
+                    speed: 0.0,
+                    angle: 2.9,
+                    duration: 40,
+                    loop_count: 1,
+                    kind: 0x80,
+                    flag: 0,
+                };
+            }
+            Self::emit_bullet_props_at(
+                b.x,
+                b.y,
+                &props,
+                player_x,
+                player_y,
+                mul,
+                &mut self.rng,
+                &mut spawned,
+            );
+        }
+        let budget = MAX_BULLETS.saturating_sub(self.bullets.len());
+        if spawned.len() > budget {
+            spawned.truncate(budget);
+        }
+        self.bullets.extend(spawned);
     }
 
     /// `Enemy::UpdateEffects`: keeps the owned effects attached to the enemy.
@@ -1890,9 +3023,8 @@ impl CombatWorld {
             return;
         }
         if let Ok(mut fx) = crate::effect::global_effects().lock() {
-            for i in 0..e.effects_num {
-                let Some(slot) = e.effects[i] else { continue };
-                if let Some(effect) = fx.effect_mut(slot) {
+            for slot in e.effects.iter().take(e.effects_num).flatten() {
+                if let Some(effect) = fx.effect_mut(*slot) {
                     effect.is_fading_out = true;
                 }
             }
@@ -2096,12 +3228,12 @@ impl CombatWorld {
                 }
                 10 => {
                     let var = ins.arg_i32(0);
-                    let v = if rng.get_random_u16() % 2 == 0 { 1 } else { -1 };
+                    let v = if rng.get_random_u16().is_multiple_of(2) { 1 } else { -1 };
                     Self::set_int_var(e, var, v);
                 }
                 11 => {
                     let var = ins.arg_i32(0);
-                    let v = if rng.get_random_u16() % 2 == 0 { 1.0 } else { -1.0 };
+                    let v = if rng.get_random_u16().is_multiple_of(2) { 1.0 } else { -1.0 };
                     Self::set_float_var(e, var, v);
                 }
                 12..=16 => {
@@ -2410,7 +3542,7 @@ impl CombatWorld {
                         }
                     }
                     if e.upper_move_limit[0] - 96.0 < e.x {
-                        if exit_angle < PI / 2.0 && exit_angle >= 0.0 {
+                        if (0.0..PI / 2.0).contains(&exit_angle) {
                             exit_angle = PI - e.angle;
                         } else if exit_angle > -PI / 2.0 && exit_angle <= 0.0 {
                             exit_angle = -PI - exit_angle;
@@ -3436,11 +4568,12 @@ impl CombatWorld {
 
         if !out.ex_requests.is_empty() {
             let requests = std::mem::take(&mut out.ex_requests);
-            let lunatic = state.difficulty as u8 == 3;
+            let difficulty = state.difficulty;
             for (uid, index, args) in requests {
-                self.apply_ex_ins(uid, index, &args, lunatic, mgr);
+                self.apply_ex_ins(uid, index, &args, difficulty, player.x, player.y, mgr);
             }
         }
+        self.update_screen_effects();
 
         if let Some(spawn_items) = out.clear_bullets {
             if spawn_items {
@@ -3657,6 +4790,41 @@ impl CombatWorld {
         for b in &mut self.bullets {
             if !b.active {
                 continue;
+            }
+            // Spawning animation states (`flags & 2 / 4 / 8`): advance at
+            // fractional speed without colliding until the spawn effect ends.
+            match b.spawn_state {
+                BulletSpawnState::SpawningFast => {
+                    b.x += b.vx / 2.0;
+                    b.y += b.vy / 2.0;
+                    b.spawn_timer += 1;
+                    if b.spawn_timer >= 8 {
+                        b.spawn_state = BulletSpawnState::Normal;
+                        b.spawn_timer = 0;
+                    }
+                    continue;
+                }
+                BulletSpawnState::SpawningNormal => {
+                    b.x += b.vx / 2.5;
+                    b.y += b.vy / 2.5;
+                    b.spawn_timer += 1;
+                    if b.spawn_timer >= 12 {
+                        b.spawn_state = BulletSpawnState::Normal;
+                        b.spawn_timer = 0;
+                    }
+                    continue;
+                }
+                BulletSpawnState::SpawningSlow => {
+                    b.x += b.vx / 3.0;
+                    b.y += b.vy / 3.0;
+                    b.spawn_timer += 1;
+                    if b.spawn_timer >= 16 {
+                        b.spawn_state = BulletSpawnState::Normal;
+                        b.spawn_timer = 0;
+                    }
+                    continue;
+                }
+                BulletSpawnState::Normal => {}
             }
             // Per-bullet commands (`ECL_INIT_BULLET_CMD`): activate the next
             // pending command, then run whichever handlers are active.
@@ -4014,15 +5182,48 @@ impl CombatWorld {
             }
         }
 
+        let (shx, shy) = (self.shake_offset[0], self.shake_offset[1]);
         for b in &self.bullets {
             let rot = b.angle + std::f32::consts::FRAC_PI_2;
+            let (scale, additive) = match b.spawn_state {
+                BulletSpawnState::Normal => (1.0f32, false),
+                BulletSpawnState::SpawningFast => {
+                    (2.2 - 1.2 * (b.spawn_timer as f32 / 8.0), true)
+                }
+                BulletSpawnState::SpawningNormal => {
+                    (2.4 - 1.4 * (b.spawn_timer as f32 / 12.0), true)
+                }
+                BulletSpawnState::SpawningSlow => {
+                    (2.6 - 1.6 * (b.spawn_timer as f32 / 16.0), true)
+                }
+            };
             let drew = anm_guard.as_ref().is_some_and(|anm| {
-                anm.draw_entry_sprite("etama.anm", 0, b.sprite_id, b.x, b.y, 1.0, 1.0, rot, 0xffff_ffff, false)
+                anm.draw_entry_sprite(
+                    "etama.anm",
+                    b.anm_entry,
+                    b.sprite_id,
+                    b.x + shx,
+                    b.y + shy,
+                    scale,
+                    scale,
+                    rot,
+                    0xffff_ffff,
+                    additive,
+                )
             });
             if !drew {
-                let d = b.radius * 2.0;
-                draw_solid_rect(b.x - b.radius, b.y - b.radius, d, d, b.color, true);
-                draw_solid_rect(b.x - 2.0, b.y - 2.0, 4.0, 4.0, 0xffff_ffff, true);
+                let r = b.radius * scale;
+                let d = r * 2.0;
+                draw_solid_rect(b.x + shx - r, b.y + shy - r, d, d, b.color, true);
+                draw_solid_rect(b.x + shx - 2.0, b.y + shy - 2.0, 4.0, 4.0, 0xffff_ffff, true);
+            }
+        }
+
+        // Playfield pulse overlays (`ScreenEffect::OnDrawPlayAreaPulseColor`).
+        for p in &self.screen_pulses {
+            if p.alpha > 0 {
+                let col = (u32::from(p.alpha) << 24) | (p.color & 0x00ff_ffff);
+                draw_solid_rect(PLAYFIELD_X, PLAYFIELD_Y, PLAYFIELD_W, PLAYFIELD_H, col, false);
             }
         }
     }
@@ -4721,7 +5922,11 @@ mod tests {
             angle: 0.0,
             speed: 2.0,
             radius: 4.0,
+            bullet_type: 0,
+            anm_entry: 0,
+            sprite_offset: 2,
             sprite_id: 2,
+            base_sprite_id: 2,
             color: 0xffff_ffff,
             grazed: false,
             active: true,
@@ -4731,6 +5936,8 @@ mod tests {
             ex_flags: 0,
             more_flags: 0,
             spawn_delay: 0,
+            spawn_state: BulletSpawnState::Normal,
+            spawn_timer: 0,
             state2: 0,
         });
 
@@ -5494,5 +6701,229 @@ mod tests {
         world.update(&mut player, &mut state, false, false);
         assert_eq!(world.enemies[0].vars_i[0], 0, "the ECL script must not run");
         assert_eq!(world.enemies[0].timer, 0, "the timer increment is undone");
+    }
+
+    fn make_test_bullet(
+        bullet_type: i32,
+        sprite_offset: i32,
+        x: f32,
+        y: f32,
+        angle: f32,
+        speed: f32,
+    ) -> EnemyBullet {
+        let (anm_entry, base, _) = bullet_type_layout(bullet_type);
+        let sprite_id = base + sprite_offset;
+        EnemyBullet {
+            x,
+            y,
+            vx: angle.cos() * speed,
+            vy: angle.sin() * speed,
+            angle,
+            speed,
+            radius: 6.0,
+            bullet_type,
+            anm_entry,
+            sprite_offset,
+            sprite_id,
+            base_sprite_id: sprite_id,
+            color: 0xffff_ffff,
+            grazed: false,
+            active: true,
+            commands: [BulletCommand::default(); 6],
+            cmd_states: [BulletCmdState::default(); 5],
+            cur_cmd: 0,
+            ex_flags: 0,
+            more_flags: 0,
+            spawn_delay: 0,
+            spawn_state: BulletSpawnState::Normal,
+            spawn_timer: 0,
+            state2: 0,
+        }
+    }
+
+    #[test]
+    fn ex_turn_bullets_and_split_backwards_replace_matching_bullets() {
+        // EX 2: turns nearby sprite_offset == 2 bullets into 2 new bullets + shake/pulse
+        let mut world = world_with_sub(vec![ins(121, 0, 0, &[2, 0])]);
+        let mut e = enemy_running(0);
+        e.x = PLAYFIELD_X + 192.0;
+        e.y = PLAYFIELD_Y + 150.0;
+        world.enemies.push(e);
+        world
+            .bullets
+            .push(make_test_bullet(1, 2, PLAYFIELD_X + 200.0, PLAYFIELD_Y + 150.0, 0.0, 1.0));
+        let mut player = Player::new(ShotType::ReimuA);
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(world.bullets.len(), 2, "EX 2 replaces 1 bullet with 2");
+        assert!(!world.screen_pulses.is_empty(), "EX 2(0) registers a pulse");
+
+        // EX 6: mode 0 matches sprite_offset == 6 and spawns 4 + 2 + 1 = 7 bullets on Normal
+        let mut world2 = world_with_sub(vec![ins(121, 0, 0, &[6, 0])]);
+        world2.enemies.push(enemy_running(0));
+        world2
+            .bullets
+            .push(make_test_bullet(3, 6, PLAYFIELD_X + 180.0, PLAYFIELD_Y + 180.0, 0.0, 2.0));
+        world2.update(&mut player, &mut state, false, false);
+        assert_eq!(world2.bullets.len(), 7, "EX 6(0) spawns 7 backward bullets on Normal");
+    }
+
+    #[test]
+    fn ex_youmu_game_speed_and_curve_redirect() {
+        let mut world = world_with_sub(vec![
+            ins(121, 0, 0, &[10, 4]),  // YoumuSetGameSpeed(4)
+            ins(121, 1, 12, &[11, 1]), // YoumuRestoreGameSpeed
+        ]);
+        world.enemies.push(enemy_running(0));
+        // Arrowhead bullet (type 6, offset 2 -> sprite_id 98)
+        world
+            .bullets
+            .push(make_test_bullet(6, 2, PLAYFIELD_X + 192.0, PLAYFIELD_Y + 150.0, 0.0, 4.0));
+        let mut player = Player::new(ShotType::ReimuA);
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+        assert!((world.effective_framerate_multiplier - 0.25).abs() < 1e-5);
+        assert_eq!(world.bullets[0].sprite_id, 111, "arrowheads turn white during slow-mo");
+        assert!((world.bullets[0].vx - 1.0).abs() < 1e-5);
+
+        world.update(&mut player, &mut state, false, false);
+        assert!((world.effective_framerate_multiplier - 1.0).abs() < 1e-5);
+        assert_eq!(world.bullets[0].sprite_id, 98, "arrowheads restore original sprite");
+        assert!((world.bullets[0].vx - 4.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn ex_yuyuko_butterflies_count_transform_and_spawn_enemies() {
+        // EX 18 counts light-blue butterflies (type 8, offset 4 -> sprite_id 124),
+        // EX 17 turns them into enemies running sub_id + 1 and clears other butterflies.
+        let mut world = world_with_subs(vec![
+            vec![
+                ins(121, 0, 0, &[18, 0]),
+                ins(121, 1, 12, &[17, 0]),
+            ],
+            vec![],
+        ]);
+        world.enemies.push(enemy_running(0));
+        world.bullets.push(make_test_bullet(
+            8,
+            4,
+            PLAYFIELD_X + 150.0,
+            PLAYFIELD_Y + 120.0,
+            0.5,
+            1.0,
+        ));
+        world.bullets.push(make_test_bullet(
+            8,
+            1,
+            PLAYFIELD_X + 200.0,
+            PLAYFIELD_Y + 120.0,
+            0.0,
+            1.0,
+        ));
+        let mut player = Player::new(ShotType::ReimuA);
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(world.enemies[0].vars_i[0], 1, "EX 18 counted 1 lblue butterfly");
+
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(world.bullets.len(), 0, "EX 17 clears all butterfly bullets");
+        assert_eq!(world.enemies.len(), 2, "EX 17 spawned 1 child enemy from the lblue butterfly");
+        assert_eq!(world.enemies[1].sub_id, Some(1));
+        assert!((world.enemies[1].vars_f[0] - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn ex_laser_reflection_and_large_bullet_burst() {
+        // EX 7 reflects bullet crossing laser[0] into shard (type 5)
+        let mut world = world_with_sub(vec![ins(121, 0, 0, &[7, 0])]);
+        let mut e = enemy_running(0);
+        e.timer = 1; // incremented to 2 -> 2 % 2 == 0 matches laser 0
+        world.enemies.push(e);
+        world.lasers.push(EnemyLaser {
+            id: 1,
+            x: PLAYFIELD_X + 100.0,
+            y: PLAYFIELD_Y + 150.0,
+            angle: 0.0,
+            speed: 0.0,
+            start_offset: 0.0,
+            end_offset: 120.0,
+            start_length: 120.0,
+            width: 24.0,
+            target_width: 24.0,
+            timer: 0,
+            start_time: 0,
+            duration: 100,
+            end_time: 10,
+            hitbox_start_time: 0,
+            hitbox_end_time: 100,
+            flags: 0,
+            hide_warning: 0,
+            state: LaserState::Active,
+            color: 0xffff_ffff,
+            grazed: false,
+            active: true,
+        });
+        world.bullets.push(make_test_bullet(
+            1,
+            3,
+            PLAYFIELD_X + 150.0,
+            PLAYFIELD_Y + 150.0,
+            0.2,
+            2.0,
+        ));
+        let mut player = Player::new(ShotType::ReimuA);
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(world.bullets[0].bullet_type, 5, "EX 7 converts reflected bullet to shard");
+        assert_eq!(world.bullets[0].state2, 10);
+
+        // EX 12 bursts large bubble bullet (type 10, height 64 > 48) into 18 bullets on Normal
+        let mut world2 = world_with_sub(vec![ins(121, 0, 0, &[12, 0])]);
+        let mut e2 = enemy_running(0);
+        e2.y = PLAYFIELD_Y + 150.0;
+        world2.enemies.push(e2);
+        world2.bullets.push(make_test_bullet(
+            10,
+            0,
+            PLAYFIELD_X + 180.0,
+            PLAYFIELD_Y + 150.0,
+            0.0,
+            1.0,
+        ));
+        world2.update(&mut player, &mut state, false, false);
+        assert_eq!(world2.bullets.len(), 18, "EX 12 shatters large bullet into 18 on Normal");
+    }
+
+    #[test]
+    fn bullet_spawn_flags_delay_collision_until_spawn_finishes() {
+        let mut world = world_with_sub(vec![]);
+        let mut props = CombatWorld::ex_bullet_props(None, 0, 1, 1, 1, 2.0, 0.0, 0.0, 1, 2);
+        props.flags = 2; // BULLET_SPAWNING_FAST
+        let mut spawned = Vec::new();
+        CombatWorld::emit_bullet_props_at(
+            PLAYFIELD_X + 100.0,
+            PLAYFIELD_Y + 100.0,
+            &props,
+            PLAYFIELD_X + 100.0,
+            PLAYFIELD_Y + 100.0,
+            1.0,
+            &mut world.rng,
+            &mut spawned,
+        );
+        assert_eq!(spawned[0].spawn_state, BulletSpawnState::SpawningFast);
+        assert!((spawned[0].x - (PLAYFIELD_X + 92.0)).abs() < 1e-4, "pulled back by 4 * vel");
+        world.bullets = spawned;
+        let mut player = Player::new(ShotType::ReimuA);
+        player.x = PLAYFIELD_X + 96.0;
+        player.y = PLAYFIELD_Y + 100.0;
+        let mut state = GameState::default();
+        // Run 7 frames: still spawning, must not hit player
+        for _ in 0..7 {
+            assert!(!world.update(&mut player, &mut state, false, false));
+        }
+        assert_eq!(world.bullets[0].spawn_state, BulletSpawnState::SpawningFast);
+        // 8th frame finishes spawning
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(world.bullets[0].spawn_state, BulletSpawnState::Normal);
     }
 }

@@ -75,7 +75,6 @@ pub fn rintf(value: f32) -> f32 {
     value.round()
 }
 
-#[must_use]
 pub fn set_vec_corners(
     top_left: &mut D3DXVECTOR3,
     bottom_right: &mut D3DXVECTOR3,
@@ -140,7 +139,6 @@ pub fn reduce_angle(angle: f32) -> f32 {
     reduce_angle_add(angle, 0.0)
 }
 
-#[must_use]
 pub fn rotate_point(out: &mut D3DXVECTOR3, point: &D3DXVECTOR3, angle: f32) {
     let (s, c) = angle.sin_cos();
     out.x = c * point.x + s * point.y;
@@ -148,7 +146,6 @@ pub fn rotate_point(out: &mut D3DXVECTOR3, point: &D3DXVECTOR3, angle: f32) {
     out.z = point.z;
 }
 
-#[must_use]
 pub fn rotate_matrix(out: &mut D3DXMATRIX, angle: f32) {
     *out = crate::compat::d3dx_matrix_rotation_z(angle);
 }
@@ -188,12 +185,12 @@ mod tests {
     #[test]
     fn rotate_point_matches_global_cpp() {
         let mut out = D3DXVECTOR3::default();
-        let _ = rotate_point(&mut out, &D3DXVECTOR3::new(1.0, 0.0, 5.0), ZUN_HALF_PI);
+        rotate_point(&mut out, &D3DXVECTOR3::new(1.0, 0.0, 5.0), ZUN_HALF_PI);
         assert!(out.x.abs() < 1e-6);
         assert!((out.y - (-1.0)).abs() < 1e-6);
         assert!((out.z - 5.0).abs() < 1e-6);
 
-        let _ = rotate_point(&mut out, &D3DXVECTOR3::new(0.0, 1.0, 2.0), ZUN_HALF_PI);
+        rotate_point(&mut out, &D3DXVECTOR3::new(0.0, 1.0, 2.0), ZUN_HALF_PI);
         assert!((out.x - 1.0).abs() < 1e-6);
         assert!(out.y.abs() < 1e-6);
         assert!((out.z - 2.0).abs() < 1e-6);

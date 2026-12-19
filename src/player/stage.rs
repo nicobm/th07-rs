@@ -37,7 +37,7 @@ impl Default for CamState {
             pos: [0.0, 0.0, 0.0],
             look_at: [0.0, 0.0, 1.0],
             up: [0.0, 1.0, 0.0],
-            fov: 0.523_598_8, // 30 deg
+            fov: std::f32::consts::FRAC_PI_6, // 30 deg
         }
     }
 }

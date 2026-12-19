@@ -1,13 +1,16 @@
 //! Touhou 07 `Supervisor` state machine and 60 FPS Wayland/Vulkan/GL main loop.
 
+pub mod controller;
+
+#[cfg(feature = "vulkan")]
 use std::time::{Duration, Instant};
 
 use crate::anm::draw_solid_rect;
 use crate::combat::CombatWorld;
-use crate::core::button;
+use crate::core::{button, Rng};
 use crate::game::{Difficulty, GameState, ShotType};
 use crate::player::{Player, Stage};
-use crate::replay::Th07Config;
+use crate::replay::{ReplayController, Th07Config};
 use crate::screens::{EndingScreen, MainMenu, MenuAction, ScoreData};
 use crate::sound::{global_sound, sfx};
 use crate::ui::ascii_manager::draw_text_centered;
@@ -39,7 +42,9 @@ pub struct Supervisor {
     pub combat: Option<CombatWorld>,
     pub dialogue: Option<DialogueVm>,
     pub config: Th07Config,
+    pub replay: ReplayController,
     pub prev_input: u16,
+    pub prev_game_input: u16,
     pub pause_cursor: usize,
     pub frame: i32,
     pub fps: f32,
@@ -65,7 +70,9 @@ impl Supervisor {
             combat: None,
             dialogue: None,
             config: Th07Config::default(),
+            replay: ReplayController::new(),
             prev_input: 0,
+            prev_game_input: 0,
             pause_cursor: 0,
             frame: 0,
             fps: 60.0,
@@ -126,9 +133,54 @@ impl Supervisor {
         self.player = Player::new(shot_type);
         self.stage = Some(Stage::load(stage_num));
         Self::reset_stage_effects(stage_num);
-        self.combat = Some(CombatWorld::new(stage_num));
+        let combat = CombatWorld::new(stage_num);
+        let seed = combat.rng.get_seed();
+        self.combat = Some(combat);
         self.dialogue = Some(DialogueVm::load(stage_num, shot_type));
+        self.replay.begin_recording(difficulty, shot_type, self.config);
+        self.replay.begin_stage_recording(stage_num, &self.game, seed);
+        self.prev_game_input = 0;
         self.state = SupervisorState::InGame;
+    }
+
+    fn start_replay_bytes(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let (difficulty, shot_type, stage_num) = self.replay.load_for_playback(bytes)?;
+        self.load_playback_stage(difficulty, shot_type, stage_num);
+        Ok(())
+    }
+
+    fn start_replay_file(&mut self, filename: &str) {
+        let Some(replay_dir) = crate::assets::resolve_path("replay") else {
+            return;
+        };
+        let path = replay_dir.join(filename);
+        if let Ok(bytes) = std::fs::read(&path) {
+            let _ = self.start_replay_bytes(&bytes);
+        }
+    }
+
+    fn load_playback_stage(&mut self, difficulty: Difficulty, shot_type: ShotType, stage_num: i32) {
+        self.game = GameState::new(difficulty, shot_type, stage_num, false);
+        self.player = Player::new(shot_type);
+        self.stage = Some(Stage::load(stage_num));
+        Self::reset_stage_effects(stage_num);
+        let mut combat = CombatWorld::new(stage_num);
+        if let Some(seed) = self
+            .replay
+            .apply_stage_playback_snapshot(stage_num, &mut self.game)
+        {
+            combat.rng = Rng::new(seed);
+        }
+        self.combat = Some(combat);
+        self.dialogue = Some(DialogueVm::load(stage_num, shot_type));
+        self.prev_game_input = 0;
+        self.state = SupervisorState::InGame;
+    }
+
+    fn save_current_replay(&mut self) {
+        if let Some(replay_dir) = crate::assets::resolve_path("replay") {
+            let _ = self.replay.save_to_dir(&replay_dir, self.game.score);
+        }
     }
 
     /// `EffectManager::Reset`/`AddedCallback`: clear the pool and load the
@@ -145,13 +197,30 @@ impl Supervisor {
     }
 
     fn advance_next_stage(&mut self) {
+        if self.replay.is_playing() {
+            if let Some(next_stage) = self
+                .replay
+                .next_recorded_stage(self.game.stage, self.game.difficulty)
+            {
+                let d = self.game.difficulty;
+                let s = self.game.shot_type;
+                self.load_playback_stage(d, s, next_stage);
+            } else {
+                self.replay.stop();
+                self.state = SupervisorState::MainMenu;
+                self.menu.enter();
+            }
+            return;
+        }
         let next = self.game.stage + 1;
         if self.game.practice {
+            self.replay.commit_active_recording(self.game.score);
             self.state = SupervisorState::MainMenu;
             self.menu.enter();
             return;
         }
         if next > 6 || self.game.stage >= 7 {
+            self.replay.commit_active_recording(self.game.score);
             self.record_and_save_score();
             self.ending.enter();
             self.state = SupervisorState::Ending;
@@ -161,8 +230,11 @@ impl Supervisor {
         self.game.stage_frame = 0;
         self.stage = Some(Stage::load(next));
         Self::reset_stage_effects(next);
-        self.combat = Some(CombatWorld::new(next));
+        let combat = CombatWorld::new(next);
+        let seed = combat.rng.get_seed();
+        self.combat = Some(combat);
         self.dialogue = Some(DialogueVm::load(next, self.game.shot_type));
+        self.replay.begin_stage_recording(next, &self.game, seed);
     }
 
     pub fn tick(&mut self, input: u16) {
@@ -181,6 +253,9 @@ impl Supervisor {
                     } => {
                         self.start_stage(difficulty, shot_type, stage, practice);
                     }
+                    MenuAction::PlayReplay(filename) => {
+                        self.start_replay_file(&filename);
+                    }
                     MenuAction::SaveConfig => {
                         self.save_config();
                     }
@@ -197,18 +272,33 @@ impl Supervisor {
                         snd.play_sfx(sfx::PAUSED);
                     }
                 } else {
+                    let game_input = if self.replay.is_playing() {
+                        match self.replay.next_playback_input() {
+                            Some(recorded) => recorded,
+                            None => {
+                                self.advance_next_stage();
+                                self.prev_input = input;
+                                return;
+                            }
+                        }
+                    } else {
+                        self.replay.record_frame(self.game.stage_frame, input, self.fps);
+                        input
+                    };
                     let dialogue_active = self
                         .dialogue
                         .as_ref()
                         .is_some_and(|d| d.is_active());
                     if let Some(dlg) = &mut self.dialogue {
-                        dlg.update(input, self.prev_input);
+                        dlg.update(game_input, self.prev_game_input);
                     }
                     let bomb = if dialogue_active {
                         false
                     } else {
-                        self.player.update(input, self.prev_input, &mut self.game)
+                        self.player
+                            .update(game_input, self.prev_game_input, &mut self.game)
                     };
+                    self.prev_game_input = game_input;
                     if let Some(st) = &mut self.stage {
                         st.update();
                     }
@@ -245,9 +335,16 @@ impl Supervisor {
                         }
                     }
                     if game_over {
-                        self.record_and_save_score();
-                        self.state = SupervisorState::GameOver;
-                        self.pause_cursor = 0;
+                        if self.replay.is_playing() {
+                            self.replay.stop();
+                            self.state = SupervisorState::MainMenu;
+                            self.menu.enter();
+                        } else {
+                            self.replay.commit_active_recording(self.game.score);
+                            self.record_and_save_score();
+                            self.state = SupervisorState::GameOver;
+                            self.pause_cursor = 0;
+                        }
                     } else if stage_done {
                         self.advance_next_stage();
                     }
@@ -261,38 +358,69 @@ impl Supervisor {
                 }
             }
             SupervisorState::Paused => {
+                let item_count = if self.replay.is_recording() { 4 } else { 3 };
                 if pressed(button::TH_BUTTON_Q) {
                     self.state = SupervisorState::Exit;
                 } else if pressed(button::TH_BUTTON_UP) {
-                    self.pause_cursor = (self.pause_cursor + 2) % 3;
+                    self.pause_cursor = (self.pause_cursor + item_count - 1) % item_count;
                 } else if pressed(button::TH_BUTTON_DOWN) {
-                    self.pause_cursor = (self.pause_cursor + 1) % 3;
+                    self.pause_cursor = (self.pause_cursor + 1) % item_count;
                 } else if pressed(button::TH_BUTTON_MENU) {
                     self.state = SupervisorState::InGame;
                 } else if pressed(button::TH_BUTTON_SHOOT) || pressed(button::TH_BUTTON_ENTER) {
-                    match self.pause_cursor {
-                        0 => self.state = SupervisorState::InGame,
-                        1 => {
-                            let d = self.game.difficulty;
-                            let s = self.game.shot_type;
-                            let st = self.game.stage;
-                            let p = self.game.practice;
-                            self.start_stage(d, s, st, p);
+                    if self.replay.is_recording() {
+                        match self.pause_cursor {
+                            0 => self.state = SupervisorState::InGame,
+                            1 => {
+                                let d = self.game.difficulty;
+                                let s = self.game.shot_type;
+                                let st = self.game.stage;
+                                let p = self.game.practice;
+                                self.start_stage(d, s, st, p);
+                            }
+                            2 => {
+                                self.save_current_replay();
+                            }
+                            _ => {
+                                self.replay.stop();
+                                self.state = SupervisorState::MainMenu;
+                                self.menu.enter();
+                            }
                         }
-                        _ => {
-                            self.state = SupervisorState::MainMenu;
-                            self.menu.enter();
+                    } else {
+                        match self.pause_cursor {
+                            0 => self.state = SupervisorState::InGame,
+                            1 => {
+                                let d = self.game.difficulty;
+                                let s = self.game.shot_type;
+                                let st = self.game.stage;
+                                let p = self.game.practice;
+                                self.start_stage(d, s, st, p);
+                            }
+                            _ => {
+                                self.replay.stop();
+                                self.state = SupervisorState::MainMenu;
+                                self.menu.enter();
+                            }
                         }
                     }
                 }
             }
             SupervisorState::GameOver => {
-                if pressed(button::TH_BUTTON_SHOOT)
-                    || pressed(button::TH_BUTTON_ENTER)
-                    || pressed(button::TH_BUTTON_MENU)
-                {
+                if pressed(button::TH_BUTTON_UP) || pressed(button::TH_BUTTON_DOWN) {
+                    self.pause_cursor = (self.pause_cursor + 1) % 2;
+                } else if pressed(button::TH_BUTTON_MENU) {
+                    self.replay.stop();
                     self.state = SupervisorState::MainMenu;
                     self.menu.enter();
+                } else if pressed(button::TH_BUTTON_SHOOT) || pressed(button::TH_BUTTON_ENTER) {
+                    if self.pause_cursor == 0 {
+                        self.save_current_replay();
+                    } else {
+                        self.replay.stop();
+                        self.state = SupervisorState::MainMenu;
+                        self.menu.enter();
+                    }
                 }
             }
             SupervisorState::Exit => {}
@@ -341,23 +469,56 @@ impl Supervisor {
                     None => (None, None, None, None, None),
                 };
                 draw_hud(&self.game, b_name, b_hp, b_x, sc_name, sc_secs, self.fps);
+                if self.replay.is_playing() {
+                    draw_text_centered("REPLAY", 76.0, 26.0, 1.3, 0xffaa_eeff);
+                }
 
                 if self.state == SupervisorState::Paused {
                     draw_solid_rect(32.0, 16.0, 384.0, 448.0, 0xaa10_0818, false);
-                    draw_text_centered("PAUSED", 224.0, 150.0, 2.6, 0xffff_ccff);
-                    for (i, label) in ["Resume", "Restart Stage", "Return to Title"].iter().enumerate() {
+                    draw_text_centered("PAUSED", 224.0, 140.0, 2.6, 0xffff_ccff);
+                    let labels: &[&str] = if self.replay.is_recording() {
+                        &["Resume", "Restart Stage", "Save Replay", "Return to Title"]
+                    } else {
+                        &["Resume", "Restart Stage", "Return to Title"]
+                    };
+                    for (i, label) in labels.iter().enumerate() {
                         let col = if i == self.pause_cursor {
                             0xffff_ee66
                         } else {
                             0xffdd_ccee
                         };
-                        draw_text_centered(label, 224.0, 220.0 + i as f32 * 36.0, 1.8, col);
+                        draw_text_centered(label, 224.0, 206.0 + i as f32 * 34.0, 1.75, col);
                     }
-                    draw_text_centered("Q: INSTANT QUIT", 224.0, 360.0, 1.2, 0xffaa_99bb);
+                    if let Some(saved) = &self.replay.last_saved_file {
+                        draw_text_centered(
+                            &format!("SAVED: {saved}"),
+                            224.0,
+                            350.0,
+                            1.2,
+                            0xff88_ffaa,
+                        );
+                    }
+                    draw_text_centered("Q: INSTANT QUIT", 224.0, 382.0, 1.2, 0xffaa_99bb);
                 } else if self.state == SupervisorState::GameOver {
                     draw_solid_rect(32.0, 16.0, 384.0, 448.0, 0xbb18_0410, false);
-                    draw_text_centered("GAME OVER", 224.0, 190.0, 2.8, 0xffff_6688);
-                    draw_text_centered("PRESS J / ENTER TO RETURN", 224.0, 260.0, 1.4, 0xffff_eeff);
+                    draw_text_centered("GAME OVER", 224.0, 170.0, 2.8, 0xffff_6688);
+                    for (i, label) in ["Save Replay", "Return to Title"].iter().enumerate() {
+                        let col = if i == self.pause_cursor {
+                            0xffff_ee66
+                        } else {
+                            0xffdd_ccee
+                        };
+                        draw_text_centered(label, 224.0, 240.0 + i as f32 * 36.0, 1.8, col);
+                    }
+                    if let Some(saved) = &self.replay.last_saved_file {
+                        draw_text_centered(
+                            &format!("SAVED: {saved}"),
+                            224.0,
+                            330.0,
+                            1.25,
+                            0xff88_ffaa,
+                        );
+                    }
                 }
             }
             SupervisorState::Exit => {}
@@ -384,7 +545,13 @@ pub fn run_game_loop() -> Result<(), String> {
 
     while supervisor.state != SupervisorState::Exit && !crate::platform::is_closing() {
         let start = Instant::now();
-        let input = crate::platform::raw_input_bits();
+        let pad_mapping = controller::mapping_from_cfg(supervisor.config.controller_mapping);
+        let pad_bits = controller::poll_input_bits(
+            pad_mapping,
+            supervisor.config.pad_axis_x,
+            supervisor.config.pad_axis_y,
+        );
+        let input = crate::platform::raw_input_bits() | pad_bits;
         supervisor.tick(input);
 
         if trace && supervisor.frame % 60 == 0 {
@@ -433,4 +600,56 @@ pub fn run_game_loop() -> Result<(), String> {
 #[cfg(not(feature = "vulkan"))]
 pub fn run_game_loop() -> Result<(), String> {
     Err("th07 was built without the `vulkan` feature".to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn supervisor_records_and_replays_player_movement_deterministically() {
+        let mut sup = Supervisor::new();
+        sup.start_stage(Difficulty::Normal, ShotType::ReimuA, 1, false);
+        assert!(sup.replay.is_recording());
+
+        // Move right for 10 frames, then up-left with focus for 10 frames.
+        for _ in 0..10 {
+            sup.tick(button::TH_BUTTON_RIGHT);
+        }
+        for _ in 0..10 {
+            sup.tick(button::TH_BUTTON_UP | button::TH_BUTTON_LEFT | button::TH_BUTTON_FOCUS);
+        }
+        let recorded_x = sup.player.x;
+        let recorded_y = sup.player.y;
+
+        let bytes = sup
+            .replay
+            .export_recorded_bytes(sup.game.score)
+            .expect("recorded T7RP bytes");
+
+        let mut replay_sup = Supervisor::new();
+        replay_sup
+            .start_replay_bytes(&bytes)
+            .expect("load recorded replay");
+        assert!(replay_sup.replay.is_playing());
+
+        // Feed zero live inputs: playback must drive the player to the exact same position.
+        for _ in 0..20 {
+            replay_sup.tick(0);
+        }
+        assert!(
+            (replay_sup.player.x - recorded_x).abs() < 1e-4
+                && (replay_sup.player.y - recorded_y).abs() < 1e-4,
+            "replay position ({}, {}) must match recorded ({}, {})",
+            replay_sup.player.x,
+            replay_sup.player.y,
+            recorded_x,
+            recorded_y
+        );
+
+        // One more tick exhausts the 20 recorded frames and returns to MainMenu.
+        replay_sup.tick(0);
+        assert_eq!(replay_sup.state, SupervisorState::MainMenu);
+        assert!(!replay_sup.replay.is_playing());
+    }
 }

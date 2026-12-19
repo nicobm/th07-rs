@@ -1,6 +1,7 @@
 //! 100% pure-Rust translation of Touhou 07 (`東方妖々夢 ～ Perfect Cherry Blossom`,
-//! v1.00b), based on the matching C++ decompilations `some100/th07` and
-//! `Cirno-Labs/th07`.
+//! v1.00b), based on the matching C++ decompilation `some100/th07`.
+
+#![forbid(unsafe_code)]
 
 pub mod anm;
 pub mod assets;

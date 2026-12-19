@@ -1,0 +1,370 @@
+//! In-game `T7RP` replay recording, saving, and deterministic playback controller.
+//!
+//! Bridges the byte-exact `T7RP` container in [`super::file_format`] with
+//! `Supervisor` so every live run is recorded per-stage, can be saved as a
+//! standard `replay/th7_XX.rpy` file, and can be loaded and played back
+//! deterministically from the Replay menu.
+
+use std::path::{Path, PathBuf};
+
+use crate::game::{Difficulty, GameState, ShotType};
+use crate::replay::file_format::{
+    parse_replay, serialize_replay, ReplayBundle, ReplayDataInput, ReplayStage, Th07Config,
+    MAX_REPLAY_INPUTS, REPLAY_MAGIC, REPLAY_STAGE_COUNT, REPLAY_VERSION,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReplayMode {
+    Idle,
+    Recording,
+    Playing,
+}
+
+/// Manages live recording or playback of a `T7RP` replay across stages.
+#[derive(Clone, Debug)]
+pub struct ReplayController {
+    pub mode: ReplayMode,
+    bundle: ReplayBundle,
+    active_stage_idx: Option<usize>,
+    recording_stage: Option<ReplayStage>,
+    playback_cursor: usize,
+    pub last_saved_file: Option<String>,
+}
+
+impl Default for ReplayController {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ReplayController {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            mode: ReplayMode::Idle,
+            bundle: ReplayBundle::default(),
+            active_stage_idx: None,
+            recording_stage: None,
+            playback_cursor: 0,
+            last_saved_file: None,
+        }
+    }
+
+    /// Maps a 1-based stage number (`1..=6`, `7` Extra, `8` Phantasm) to a
+    /// `ReplayBundle::stages` slot (`0..=6`).
+    #[must_use]
+    pub fn stage_slot(stage_num: i32) -> usize {
+        if stage_num <= 1 {
+            0
+        } else if stage_num <= 6 {
+            (stage_num - 1) as usize
+        } else {
+            6
+        }
+    }
+
+    /// Maps a `ReplayBundle::stages` slot (`0..=6`) + difficulty back to a
+    /// 1-based stage number (`1..=6`, `7` Extra, `8` Phantasm).
+    #[must_use]
+    pub fn stage_num_from_slot(slot: usize, difficulty: Difficulty) -> i32 {
+        if slot < 6 {
+            (slot + 1) as i32
+        } else if difficulty == Difficulty::Phantasm {
+            8
+        } else {
+            7
+        }
+    }
+
+    #[must_use]
+    pub fn is_playing(&self) -> bool {
+        self.mode == ReplayMode::Playing
+    }
+
+    #[must_use]
+    pub fn is_recording(&self) -> bool {
+        self.mode == ReplayMode::Recording
+    }
+
+    /// Resets the controller to `Idle`.
+    pub fn stop(&mut self) {
+        self.mode = ReplayMode::Idle;
+        self.active_stage_idx = None;
+        self.recording_stage = None;
+        self.playback_cursor = 0;
+    }
+
+    /// Starts recording a fresh run.
+    pub fn begin_recording(
+        &mut self,
+        difficulty: Difficulty,
+        shot_type: ShotType,
+        cfg: Th07Config,
+    ) {
+        let mut bundle = ReplayBundle::default();
+        bundle.header.magic = REPLAY_MAGIC;
+        bundle.header.version = REPLAY_VERSION;
+        bundle.header.key = 0x50;
+        bundle.data.shot_type = shot_type as u8;
+        bundle.data.difficulty = difficulty as u8;
+        bundle.data.cfg = cfg;
+        bundle.data.magic30 = 30;
+        bundle.data.replay_str = *b"REPY";
+        bundle.data.name[..6].copy_from_slice(b"PLAYER");
+        bundle.data.date[..5].copy_from_slice(b"00/00");
+
+        self.bundle = bundle;
+        self.mode = ReplayMode::Recording;
+        self.active_stage_idx = None;
+        self.recording_stage = None;
+        self.playback_cursor = 0;
+        self.last_saved_file = None;
+    }
+
+    /// Starts recording a specific stage with the exact initial `GameState` and
+    /// RNG seed so playback can reproduce it deterministically.
+    pub fn begin_stage_recording(&mut self, stage_num: i32, state: &GameState, rng_seed: u16) {
+        if self.mode != ReplayMode::Recording {
+            return;
+        }
+        self.commit_active_recording(state.score);
+        let slot = Self::stage_slot(stage_num);
+        self.active_stage_idx = Some(slot);
+        self.recording_stage = Some(ReplayStage {
+            score: state.score.min(u64::from(u32::MAX)) as u32,
+            point_items_collected_for_extend: state.point_items,
+            cherry: state.cherry,
+            cherry_max: state.cherry_max,
+            cherry_plus: state.cherry_plus,
+            graze_in_total: state.graze,
+            extends_from_point_items: state.extends_from_points,
+            next_needed_point_items_for_extend: state.next_extend_points,
+            stage_rng_seed: rng_seed as i16,
+            current_power: state.power.clamp(0, 255) as u8,
+            lives_remaining: state.lives.clamp(0, 255) as u8,
+            bombs_remaining: state.bombs.clamp(0, 255) as u8,
+            rank: state.rank.clamp(0, 255) as u8,
+            power_item_count_for_score: 0,
+            spell_cards_captured: 0,
+            unused_28: 0,
+            inputs: Vec::with_capacity(4096),
+            fps: Vec::with_capacity(256),
+        });
+    }
+
+    /// Records one gameplay frame's raw input bits and periodic FPS sample.
+    pub fn record_frame(&mut self, stage_frame: i32, input: u16, fps: f32) {
+        if self.mode != ReplayMode::Recording {
+            return;
+        }
+        let Some(stage) = &mut self.recording_stage else {
+            return;
+        };
+        if stage.inputs.len() < MAX_REPLAY_INPUTS {
+            stage.inputs.push(ReplayDataInput {
+                frame_num: (stage_frame.max(0) & 0xffff) as u16,
+                input_key: input,
+            });
+        }
+        if stage_frame >= 0 && stage_frame % 30 == 0 {
+            stage.fps.push(fps.clamp(0.0, 255.0) as u8);
+        }
+    }
+
+    /// Commits the currently recorded stage into the `ReplayBundle`.
+    pub fn commit_active_recording(&mut self, current_score: u64) {
+        if self.mode != ReplayMode::Recording {
+            return;
+        }
+        if let (Some(slot), Some(stage)) = (self.active_stage_idx.take(), self.recording_stage.take())
+        {
+            if slot < REPLAY_STAGE_COUNT && !stage.inputs.is_empty() {
+                self.bundle.stages[slot] = Some(Box::new(stage));
+            }
+        }
+        self.bundle.data.score = current_score.min(i32::MAX as u64) as i32;
+    }
+
+    /// Serializes the recorded replay to `T7RP` bytes (committing any in-progress stage).
+    #[must_use]
+    pub fn export_recorded_bytes(&mut self, current_score: u64) -> Option<Vec<u8>> {
+        if self.mode != ReplayMode::Recording {
+            return None;
+        }
+        self.commit_active_recording(current_score);
+        if self.bundle.stages.iter().all(Option::is_none) {
+            return None;
+        }
+        Some(serialize_replay(&self.bundle))
+    }
+
+    /// Saves the recorded replay to the next free `th7_01.rpy..th7_25.rpy` slot
+    /// inside `replay_dir` (wrapping to `th7_25.rpy` if all 25 slots are full).
+    pub fn save_to_dir(&mut self, replay_dir: &Path, current_score: u64) -> Result<PathBuf, String> {
+        let bytes = self
+            .export_recorded_bytes(current_score)
+            .ok_or_else(|| "no recorded replay frames to save".to_owned())?;
+        std::fs::create_dir_all(replay_dir)
+            .map_err(|e| format!("create {}: {e}", replay_dir.display()))?;
+        let mut chosen = replay_dir.join("th7_25.rpy");
+        for slot in 1..=25u32 {
+            let candidate = replay_dir.join(format!("th7_{slot:02}.rpy"));
+            if !candidate.exists() {
+                chosen = candidate;
+                break;
+            }
+        }
+        std::fs::write(&chosen, &bytes)
+            .map_err(|e| format!("write {}: {e}", chosen.display()))?;
+        if let Some(name) = chosen.file_name().and_then(|n| n.to_str()) {
+            self.last_saved_file = Some(name.to_owned());
+        }
+        Ok(chosen)
+    }
+
+    /// Parses a `T7RP` replay byte buffer and positions playback on its first
+    /// recorded stage, returning `(difficulty, shot_type, stage_num)`.
+    pub fn load_for_playback(&mut self, bytes: &[u8]) -> Result<(Difficulty, ShotType, i32), String> {
+        let bundle = parse_replay(bytes)?;
+        let difficulty = Difficulty::ALL
+            .get(bundle.data.difficulty as usize)
+            .copied()
+            .unwrap_or(Difficulty::Normal);
+        let shot_type = ShotType::ALL
+            .get(bundle.data.shot_type as usize)
+            .copied()
+            .unwrap_or(ShotType::ReimuA);
+        let first_slot = bundle
+            .stages
+            .iter()
+            .position(Option::is_some)
+            .ok_or_else(|| "replay contains no recorded stages".to_owned())?;
+        let stage_num = Self::stage_num_from_slot(first_slot, difficulty);
+        self.bundle = bundle;
+        self.mode = ReplayMode::Playing;
+        self.active_stage_idx = Some(first_slot);
+        self.recording_stage = None;
+        self.playback_cursor = 0;
+        Ok((difficulty, shot_type, stage_num))
+    }
+
+    /// Applies the active playback stage's initial snapshot to `state` and
+    /// returns the deterministic RNG seed for `CombatWorld`.
+    #[must_use]
+    pub fn apply_stage_playback_snapshot(&mut self, stage_num: i32, state: &mut GameState) -> Option<u16> {
+        if self.mode != ReplayMode::Playing {
+            return None;
+        }
+        let slot = Self::stage_slot(stage_num);
+        let stage = self.bundle.stages.get(slot)?.as_deref()?;
+        self.active_stage_idx = Some(slot);
+        self.playback_cursor = 0;
+        state.score = u64::from(stage.score);
+        state.point_items = stage.point_items_collected_for_extend;
+        state.cherry = stage.cherry;
+        state.cherry_max = stage.cherry_max.max(50_000);
+        state.cherry_plus = stage.cherry_plus;
+        state.graze = stage.graze_in_total;
+        state.extends_from_points = stage.extends_from_point_items;
+        state.next_extend_points = stage.next_needed_point_items_for_extend.max(50);
+        state.power = i32::from(stage.current_power);
+        state.lives = i32::from(stage.lives_remaining);
+        state.bombs = i32::from(stage.bombs_remaining);
+        state.rank = i32::from(stage.rank);
+        Some(stage.stage_rng_seed as u16)
+    }
+
+    /// Returns the next recorded frame's input bits, or `None` once the active
+    /// stage's input stream has been exhausted.
+    pub fn next_playback_input(&mut self) -> Option<u16> {
+        if self.mode != ReplayMode::Playing {
+            return None;
+        }
+        let slot = self.active_stage_idx?;
+        let stage = self.bundle.stages.get(slot)?.as_deref()?;
+        let entry = stage.inputs.get(self.playback_cursor)?;
+        self.playback_cursor += 1;
+        Some(entry.input_key)
+    }
+
+    /// Returns the next recorded stage number after `current_stage`, if any.
+    #[must_use]
+    pub fn next_recorded_stage(&self, current_stage: i32, difficulty: Difficulty) -> Option<i32> {
+        if self.mode != ReplayMode::Playing {
+            return None;
+        }
+        let next_slot = Self::stage_slot(current_stage) + 1;
+        for (slot, stage) in self
+            .bundle
+            .stages
+            .iter()
+            .enumerate()
+            .take(REPLAY_STAGE_COUNT)
+            .skip(next_slot)
+        {
+            if stage.is_some() {
+                return Some(Self::stage_num_from_slot(slot, difficulty));
+            }
+        }
+        None
+    }
+
+    /// Summarizes a `.rpy` file on disk for display in the Replay browser.
+    #[must_use]
+    pub fn summarize_file(path: &Path) -> Option<String> {
+        let bytes = std::fs::read(path).ok()?;
+        let bundle = parse_replay(&bytes).ok()?;
+        let diff = Difficulty::ALL
+            .get(bundle.data.difficulty as usize)
+            .map_or("Normal", |d| d.name());
+        let shot = ShotType::ALL
+            .get(bundle.data.shot_type as usize)
+            .map_or("Reimu A", |s| s.label());
+        Some(format!("{diff:<8} {shot:<18} {:09}", bundle.data.score))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn record_export_load_and_playback_reproduce_inputs_and_state() {
+        let mut rec = ReplayController::new();
+        rec.begin_recording(Difficulty::Hard, ShotType::MarisaB, Th07Config::default());
+
+        let mut st = GameState::new(Difficulty::Hard, ShotType::MarisaB, 1, false);
+        st.score = 42_000;
+        st.cherry = 12_340;
+        st.lives = 4;
+        st.bombs = 3;
+        rec.begin_stage_recording(1, &st, 0x4321);
+
+        let inputs = [0x0001u16, 0x0011, 0x0021, 0x0004, 0x0000];
+        for (f, &inp) in inputs.iter().enumerate() {
+            rec.record_frame(f as i32, inp, 60.0);
+        }
+        let bytes = rec.export_recorded_bytes(99_500).expect("replay bytes");
+
+        let mut play = ReplayController::new();
+        let (diff, shot, stage_num) = play.load_for_playback(&bytes).expect("parse replay");
+        assert_eq!(diff, Difficulty::Hard);
+        assert_eq!(shot, ShotType::MarisaB);
+        assert_eq!(stage_num, 1);
+
+        let mut restored = GameState::default();
+        let seed = play
+            .apply_stage_playback_snapshot(1, &mut restored)
+            .expect("stage snapshot");
+        assert_eq!(seed, 0x4321);
+        assert_eq!(restored.score, 42_000);
+        assert_eq!(restored.cherry, 12_340);
+        assert_eq!(restored.lives, 4);
+
+        let mut replayed = Vec::new();
+        while let Some(inp) = play.next_playback_input() {
+            replayed.push(inp);
+        }
+        assert_eq!(replayed, inputs);
+    }
+}

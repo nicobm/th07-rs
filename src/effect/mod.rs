@@ -370,6 +370,7 @@ impl EffectManager {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn prepare(
         &mut self,
         slot: usize,
@@ -495,6 +496,7 @@ impl EffectManager {
     }
 
     /// `SpawnEffectEx`: same, with a per-particle `custom` vector.
+    #[allow(clippy::too_many_arguments)]
     pub fn spawn_effect_ex(
         &mut self,
         id: i32,
@@ -533,6 +535,28 @@ impl EffectManager {
         let slot = MAX_NORMAL_EFFECTS + special_idx.clamp(0, 7) as usize;
         self.prepare(slot, id, pos, [0.0; 3], color, ctx, mgr, true);
         Some(slot)
+    }
+
+    /// `EffectManager::ModifyEffect1eAcceleration` (`ExInsEffect1eAccel`, EX 9):
+    /// accelerates falling weather effects (`effect_id == 30`) along `-Z`.
+    pub fn modify_effect_1e_acceleration(&mut self) {
+        for e in &mut self.effects[..MAX_NORMAL_EFFECTS] {
+            if e.in_use && e.effect_id == 30 {
+                e.accel[2] = -0.01;
+            }
+        }
+    }
+
+    /// `EffectManager::ShiftEffectsAfterCameraTeleport`: keeps weather layers
+    /// aligned when a `.std` stage camera teleports.
+    pub fn shift_effects_after_camera_teleport(&mut self, shift: [f32; 3]) {
+        for e in &mut self.effects[..MAX_NORMAL_EFFECTS] {
+            if e.in_use && (e.effect_id == 20 || e.effect_id == 31) {
+                e.base_pos[0] += shift[0];
+                e.base_pos[1] += shift[1];
+                e.base_pos[2] += shift[2];
+            }
+        }
     }
 
     /// `EffectManager::OnUpdate`: run the per-type callback and the ANM script,

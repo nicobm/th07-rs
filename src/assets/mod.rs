@@ -69,9 +69,7 @@ impl AssetIndex {
             };
             let lower = name.to_ascii_lowercase();
             // Prioritize clean Japanese `th07.dat` over fan-patched `th07e.dat`.
-            if lower == "th07.dat" {
-                self.th07_dat = Some(path.clone());
-            } else if lower == "th07e.dat" && self.th07_dat.is_none() {
+            if lower == "th07.dat" || (lower == "th07e.dat" && self.th07_dat.is_none()) {
                 self.th07_dat = Some(path.clone());
             } else if lower == "thbgm.dat" {
                 self.thbgm_dat = Some(path.clone());

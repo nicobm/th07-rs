@@ -1,12 +1,14 @@
 # th07-rs
 
-A **100% pure-Rust translation** of **Touhou 07 (`東方妖々夢 ～ Perfect Cherry Blossom`, version 1.00b)** for 64-bit Linux, based on the matching C++ decompilation [some100/th07](https://github.com/some100/th07) and built on the same pure-Rust architecture as [nicobm/th06-rs](https://github.com/nicobm/th06-rs).
+**Work in progress — playable Linux port under active development!**
 
-It runs natively on Wayland with Vulkan (and automatic OpenGL / Mesa Zink fallback), a CJK-capable pure-Rust Adwaita CSD title bar (so `東方妖々夢` renders properly on GNOME / Fedora Silverblue as well as server-side decorators like LXQt/KDE), and a 100% pure-Rust `oxisound-pulse` audio mixer (native PulseAudio/PipeWire socket protocol), with **zero SDL, zero network, zero X11, zero C/C++ game code, and zero `-devel` build packages required**.
+A **100% pure-Rust translation** of [some100/th07](https://github.com/some100/th07)'s **matching C++ decompilation** of **Touhou 07 (`東方妖々夢 ～ Perfect Cherry Blossom`, version 1.00b)** for 64-bit Linux, built on the same pure-Rust architecture as [nicobm/th06-rs](https://github.com/nicobm/th06-rs). It runs natively on Wayland with Vulkan (and automatic OpenGL / Mesa Zink fallback), a CJK-capable pure-Rust Adwaita CSD title bar (so `東方妖々夢` renders properly on GNOME / Fedora Silverblue as well as server-side decorators like LXQt/KDE), and a 100% pure-Rust `oxisound-pulse` audio mixer (native PulseAudio/PipeWire socket protocol), with no SDL, no X11, no C/C++ game code, no network, and no `-devel` build packages required.
 
-> **Important:** This repository contains **no game data or copyrighted assets**. You must legally own a copy of *Touhou Youyoumu ~ Perfect Cherry Blossom* (v1.00b) by Team Shanghai Alice and supply your own game files.
+`th07-rs` is **100% safe Rust** across the entire crate — enforced at compile time via `#![forbid(unsafe_code)]` (plus `[lints.rust]` in `Cargo.toml`), verified warning-free under `cargo clippy --all-targets -- -D warnings` (both default and `--no-default-features` builds), and audited with `cargo audit` (0 security vulnerabilities) — covering graphics, CJK window decorations, audio, compression, image decoding, font rendering, plug-and-play Linux gamepads, and all engine subsystems using pure-Rust libraries while preserving faithful C++ gameplay behavior and byte-exact 2003 on-disk formats.
 
-## How to build & install
+> **Important:** This repository contains **no game data or copyrighted assets**. You must legally own a copy of *Touhou Youyoumu ~ Perfect Cherry Blossom* (v1.00b, original Japanese edition) by Team Shanghai Alice and supply your own game files.
+
+## How to build
 
 ```bash
 cargo build --release --bin th07
@@ -15,18 +17,105 @@ cargo build --release --bin th07
 Verify your game assets and install the binary, desktop entry, and icon into `~/.local` (no `sudo` required):
 
 ```bash
-cargo run --release -- verify "/path/to/TH07 _ Perfect Cherry Blossom.zip"
-cargo run --release -- install "/path/to/TH07 _ Perfect Cherry Blossom.zip"
+cargo run --release -- verify "/path/to/TH07 ~ Perfect Cherry Blossom.zip"
+cargo run --release -- install "/path/to/TH07 ~ Perfect Cherry Blossom.zip"
 th07
 ```
 
-Or run directly without installing:
+## Index
 
-```bash
-cargo run --release -- --assets "/path/to/TH07 ~ Perfect Cherry Blossom"
+1. [Overview](#1-overview)
+2. [Technologies Used](#2-technologies-used)
+3. [Project Layout](#3-project-layout)
+4. [Required Game Assets (v1.00b Japanese)](#4-required-game-assets-v100b-japanese)
+5. [Requirements & Dependencies](#5-requirements--dependencies)
+6. [Usage & Controls](#6-usage--controls)
+7. [Testing & Verification](#7-testing--verification)
+8. [Troubleshooting](#8-troubleshooting)
+9. [License](#9-license)
+10. [Credits and Acknowledgments](#10-credits-and-acknowledgments)
+
+---
+
+## 1. Overview
+
+**[some100/th07](https://github.com/some100/th07)** is a **100% implemented matching C++ decompilation** (~99.78% byte-accurate) targeting the 32-bit Windows MSVC 7.0 executable (`Th07.exe` v1.00b). **`th07-rs`** is a faithful source-level translation of that decompilation into native **64-bit Linux (`x86_64`)** Rust — **not** a static recompilation of the `.exe`.
+
+It preserves:
+
+- **Byte-exact 2003 on-disk binary formats**: PBG4 + LZSS archives (`Th07.dat`), `.ANM` v2 / `.STD` / `.ECL` / `.MSG` parsers, `Thbgm.dat` + 52-byte `thbgm.fmt` soundtrack records, the `0x54`-byte `T7RP` replay container + rolling-key obfuscation + `0x3f000318` checksum, `score.dat` (`TH7K`) records, and 56-byte (`0x38`) `Th07.cfg` settings (verified by [`tools/byte_exact.rs`](tools/byte_exact.rs)).
+- **Faithful v1.00b gameplay logic**: deterministic PRNG, Cherry & Supernatural Border mechanics, all 6 shot types (Reimu A/B, Marisa A/B, Sakuya A/B), Extra & Phantasm difficulties, physics, frame timings, and ZUN quirks matching the C++ decompilation.
+- **Clean Linux-native architecture**: Wayland input/windowing with CJK-capable Adwaita CSD decorations, Vulkan + OpenGL/Mesa Zink rendering in an `800×600` window scaling the logical `640×480` canvas (with automatic 4:3 pillarboxed/letterboxed fullscreen), Shift-JIS (CP932) text decoding with system font fallback, pure-Rust `oxisound-pulse` (PipeWire/PulseAudio) stereo BGM/SFX mixing, and ergonomic **WASD + JKL** keyboard bindings (rebindable in-game via Options → Key Config) alongside classic controls.
+
+### Implementation Status
+
+| Area | Details | State |
+| :--- | :--- | :--- |
+| Asset & binary parsers | `Th07.dat` PBG4 archive, LZSS codec, `.anm` v2, `.std`, `.ecl`, `.msg`, `thbgm.fmt` | Complete |
+| ANM v2 script VM | Full opcode set: sprite / transform / colour / UV-scroll, `ANM_JUMP` & `ANM_DEC_JUMP` with real byte offsets + script time, `ANM_WAIT`, all five interpolation channels (pos / colour / alpha / rotation / scale with `ANM_EASE_*`), int/float arithmetic & RNG (`10000..=10009` var banks), conditional jumps (67–78), blend/z-write/camera-mode flags, `ANM_STOP` (freezes, keeps velocities, revivable) vs `ANM_EXIT` (terminal), and interrupt labels (`ANM_INTERRUPT_LABEL` 21 + `0xffffffff` default) driven by `ECL_SET_PRIMARY_VM_INTERRUPT`/`ECL_SET_VM_INTERRUPT` (128/129) | Complete |
+| Menus & UI screens | Title, Extra, Phantasm, Practice, Replay, Result, 20-track Music Room, and Options (with live Key Config rebinding) | Complete |
+| `.std` 3D stage backdrop | Position keyframes, `STD_JUMP` (instruction index + time), camera pos / look-at / up / fov interpolation with `StageEaseMode`, tangent/bezier camera channels (14–28, `InterpCubic`), `STD_BG_SCRIPT1/2` (29/30) background VMs drawn through `stg{N}bg.anm` scripts `0x300+n`, `STD_HALT` + `ECL_SET_SCRIPT_WAIT_TIME`, fog | Complete |
+| Lasers | `ECL_SPAWN_LASER_PATTERN_FIXED`/`_MOVING` (82/83) with full `EnemyLaserShooter` layout, three-phase state machine (`spawning` warning ramp → `active` → `despawning` shrink, `flags & 1` alpha fade), `speed1` beam growth with `startLength` clamping, hitbox window, and control opcodes (`84`–`87`, `89`, `152`, `156`–`158`) routed through stable laser IDs | Complete (fixed/moving beams) |
+| ECL enemy VM | Jumps, sub calls, interrupts (108/109), arithmetic, RNG, comparisons, `ECL_SET_WAIT_TIMER`, `ECL_ADD_TIME`, movement modes (`AXIS` / `POLAR` / `ORBIT` / `INTERP` with `ANM_EASE_*`), `ECL_MOVE_POS_TIME` (55), value interpolation (`ECL_INIT_INTERP` 27), movement bounds, exit angles (52/155), `ECL_VEC_FROM_ANGLE_MAG` (151), `ECL_SET_PRIMARY_VM_ROT_Z` (150), bullet/laser spawn (`ECL_SPAWN_PREV_BULLET_PATTERN` 77), damage gating (103/104/116), spellcards, life/timer/periodic callbacks (112–115, 133, 144, 148), per-enemy flags (`noStackRet` 130, `hasNoCollision` 132, `isSurvivalSpellcard` 135, `isProjectile` 136, `despawn_on_oob` 137, `freeze_ecl_during_bomb` 161), boss variable reads/writes (43/44, 145), `ECL_REMOVE_BULLETS_RADIUS` (143), `ECL_SET_BULLET_SOUND` (81), `ECL_SET_DEATH_ANM` (98), `ECL_SET_NUM_BOSS_LIFE_MARKERS` (126), secondary ANM VMs (`ECL_SET_SUB_ANM` 96), and ANM VM interrupts (128/129) | Substantial |
+| ECL variable space | Local int/float banks (`LOCAL_INT3`/`FLOAT3`), stage-wide `g_GlobalEclVars` (`GLOBAL_INT_1..4` / `GLOBAL_FLOAT_1..4`), and engine-backed fields (`POS_X/Y`, `ANGLE`, `ANGULAR_VELOCITY`, `SPEED`, `ACCELERATION`, `ORBIT_*`, `MOVE_INTERP_*`, `LIFE`, `CUR_TIME`, `LAST_DAMAGE`, `BOSS_ID`, `DELTA_POS_*`, `ITEMDROP`, `SCORE`, boss life thresholds) readable **and writable** | Complete |
+| Bullet engine | `SpawnBulletPattern`/`SpawnSingleBullet` layout, accurate `etama.anm` entry/sprite mapping (including butterflies, knives, and 64px bubbles), all 9 aim modes, `count2` speed layering, rank-scaled counts/speeds, `ECL_SET_SHOOT_INTERVAL` (+rand), shoot offset, bullet enable/disable, sprite-height hitboxes, fast/normal/slow spawn animations (`flags & 2/4/8`), and per-bullet command list (`ECL_INIT_BULLET_CMD` 79: burst speed, target velocity, angle accel, relative/absolute/aimed direction change, spawn delay, wall bounce `0x400`/`0x800`) | Complete |
+| Enemy collision | Player shots (`hitboxSize` + half-damage `grazeSize`), contact hitboxes, `canDie`/`isHittable`, `hasNoCollision` (132), and projectile enemy behaviour (136: graze every 6 frames, 10 life per contact, no player damage) | Substantial |
+| Effects | `EffectManager` pool (400 normal + 8 special slots, 34-type `g_EffectMapping`), burst/gather/orbit/weather physics, camera- and player-following effects, ECL opcodes 100/117/118/140/149, spell ring (90/91), `ModifyEffect1eAcceleration`, and playfield `ScreenEffect` shake & pulse overlays; 3D billboard weather layer (1) is approximated in 2D | Substantial |
+| Enemy trails | `ECL_SET_TRAIL` (138): 96-node position/velocity/angle history, history-keeping OOB despawn, trail hitboxes every 6th node with `flags & 2` taper and `flags & 16` head-hide; ribbon rendered as sprite ghosts rather than a triangle-strip mesh | Partial |
+| EX instructions (`EnemyEclInstr.cpp`) | Complete 24-entry table (`0..=23`) with `ECL_RUN_EX_INS` (121) / `ECL_SET_EX_INS` (122) dispatch: boss sync, Alice curve & split patterns, Prismriver laser reflections & along-laser shots, Youmu slow-motion game speed / curve / redirect, Yuyuko butterfly count / transform / enemy spawn / Resurrection Butterfly BGM, screen flash/shake, and Ran/Yukari dir-change emitters | Complete |
+| Replays, `score.dat` & endings | Byte-exact `T7RP` replay format (`ReplayHeader`/`ReplayData`/stage blocks, obfuscation, checksum, LZSS), live per-stage recording, saving from Pause/GameOver into `replay/th7_XX.rpy`, deterministic playback from the Replay menu, `TH7K` score file, and ending screens | Complete |
+
+---
+
+## 2. Technologies Used
+
+- **Language:** 100% pure Rust (Edition 2021), including all developer and verification tools in [`tools/`](tools/).
+- **Windowing & Input:** `winit` (Wayland-only via `wayland-dlopen` and `wayland-csd-adwaita`, with automatic CJK+Latin font selection for GNOME/Adwaita client-side window titles).
+- **Graphics:** `wgpu` defaulting to Vulkan (`wgpu::Backends::VULKAN`) with automatic fallback to OpenGL / Mesa Zink (`wgpu::Backends::GL`).
+- **Audio:** Non-blocking **100% pure-Rust** stereo mixer backed by [`oxisound`](https://crates.io/crates/oxisound) (`oxisound-pulse`), speaking the native PulseAudio/PipeWire IPC protocol directly over Unix sockets with zero C audio libraries (`no alsa-lib`, `no libpulse`, `no cpal`), streaming lossless 20-track PCM BGM from `Thbgm.dat` (with exact `thbgm.fmt` loop points) and polyphonic `se_*.wav` sound effects from `Th07.dat`.
+- **Text & Compression:** `ab_glyph` for optional Japanese TrueType fonts with a built-in 5×7 ASCII bitmap fallback, and `flate2` (`rust_backend`) / `png` / `jpeg-decoder` for assets and frame dumps.
+
+---
+
+## 3. Project Layout
+
+```text
+th07-rs/
+├── Cargo.toml             # Crate manifest
+├── Cargo.lock             # Pinned pure-Rust dependency lockfile
+├── LICENSE                # MIT License
+├── assets/
+│   └── th07-rs.svg        # Original TH07 scalable launcher icon
+├── tools/                 # Pure-Rust asset inspectors, byte-exact tests & gameplay verifier
+└── src/
+    ├── lib.rs             # Crate root exporting engine submodules
+    ├── anm/               # ANM v2 parser, sprite animation VM, texture atlas & text rendering
+    ├── assets/            # Asset discovery (`Th07.dat`, `Thbgm.dat`, loose saves/replays)
+    ├── audio/             # Pure-Rust `oxisound-pulse` stereo mixer
+    ├── bin/               # `th07` CLI & game entrypoint
+    ├── combat/            # Bullets, enemies, lasers, trails, ECL parser & VM, all 24 EX instructions
+    ├── compat/            # Shift-JIS (CP932) decoder, D3D8/D3DX math & Win32 shims
+    ├── core/              # Safe calc/draw chains, PRNG, timers, math, colors, globals
+    ├── effect/            # `EffectManager` pool (400 normal + 8 special) & particle physics
+    ├── game/              # `GameState`, Cherry & Supernatural Border mechanics, 20-track Music Room
+    ├── installer/         # Pure-Rust SHA-256 verifier, ZIP reader & rootless ~/.local installer
+    ├── pbg4/              # PBG4 archive reader & LZSS compression/decompression
+    ├── platform/          # Wayland (`winit`), Vulkan/GL (`wgpu`), CJK CSD, offscreen frame dump
+    ├── player/            # Player shots, Stage 3D geometry & STD camera/backdrop engine
+    ├── replay/            # `T7RP` replay format, live recorder/player & `Th07.cfg` (56-byte) codec
+    ├── screens/           # Title, menus, Options/Key Config, ending & `score.dat` (`TH7K`) screens
+    ├── sound/             # `SoundPlayer`, `thbgm.fmt` parser & `Thbgm.dat` PCM streamer
+    ├── system/            # `Supervisor`, 60 FPS Wayland/Vulkan main loop & Linux gamepad backend
+    └── ui/                # HUD GUI, Cherry/Border gauge, `AsciiManager` & `MSG` dialogue VM
 ```
 
-## Required Game Assets (v1.00b Japanese)
+---
+
+## 4. Required Game Assets (v1.00b Japanese)
+
+The authentic v1.00b release of Touhou 07 is **100% in Japanese** (encoded in Shift-JIS). No official English translation ever existed; English versions circulate only as community fan patches (`th07e.dat` or `thpatch`/`thcrap`).
+
+Compare your files against the official **SHA-256** checksums (matching [some100/th07](https://github.com/some100/th07)):
 
 | File | Role | Official v1.00b SHA-256 |
 | :--- | :--- | :--- |
@@ -34,9 +123,107 @@ cargo run --release -- --assets "/path/to/TH07 ~ Perfect Cherry Blossom"
 | `Thbgm.dat` | 20-track lossless stereo PCM soundtrack | `e4ac97b24ffa46d0bf769e6d202b697625d7318bd8e2590ad7a8bf569d8759c5` |
 | `Th07.exe` | *(optional reference check only; never executed)* | `35467eaf8dc7fc85f024f16fb2037255f151cefda33cf4867bc9122aaa2e80ca` |
 
-Clean `Th07.dat` is automatically prioritized over fan-patched `th07e.dat` if both are present.
+Clean Japanese `Th07.dat` is automatically prioritized over fan-patched `th07e.dat` if both exist in the same folder.
 
-## Controls
+---
+
+## 5. Requirements & Dependencies
+
+### Minimum System Requirements
+
+- **OS:** Any 64-bit (`x86_64`) Linux distribution (Fedora, Debian, Ubuntu, Arch, Void, Alpine, openSUSE, NixOS, SteamOS, etc.).
+- **Display & Graphics:** A Wayland desktop session with a Vulkan-capable GPU driver (or OpenGL / Mesa Zink fallback via `TH07_BACKEND=gl`).
+- **Audio:** PipeWire or PulseAudio (standard on modern Linux desktops; optional via `TH07_NO_AUDIO=1`).
+- **Game Data:** Your own legal copy of *Touhou 07 v1.00b* (see [Section 4](#4-required-game-assets-v100b-japanese)).
+
+### What Each Package Does (in plain language)
+
+Cargo manages all Rust libraries automatically, and **`th07-rs` requires zero C/C++ `-devel` packages (`alsa-lib-devel`, `libasound2-dev`, `pkg-config`, SDL, X11 headers)** to compile.
+
+| Package | Needed For | What It Does |
+| :--- | :--- | :--- |
+| **`cargo` / `rust`** | Build & install | The Rust compiler and package manager — downloads the pure-Rust crates and compiles `th07`. |
+| **`gcc`** *(+ `musl-dev` on Alpine)* | Build & install | Provides the standard system linker (`cc`/`ld`) that Cargo uses to produce the final Linux binary. No C/C++ game code is compiled. |
+| **`wayland-libs`** (`libwayland-client0` / `wayland`) | Running the game | Lets `th07` open and display a native Wayland window (loaded dynamically at runtime). |
+| **`libxkbcommon`** (`libxkbcommon0`) | Running the game | Translates keyboard layouts and key presses on Wayland. |
+| **`mesa-vulkan-drivers`** (`vulkan-icd-loader` / `vulkan-loader`) | Running the game | GPU driver library used to render graphics with Vulkan (falls back to OpenGL / Mesa Zink automatically). |
+| **Japanese fonts** *(optional)* | Running the game | Renders Japanese dialogue, spellcard names, and the `東方妖々夢` window title cleanly (`DroidSansFallback` / `Noto Sans CJK`). |
+
+### Packages by Distribution
+
+| Distribution | Build & Install Packages | Runtime & Optional Japanese Fonts |
+| :--- | :--- | :--- |
+| **Fedora / Workstation / Silverblue** | `cargo` `gcc` | `wayland-libs` `libxkbcommon` `mesa-vulkan-drivers` `google-droid-sans-fonts` |
+| **Debian / Ubuntu** | `cargo` `gcc` | `libwayland-client0` `libxkbcommon0` `mesa-vulkan-drivers` `fonts-droid-fallback` |
+| **Arch Linux** | `rust` `gcc` | `wayland` `libxkbcommon` `vulkan-icd-loader` `noto-fonts-cjk` |
+| **Void Linux** | `rust` `gcc` | `wayland` `libxkbcommon` |
+| **Alpine Linux (`musl`)** | `rust` `cargo` `gcc` `musl-dev` | `libxkbcommon` `wayland-libs-client` `vulkan-loader` `mesa-vulkan-dri3` |
+
+### Building Cleanly with Distrobox or Fedora `toolbox` (Optional)
+
+You do **not** need to install `cargo` or `gcc` directly onto your host system (especially useful on immutable/atomic distros like Fedora Silverblue, Bazzite, or SteamOS). You can install the build tools inside a container, build and install `th07` into your shared `~/.local` home directory, and then run `th07` natively on the host:
+
+- **Using [Distrobox](https://distrobox.it/) (any Linux distro):**
+  ```bash
+  distrobox create -n th07-build --image fedora:latest
+  distrobox enter th07-build
+  sudo dnf install -y cargo gcc
+  cargo run --release -- install "/path/to/TH07 ~ Perfect Cherry Blossom.zip"
+  exit
+  # Now run natively on your host:
+  th07
+  ```
+- **Using Fedora `toolbox` (Fedora Workstation / Silverblue / Kinoite):**
+  ```bash
+  toolbox create
+  toolbox enter
+  sudo dnf install -y cargo gcc
+  cargo run --release -- install "/path/to/TH07 ~ Perfect Cherry Blossom.zip"
+  exit
+  # Now run natively on your host:
+  th07
+  ```
+
+> **Missing Japanese fonts?** Building **never fails** and the game **never crashes** if Japanese TrueType fonts (`DroidSansFallbackFull.ttf` / Noto CJK) are absent on a minimal system — `th07-rs` gracefully falls back to its built-in 5×7 ASCII bitmap font.
+
+---
+
+## 6. Usage & Controls
+
+### Installing or running directly
+
+`install` accepts either a **folder (any directory tree)** or a **`.zip` archive**, validates `Th07.dat` and `Thbgm.dat`, and installs without root privileges:
+
+- Binary: `~/.local/bin/th07`
+- Game data, saves (`score.dat`, `Th07.cfg`), and `replay/`: `~/.local/share/th07-rs/`
+- Application icon: `~/.local/share/icons/hicolor/scalable/apps/th07-rs.svg`
+- Desktop launcher: `~/.local/share/applications/th07-rs.desktop`
+
+To run without installing:
+
+```bash
+cargo run --release -- --assets "/path/to/TH07 ~ Perfect Cherry Blossom"
+# or:
+TH07_ASSETS_DIR="/path/to/TH07 ~ Perfect Cherry Blossom" cargo run --release
+```
+
+Asset lookup priority on startup:
+1. `--assets <DIR>`
+2. `TH07_ASSETS_DIR` environment variable
+3. `~/.local/share/th07-rs` (or `$XDG_DATA_HOME/th07-rs`)
+4. Current working directory (`.`)
+
+Runtime environment flags:
+- `TH07_BACKEND=gl` — force OpenGL / Mesa Zink fallback instead of Vulkan.
+- `TH07_NO_AUDIO=1` — disable `oxisound-pulse` audio output.
+- `TH07_NO_GAMEPAD=1` — disable Linux gamepad hotplug polling.
+- `TH07_ALWAYS_ON_TOP=1` — keep the Wayland window above other windows.
+- `TH07_TRACE_FRAMES=1` — print a one-line state summary every 60 frames (`frame`, supervisor state, stage, enemy/bullet/item counts, fps).
+- `TH07_DUMP_FRAME` / `TH07_DUMP_AT_FRAME` / `TH07_EXIT_AFTER_FRAMES` / `TH07_SCRIPT_KEYS` — scripted frame-capture knobs used by `verify_gameplay`.
+
+### Controls
+
+Both ergonomic **WASD + JKL** and classic Touhou bindings are active simultaneously (and primary bindings can be customized live in **Options → Key Config**):
 
 | Action | Primary (WASD + JKL) | Classic Alternatives |
 | :--- | :--- | :--- |
@@ -45,75 +232,71 @@ Clean `Th07.dat` is automatically prioritized over fan-patched `th07e.dat` if bo
 | Bomb / Cancel | `K` | `X` |
 | Focus (slow + visible hitbox) | `L` | `Left Shift` / `Right Shift` |
 | Pause (in-game) | `Enter` | `Esc` |
+| Back / Cancel (menus) | `Esc` | `K`, `X` |
+| Fast-forward dialogue (Skip) | `U` | `Left Ctrl` / `Right Ctrl` |
 | Toggle Fullscreen | `F11` / `Alt+Enter` | — |
 | Instant Quit (when paused) | `Q` | — |
 
-## Implementation status
+**Plug-and-play Linux Gamepad / Joystick support (Xbox layout):** Connect any USB or Bluetooth gamepad (Xbox, PlayStation DualShock/DualSense, Switch Pro, 8BitDo, or generic HID joystick) at any time — before launch or mid-game — and it works immediately with zero configuration: Left Stick / D-Pad moves, `A`/`Cross` shoots & confirms, `B`/`Circle` bombs & cancels, `RB`/`R1` focuses (slow movement), `X`/`Square` fast-forwards dialogue, `Start`/`Menu (≡)` pauses, and `Select`/`View` goes back (`TH07_NO_GAMEPAD=1` disables polling if needed).
 
-This is an in-progress translation of [`some100/th07`](https://github.com/some100/th07).
-The engine (formats, game logic, stages, ECL VM, rendering queue) is written in
-safe Rust; `unsafe` is confined to the Win32/DirectSound C-ABI shims in
-`src/audio/dsound_shim.rs`, `src/audio/zwave.rs`, `src/core/chain.rs` and
-`src/core/memory.rs`, which model pointer-based APIs from the original binary.
-The code path the game actually uses for audio is the safe, pure-Rust
-`oxisound-pulse` mixer, and those shims are candidates for removal.
+---
 
-| Area | State |
-| :--- | :--- |
-| `Th07.dat` PBG4 archive, LZSS, `.anm` v2, `.std`, `.ecl`, `.msg` parsers | complete |
-| ANM v2 script VM | the complete opcode set: sprite / transform / colour / UV-scroll, `ANM_JUMP` and `ANM_DEC_JUMP` with real byte offsets + script time, `ANM_WAIT`, the five interpolation channels (pos / colour / alpha / rotation / scale with `ANM_EASE_*`), int/float arithmetic and RNG (`10000..=10009` var banks), conditional jumps (67–78), blend/z-write/camera-mode flags, `ANM_STOP` (freezes, keeps velocities, revivable) vs `ANM_EXIT` (terminal) and interrupt labels (`ANM_INTERRUPT_LABEL` 21 + the `0xffffffff` default) driven by `ECL_SET_PRIMARY_VM_INTERRUPT`/`ECL_SET_VM_INTERRUPT` (128/129) | complete |
-| Title / Extra / Phantasm / Practice / Replay / Result / Music Room / Options menus | complete |
-| `.std` 3D stage backdrop: position keyframes, `STD_JUMP` (instruction index + time), camera pos / look-at / up / fov interpolation with `StageEaseMode`, the tangent/bezier camera channels (14–28, `InterpCubic`), `STD_BG_SCRIPT1/2` (29/30) background VMs drawn through `stg{N}bg.anm` scripts `0x300+n`, `STD_HALT` + `ECL_SET_SCRIPT_WAIT_TIME`, fog | complete |
-| ECL enemy VM: jumps, sub calls, interrupts (108/109), arithmetic, RNG, comparisons, `ECL_SET_WAIT_TIMER`, `ECL_ADD_TIME`, movement modes (`AXIS` / `POLAR` / `ORBIT` / `INTERP` with `ANM_EASE_*`), `ECL_MOVE_POS_TIME` (55), value interpolation (`ECL_INIT_INTERP` 27 with `MathLerp`/`MathCubicInterp`), movement bounds, exit angles (52/155), `ECL_VEC_FROM_ANGLE_MAG` (151), `ECL_SET_PRIMARY_VM_ROT_Z` (150), bullet/laser spawn (`ECL_SPAWN_PREV_BULLET_PATTERN` 77 included), damage gating (`canBeDamaged`/`isHittable`/`canDie`, 103/104/116), spellcards, life/timer/periodic callbacks (112–115, 144; `ECL_BIND_TIMER_CALLBACK_TO_DEATH` 133), the per-enemy flags `noStackRet` (130), `hasNoCollision` (132), `isSurvivalSpellcard` (135), `isProjectile` (136), `despawn_on_oob` (137) and `freeze_ecl_during_bomb` (161), boss-side variable reads/writes (`ECL_GET_BOSS_INT/_FLOAT` 43/44, `ECL_SET_BOSS_RUN_INTERRUPT` 145), `ECL_REMOVE_BULLETS_RADIUS` (143), `ECL_SET_BULLET_SOUND` (81), `ECL_SET_DEATH_ANM` (98), `ECL_SET_NUM_BOSS_LIFE_MARKERS` (126), the no-op `ECL_IDFK` (147), the ANM VM interrupts (`ECL_SET_PRIMARY_VM_INTERRUPT` 128 / `ECL_SET_VM_INTERRUPT` 129 → `ANM_INTERRUPT_LABEL` 21 with the `0xffffffff` default label; `ANM_STOP` freezes and can be revived) and the effect opcodes 100/117/118/140/149; `ECL_SET_TRAIL` (138) in the enemy-trail row | substantial |
-| ECL variable space | local int/float banks, `LOCAL_INT3`/`FLOAT3`, the stage-wide `g_GlobalEclVars` (`GLOBAL_INT_1..4` / `GLOBAL_FLOAT_1..4`, shared by every enemy) and the engine-backed variables that map onto fields (`POS_X/Y`, `ANGLE`, `ANGULAR_VELOCITY`, `SPEED`, `ACCELERATION`, `ORBIT_*`, `MOVE_INTERP_*`, `LIFE`, `CUR_TIME`, `LAST_DAMAGE`, `BOSS_ID`, `DELTA_POS_*`, `ITEMDROP`, `SCORE`, boss life thresholds) are readable **and writable** |
-| Bullet engine | `SpawnBulletPattern`/`SpawnSingleBullet` argument layout, all 9 aim modes, `count2` speed layering, rank-scaled counts/speeds, `ECL_SET_SHOOT_INTERVAL`(+rand), shoot offset, bullet enable/disable, sprite-height hitboxes, and the per-bullet command list (`ECL_INIT_BULLET_CMD`, 79: burst speed, target velocity, angle accel, relative/absolute/aimed direction change, spawn delay, wall bounce `0x400`/`0x800` with `UpdateBulletBounce`); missing: spawn effects |
-| Enemy collision | player shots use `hitboxSize` + half-damage `grazeSize`, contact hitboxes, `canDie`/`isHittable`, `hasNoCollision` (132) and the projectile enemy behaviour of 136 (graze every 6 frames, 10 life per hitbox contact, no player damage); enemy trails not implemented |
-| Life/timer callbacks | `ECL_SET_LIFE_CALLBACK_THRESHOLD`/`_SUB` (112/113) plus the indexed `ECL_SET_LIFE_CALLBACK` (148): all four `lifeCallbackThreshold[4]` markers are armed, the first one the HP drops below fires its sub, clamps the life up to the marker, resets the per-phase bullet parameters and **wipes every non-boss enemy** (the spell-card transition) |
-| Lasers | `ECL_SPAWN_LASER_PATTERN_FIXED`/`_MOVING` (82/83) with the full `EnemyLaserShooter` layout, the three-phase state machine (`spawning` warning ramp → `active` → `despawning` shrink, `flags & 1` alpha fade), `speed1` beam growth with `startLength` clamping, hitbox window, plus the control ops `ECL_SET_LASER_IDX` (84), `ECL_ADD_LASER_ANGLE` (85), `ECL_AIM_LASER_ANGLE_AT_PLAYER` (86), `ECL_SET_LASER_POS_REL` (87), `ECL_STOP_LASER` (89), `ECL_SET_LASER_ANGLE` (152), `ECL_SET_LASER_HIDE_WARNING` (156), `ECL_SET_LASER_START_LEN` (157) and `ECL_SET_LASER_OFFSETS` (158) routed through stable laser ids | complete for fixed/moving beams |
-| Effects | `EffectManager` pool (400 normal + 8 special slots, 34-type `g_EffectMapping`), burst / gather / orbit / weather physics, camera- and player-following effects, `ECL_SPAWN_EFFECT` (100, enemy-attached orbit aura), `ECL_SPAWN_PARTICLES` (117), `ECL_SPAWN_MOVING_PARTICLES` (118), `ECL_SET_GLOBAL_EFFECT_COLOR_MUL` (140), `ECL_SET_SPECIAL_EFFECT_POS` (149) and the spell ring (`ECL_BEGIN_SPELLCARD` 90 / `END_SPELLCARD` 91, released with `Enemy::ResetEffectArray`); layers 0/2/3 draw as 2D sprites, the 3D weather layer (1) is not drawn yet | partial |
-| Enemy trails | `ECL_SET_TRAIL` (138): 96-node history of position/velocity/angle, history-keeping OOB despawn, trail hitboxes every 6th node with the `flags & 2` taper and the `flags & 16` head-hide; the ribbon itself is approximated with sprite ghosts every `trailNodeStep` nodes (no triangle-strip mesh yet) | partial |
-| EX instruction table (`EnemyEclInstr.cpp`) | `ECL_RUN_EX_INS` (121) / `ECL_SET_EX_INS` (122) dispatch with a persistent per-frame call, plus EX 0 (`SetPosToBoss`), 1 (`AliceCurveBullets`), 3 (no-op), 4 (`DespawnLargeBulletAndSavePos`) and 5 (`CopyMainBossMovement`); the sprite-swap / laser-reflection / `ScreenEffect` / game-speed / music-fade entries (2, 6–23) are explicit no-ops because the port does not model their bullet internals yet | partial |
-| Secondary enemy ANM VMs (`ECL_SET_SUB_ANM`, 96) | `Enemy::vms[2]` slots run their own ANM scripts next to the primary sprite (`vms[0]` rotates with the enemy, `vms[1]` counter-rotates) and are cleared when the script ends or `arg1 = -1` |
-| Replay format | byte-exact `T7RP`: `ReplayHeader`/`ReplayData`/stage blocks, rolling-key obfuscation, `0x3f000318` checksum, LZSS body, `parse_replay` validation and `serialize_replay` layout; recording/playback driving the game loop is not wired yet | partial |
-| Replay recording/playback wiring, `score.dat` history, endings | partial (data + screens exist, TH07 replay bytes are parsed/serialized but not recorded or played back in-game) |
+## 7. Testing & Verification
 
-Two hangs that made the first in-game frame freeze have been fixed:
+Safety and code-quality guarantees enforced across the crate (`Cargo.toml`, `src/lib.rs`, and `src/bin/th07.rs`):
 
-- `global_anm()` was locked for the whole combat update **and** re-locked inside
-  the ECL handler for `ECL_SET_ANM` (95). A `std::sync::Mutex` is not
-  re-entrant, so the very first enemy that changed its sprite dead-locked the
-  game loop (this is the "title screen → in-game → frozen after a second"
-  symptom). The update now takes exactly one lock per frame and passes
-  `&AnmManager` down to the VM. `combat::tests::set_anm_does_not_deadlock_the_update_loop`
-  runs the update on a watchdog so the regression cannot come back silently.
-- `std::sync::Mutex` was also re-entered in `file_system::open_path` (asset lock
-  → `read_game_file` → asset lock). It now calls `read_game_file` directly.
-
-Additionally, two unbounded loops that could freeze a frame are now bounded:
-`STD_JUMP` to an instruction index past the end of the `.std` script (that field
-is an index, not a frame number, as in `Stage.cpp`), and
-`ECL_NORMALIZE_ANGLE` on very large angles (now uses the bounded
-`AddNormalizeAngle` port instead of two unbounded `while` loops).
-
-## Testing & Verification
+- `#![forbid(unsafe_code)]` — zero `unsafe` blocks anywhere in the crate or tools.
+- Warning-free Clippy builds (`-D warnings`) across all targets and feature sets.
+- Dependency vulnerability auditing via `cargo audit` (0 security advisories).
 
 ```bash
-cargo test
+cargo clippy --all-targets -- -D warnings
+cargo clippy --no-default-features --all-targets -- -D warnings
+cargo audit
+cargo test                 # 108 unit tests + 5 byte-exact tests
+cargo build --examples     # helper utilities in tools/
+```
+
+Asset inspection and full archive verification against your local copy of `Th07.dat`:
+
+```bash
 cargo run --example list_assets -- "/path/to/TH07 ~ Perfect Cherry Blossom"
 cargo run --example verify_assets -- "/path/to/TH07 ~ Perfect Cherry Blossom"
 cargo run --example check_anm -- "/path/to/TH07 ~ Perfect Cherry Blossom" title00.anm
-cargo run --release --example verify_gameplay -- "/path/to/TH07 ~ Perfect Cherry Blossom"
 ```
 
-`TH07_TRACE_FRAMES=1 th07` prints a one-line state summary every 60 frames
-(`frame`, supervisor state, stage, enemy/bullet/item counts, fps); if a run ever
-stalls, the last line shows where. `TH07_DUMP_FRAME` / `TH07_DUMP_AT_FRAME` /
-`TH07_EXIT_AFTER_FRAMES` / `TH07_SCRIPT_KEYS` are the headless frame-capture
-knobs used by `verify_gameplay`.
+End-to-end live Wayland verification (tests title screen, menu navigation, Stage 1 gameplay, and OpenGL/Zink fallback against real assets):
 
-## Credits
+```bash
+cargo build --bin th07
+cargo run --example verify_gameplay -- "/path/to/TH07 ~ Perfect Cherry Blossom"
+```
 
-- **[some100/th07](https://github.com/some100/th07)** for the matching C++ decompilations of Touhou 07.
-- **[GensokyoClub/th06](https://github.com/GensokyoClub/th06)** for the matching C++ decompilations of Touhou 06.
-- **[nicobm/th06-rs](https://github.com/nicobm/th06-rs)** for the pure-Rust Wayland/Vulkan/`oxisound-pulse` engine template.
+If a run ever stalls, launch with `TH07_TRACE_FRAMES=1 th07` to print a one-line state summary every 60 frames (`frame`, supervisor state, stage, enemy/bullet/item counts, and FPS).
+
+---
+
+## 8. Troubleshooting
+
+- **Alpine Linux (`musl`) dynamic linking:** Because `winit` and `wgpu` load `libwayland-client.so` and `libvulkan.so` dynamically via `dlopen`, compile dynamically on `musl` targets:
+  ```bash
+  RUSTFLAGS="-C target-feature=-crt-static" cargo build --release --bin th07
+  ```
+- **Missing Wayland or XKB libraries in minimal containers:** On Fedora Silverblue, exit `toolbox` and launch `~/.local/bin/th07` directly on the host, or install `libxkbcommon` inside the container. (Audio uses pure-Rust `oxisound-pulse` directly over the host's PipeWire/PulseAudio socket.)
+- **Vulkan driver issues:** Force the OpenGL / Mesa Zink backend with `TH07_BACKEND=gl th07`.
+- **Running `th07` without assets:** The binary prints terminal instructions explaining which v1.00b assets are required and how to pass them via `install` or `--assets`.
+
+---
+
+## 9. License
+
+Released under the **MIT License** ([`LICENSE`](LICENSE)), based on [some100/th07](https://github.com/some100/th07) (CC0 1.0 Universal). Original Touhou Project assets and music remain the property of Team Shanghai Alice and are not included in this repository.
+
+---
+
+## 10. Credits and Acknowledgments
+
+- **[some100/th07](https://github.com/some100/th07)** for the matching C++ decompilation of Touhou 07.
+- **[GensokyoClub/th06](https://github.com/GensokyoClub/th06)** for the foundational matching C++ decompilation of Touhou 06.
+- **[nicobm/th06-rs](https://github.com/nicobm/th06-rs)** for the pure-Rust Wayland / Vulkan / `oxisound-pulse` engine architecture.
 - **Team Shanghai Alice (ZUN)** for *Touhou Youyoumu ~ Perfect Cherry Blossom*.

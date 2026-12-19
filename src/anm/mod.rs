@@ -965,6 +965,7 @@ impl AnmManager {
 
     /// Draws a sprite centered at `(cx, cy)` by cumulative sprite ID.
     /// Returns `true` if the sprite existed and was drawn.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_sprite(
         &self,
         anm_key: &str,
@@ -995,6 +996,7 @@ impl AnmManager {
     }
 
     /// Draws a sprite from a specific entry `(entry_idx, local_sprite_id)` centered at `(cx, cy)`.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_entry_sprite(
         &self,
         anm_key: &str,
@@ -1026,6 +1028,7 @@ impl AnmManager {
     }
 
     /// Draws a sprite from its top-left corner `(x, y)` stretched to `(w, h)`.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_sprite_rect(
         &self,
         anm_key: &str,
@@ -1055,6 +1058,7 @@ impl AnmManager {
     }
 
     /// Draws an entire uploaded texture stretched to `(x, y, w, h)`.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_texture_rect(
         &self,
         anm_key: &str,
@@ -1110,12 +1114,14 @@ impl AnmManager {
 }
 
 /// Converts logical 640x480 screen coordinates to Vulkan/wgpu NDC clip coordinates.
+#[cfg(feature = "vulkan")]
 #[inline]
 fn to_ndc(x: f32, y: f32) -> [f32; 4] {
     [(x / 320.0) - 1.0, 1.0 - (y / 240.0), 0.0, 1.0]
 }
 
 /// Submits a textured 2D quad in 640x480 logical coordinates to the GPU backend.
+#[allow(clippy::too_many_arguments)]
 pub fn draw_textured_quad(
     texture_id: i32,
     cx: f32,

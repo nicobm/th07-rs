@@ -47,9 +47,11 @@ pollster = { version = "0.4.0", optional = true }
 png = "0.18.1"
 jpeg-decoder = { version = "0.3.2", default-features = false }
 ab_glyph = "0.2.32"
-libloading = "0.8.9"
 oxisound = { version = "0.2.1", default-features = false, features = ["pulse"] }
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
+
+[lints.rust]
+unsafe_code = "forbid"
 
 [profile.dev]
 opt-level = 1
