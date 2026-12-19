@@ -42,6 +42,7 @@ pub struct Player {
     pub active_bomb: Option<ActiveBombState>,
     pub deathbomb_timer: i32,
     pub anm_key: String,
+    pub sht_header: Option<ShtHeader>,
     pub bullets: Vec<PlayerBullet>,
 }
 
@@ -66,6 +67,11 @@ impl Player {
             let _ = anm.load_anm("etama.anm");
         }
 
+        let sht_header = crate::assets::read_game_file(sht_parser::SHOOTER_FILES[shot_type as usize])
+            .ok()
+            .and_then(|bytes| ShtFile::parse(&bytes).ok())
+            .map(|sht| sht.header);
+
         Self {
             x: PLAYFIELD_X + PLAYFIELD_W * 0.5,
             y: PLAYFIELD_Y + PLAYFIELD_H - 64.0,
@@ -78,6 +84,7 @@ impl Player {
             active_bomb: None,
             deathbomb_timer: 0,
             anm_key,
+            sht_header,
             bullets: Vec::with_capacity(128),
         }
     }
@@ -86,8 +93,6 @@ impl Player {
         let mut bomb_just_activated = false;
         self.anim_tick += 1;
         self.focused = (input & button::TH_BUTTON_FOCUS) != 0;
-        let (fast, slow) = state.shot_type.move_speeds();
-        let speed = if self.focused { slow } else { fast };
 
         let mut dx = 0.0f32;
         let mut dy = 0.0f32;
@@ -110,11 +115,23 @@ impl Player {
         } else {
             0
         };
-        if dx != 0.0 && dy != 0.0 {
-            let inv = std::f32::consts::FRAC_1_SQRT_2;
-            dx *= inv;
-            dy *= inv;
-        }
+        let is_diag = dx != 0.0 && dy != 0.0;
+        let speed = if let Some(h) = &self.sht_header {
+            match (self.focused, is_diag) {
+                (false, false) => h.speed,
+                (true, false) => h.speed_focus,
+                (false, true) => h.speed_diagonal,
+                (true, true) => h.speed_diagonal_focus,
+            }
+        } else {
+            let (fast, slow) = state.shot_type.move_speeds();
+            let base = if self.focused { slow } else { fast };
+            if is_diag {
+                base * std::f32::consts::FRAC_1_SQRT_2
+            } else {
+                base
+            }
+        };
 
         self.x = (self.x + dx * speed).clamp(PLAYFIELD_X + 12.0, PLAYFIELD_X + PLAYFIELD_W - 12.0);
         self.y = (self.y + dy * speed).clamp(PLAYFIELD_Y + 18.0, PLAYFIELD_Y + PLAYFIELD_H - 18.0);
@@ -153,7 +170,7 @@ impl Player {
             self.active_bomb = Some(bomb);
             bomb_just_activated = true;
             if let Ok(snd) = global_sound().lock() {
-                snd.play_sfx(sfx::BOMB_REIMU_A);
+                snd.play_sfx(sfx::BOMB);
             }
         }
 
