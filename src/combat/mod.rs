@@ -854,6 +854,8 @@ pub struct CombatWorld {
     pub pending_gui_bonus_score: Option<i32>,
     /// Deferred `Gui::ShowSpellcardBonus(score)`.
     pub pending_gui_spellcard_bonus: Option<i32>,
+    /// Deferred `AsciiManager::SetBossMarkerInterrupt(idx, interrupt)`.
+    pub pending_boss_marker_interrupt: Option<(i32, i32)>,
 }
 
 /// Deferred `ECL_SPAWN_ENEMY_*` (92/93) spawn: sub id, screen position,
@@ -873,6 +875,8 @@ struct SpellcardEndInfo {
 #[derive(Default)]
 struct EclStepOutputs {
     spellcard_end: Option<SpellcardEndInfo>,
+    boss_present: Option<bool>,
+    boss_marker_interrupt: Option<(i32, i32)>,
     new_bullets: Vec<EnemyBullet>,
     laser_ops: Vec<LaserOp>,
     new_items: Vec<Item>,
@@ -979,6 +983,7 @@ impl CombatWorld {
             pending_popups: Vec::new(),
             pending_gui_bonus_score: None,
             pending_gui_spellcard_bonus: None,
+            pending_boss_marker_interrupt: None,
         }
     }
 
@@ -5100,17 +5105,26 @@ impl CombatWorld {
                 99 => {
                     let boss_id = resolve_i(e, 0, rng);
                     let was_boss = e.is_boss;
+                    let old_boss_id = e.boss_id;
                     e.is_boss = boss_id >= 0;
                     e.boss_id = if e.is_boss { boss_id } else { -1 };
                     if e.is_boss {
                         let (name, _spell, _bgm) = Self::stage_boss_info(state.stage);
                         e.name = name;
-                        // `ECL_SET_BOSS` only registers the boss and health
-                        // bar; music changes come from `MSG_MUSIC` in the
-                        // dialogue script (`Gui.cpp:956-978`).
+                        // `EclManager.cpp:1511-1519`: register the boss and
+                        // show its bottom marker (music changes come from
+                        // `MSG_MUSIC`, not ECL_SET_BOSS).
+                        out.boss_present = Some(true);
+                        if (0..4).contains(&boss_id) {
+                            out.boss_marker_interrupt = Some((boss_id, 1));
+                        }
                     } else if was_boss {
                         // `EclManager.cpp:1521-1531`: ECL_SET_BOSS(-1) removes
                         // the boss from its slot and drops its owned effects.
+                        if (0..4).contains(&old_boss_id) {
+                            out.boss_present = Some(false);
+                            out.boss_marker_interrupt = Some((old_boss_id, 2));
+                        }
                         Self::reset_enemy_effects(e);
                     }
                 }
@@ -5818,6 +5832,12 @@ impl CombatWorld {
                 }
             }
         }
+        if let Some(present) = out.boss_present.take() {
+            self.boss_spawned = present;
+        }
+        if let Some(marker_interrupt) = out.boss_marker_interrupt.take() {
+            self.pending_boss_marker_interrupt = Some(marker_interrupt);
+        }
         if out.remove_non_boss_enemies {
             // `ECL_REMOVE_ALL_ENEMIES` (94) -> `EnemyManager::RemoveAllEnemies`.
             self.remove_all_enemies(8000, 0);
@@ -6043,6 +6063,7 @@ impl CombatWorld {
         // (`EnemyManager.cpp:943-1040`).
         let spellcard_active_on_death = self.spellcard_active();
         let mut boss_death_clear = false;
+        let mut boss_removed = false;
         let mut pending_death_effects: Vec<(i32, [f32; 3], i32)> = Vec::new();
         for e in &mut self.enemies {
             if !e.active || e.hp > 0 || !e.can_die {
@@ -6053,6 +6074,10 @@ impl CombatWorld {
             e.timer_cb_sub = None;
             e.periodic_sub = None;
             let death_type = e.death_type;
+            if e.is_boss {
+                // `EnemyManager.cpp:956,976`: bossPresent = 0 when a boss dies.
+                boss_removed = true;
+            }
             let pos = [e.x - PLAYFIELD_X, e.y - PLAYFIELD_Y, 0.0];
             match death_type {
                 3 => {
@@ -6172,6 +6197,9 @@ impl CombatWorld {
                 false
             }
         });
+        if boss_removed {
+            self.boss_spawned = false;
+        }
         if boss_death_clear {
             // `EnemyManager.cpp:999-1008`: boss death outside a spellcard
             // clears bullets/enemies for bonus score.

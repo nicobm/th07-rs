@@ -309,6 +309,9 @@ impl Supervisor {
                         snd.play_sfx(sfx::PAUSED);
                     }
                 } else {
+                    if let Ok(anm) = crate::anm::global_anm().lock() {
+                        self.gui.tick_ascii_vms(&anm);
+                    }
                     let game_input = if self.replay.is_playing() {
                         match self.replay.next_playback_input() {
                             Some(recorded) => recorded,
@@ -348,6 +351,10 @@ impl Supervisor {
                             .update(game_input, self.prev_game_input, &mut self.game)
                     };
                     self.prev_game_input = game_input;
+                    self.gui.update_ui_fade(
+                        self.player.x - crate::ui::PLAYFIELD_X,
+                        self.player.y - crate::ui::PLAYFIELD_Y,
+                    );
                     if let Some(st) = &mut self.stage {
                         st.update();
                     }
@@ -374,10 +381,17 @@ impl Supervisor {
                     let mut stage_done = false;
                     let mut popup_requests = Vec::new();
                     let mut framerate_multiplier = 1.0;
+                    let mut boss_marker_updates = Vec::new();
                     if let Some(combat) = &mut self.combat {
                         game_over = combat.update(&mut self.player, &mut self.game, bomb, msg_wait);
                         popup_requests = std::mem::take(&mut combat.pending_popups);
                         framerate_multiplier = combat.effective_framerate_multiplier;
+                        for e in &combat.enemies {
+                            if e.active && e.is_boss && (0..4).contains(&e.boss_id) {
+                                let marker_x = if e.has_no_collision { -999.0 } else { e.x };
+                                boss_marker_updates.push((e.boss_id as usize, marker_x));
+                            }
+                        }
                         if let Some(msg_id) = combat.pending_msg.take() {
                             // `GuiImpl::MsgRead`: clear bullets, non-boss
                             // enemies and collect items when a dialogue starts.
@@ -395,6 +409,16 @@ impl Supervisor {
                         self.popups.apply_request(request);
                     }
                     self.popups.update(framerate_multiplier);
+                    if let Some((idx, interrupt)) = self
+                        .combat
+                        .as_mut()
+                        .and_then(|c| c.pending_boss_marker_interrupt.take())
+                    {
+                        self.gui.set_boss_marker_interrupt(idx, interrupt);
+                    }
+                    for (idx, marker_x) in boss_marker_updates {
+                        self.gui.set_boss_marker(idx, marker_x, 472.0, 0);
+                    }
                     if let Some((arg, popup_type)) = self.game.pending_status_popup.take() {
                         self.gui.show_status_popup(arg, popup_type);
                     }
@@ -412,12 +436,16 @@ impl Supervisor {
                     {
                         self.gui.show_spellcard_bonus(score);
                     }
+                    let boss_present = self
+                        .combat
+                        .as_ref()
+                        .is_some_and(|c| c.boss_spawned);
                     let boss_hp = self
                         .combat
                         .as_ref()
                         .and_then(|c| c.active_boss())
                         .map(|b| b.hp as f32 / b.max_hp.max(1) as f32);
-                    self.gui.advance(self.game.stage, boss_hp.is_some(), boss_hp.unwrap_or(0.0));
+                    self.gui.advance(self.game.stage, boss_present, boss_hp.unwrap_or(0.0));
                     if let Ok(anm) = crate::anm::global_anm().lock() {
                         self.gui.tick_vms(&anm);
                     }
@@ -577,14 +605,20 @@ impl Supervisor {
                     ),
                     None => (None, None, None, None),
                 };
+                let boss_present = self
+                    .combat
+                    .as_ref()
+                    .is_some_and(|c| c.boss_spawned);
                 draw_hud(
                     &self.gui,
                     &self.game,
-                    b_hp.is_some(),
+                    boss_present,
                     b_name,
                     b_hp,
                     sc_name,
                     sc_secs,
+                    self.player.x,
+                    self.player.border_state,
                 );
                 if self.replay.is_playing() {
                     draw_text_centered("REPLAY", 76.0, 26.0, 1.3, 0xffaa_eeff);

@@ -6,6 +6,7 @@ pub mod msg_parser;
 
 use crate::anm::{draw_colored_quad, global_anm, AnmManager, AnmVm};
 use crate::game::GameState;
+use crate::player::BorderState;
 use crate::sound::global_sound;
 use ascii_manager::{draw_ascii_string, draw_text_shadow};
 
@@ -83,6 +84,16 @@ pub struct GuiHud {
     pub status_popup: GuiFormattedText,
     /// `GuiImpl::spellCardBonus`.
     pub spell_card_bonus: GuiFormattedText,
+    /// `AsciiManager::cherryGauge` (script 4).
+    pub cherry_gauge: AnmVm,
+    /// `AsciiManager::cherryBorderActive` (script 5).
+    pub cherry_border_active: AnmVm,
+    /// `AsciiManager::bossMarkers[4]` (script 6).
+    pub boss_markers: [AnmVm; 4],
+    /// `AsciiManager::bossDamageTint[4]`.
+    pub boss_damage_tint: [i32; 4],
+    /// `AsciiManager::uiFadeState`.
+    pub ui_fade_state: i32,
 }
 
 impl Default for GuiHud {
@@ -105,6 +116,11 @@ impl GuiHud {
             bonus_score: GuiFormattedText::default(),
             status_popup: GuiFormattedText::default(),
             spell_card_bonus: GuiFormattedText::default(),
+            cherry_gauge: AnmVm::default(),
+            cherry_border_active: AnmVm::default(),
+            boss_markers: std::array::from_fn(|_| AnmVm::default()),
+            boss_damage_tint: [0; 4],
+            ui_fade_state: 0,
         }
     }
 
@@ -164,12 +180,89 @@ impl GuiHud {
             }
             self.vms0 = vms;
         }
+        let init_ascii = reinit_vms || self.cherry_gauge.anm_key.is_empty();
+        if init_ascii {
+            let mut gauge = AnmVm::with_script("ascii.anm", 4);
+            let mut border = AnmVm::with_script("ascii.anm", 5);
+            let mut markers: [AnmVm; 4] =
+                std::array::from_fn(|_| AnmVm::with_script("ascii.anm", 6));
+            if let Some(mgr) = anm {
+                gauge.visible = false;
+                gauge.tick(mgr);
+                border.visible = false;
+                border.tick(mgr);
+                for marker in &mut markers {
+                    marker.visible = false;
+                    marker.tick(mgr);
+                }
+            }
+            self.cherry_gauge = gauge;
+            self.cherry_border_active = border;
+            self.boss_markers = markers;
+            self.boss_damage_tint = [0; 4];
+            self.ui_fade_state = 1;
+            self.cherry_gauge.pending_interrupt = 1;
+        }
+        // `Player::AddedCallback` (`Player.cpp:2465-2467`): hide markers
+        // 0..2 at every stage start.
+        for marker in self.boss_markers.iter_mut().take(3) {
+            marker.pending_interrupt = 2;
+        }
     }
 
     /// `Gui::UpdateGui`: executes all `vms0` scripts once per frame.
     pub fn tick_vms(&mut self, anm: &AnmManager) {
         for vm in &mut self.vms0 {
             vm.tick(anm);
+        }
+    }
+
+    /// `AsciiManager::UpdateScripts`: advances cherry gauge and boss markers.
+    pub fn tick_ascii_vms(&mut self, anm: &AnmManager) {
+        if self.cherry_gauge.anm_key.is_empty() {
+            return;
+        }
+        self.cherry_gauge.tick(anm);
+        self.cherry_border_active.tick(anm);
+        for marker in &mut self.boss_markers {
+            marker.tick(anm);
+        }
+    }
+
+    /// `Player::UpdateUI` (`Player.cpp:2187-2212`): fades the cherry gauge
+    /// near the bottom-left playfield corner.
+    pub fn update_ui_fade(&mut self, player_local_x: f32, player_local_y: f32) {
+        if self.cherry_gauge.anm_key.is_empty() {
+            return;
+        }
+        if player_local_y >= 400.0 {
+            if self.ui_fade_state != 2 && player_local_x < 160.0 {
+                self.cherry_gauge.pending_interrupt = 2;
+                self.ui_fade_state = 2;
+            } else if self.ui_fade_state == 2 && player_local_x > 160.0 {
+                self.cherry_gauge.pending_interrupt = 3;
+                self.ui_fade_state = 3;
+            }
+        } else if self.ui_fade_state == 2 {
+            self.cherry_gauge.pending_interrupt = 3;
+            self.ui_fade_state = 3;
+        }
+    }
+
+    /// `AsciiManager::SetBossMarkerInterrupt`.
+    pub fn set_boss_marker_interrupt(&mut self, idx: i32, interrupt: i32) {
+        if let Some(marker) = usize::try_from(idx).ok().and_then(|i| self.boss_markers.get_mut(i)) {
+            marker.pending_interrupt = interrupt;
+        }
+    }
+
+    /// `AsciiManager::SetBossMarkerPos` + `SetBossDamageTint`.
+    pub fn set_boss_marker(&mut self, idx: usize, x: f32, y: f32, damage_tint: i32) {
+        if let Some(marker) = self.boss_markers.get_mut(idx) {
+            marker.pos = [x, y, 0.0];
+        }
+        if let Some(tint) = self.boss_damage_tint.get_mut(idx) {
+            *tint = damage_tint;
         }
     }
 
@@ -262,8 +355,38 @@ impl GuiHud {
     }
 }
 
+
+/// Draws one `ANM_SPRITE_ASCII_DIGITS` (8x12) digit with `AnmVm` anchor 0
+/// (centered at `(x, y)`, matching `AsciiManager::cherryDigit`).
+fn draw_cherry_digit(
+    anm: &AnmManager,
+    digit: i32,
+    x: f32,
+    y: f32,
+    scale_x: f32,
+    scale_y: f32,
+    color: u32,
+) {
+    if !(0..=9).contains(&digit) {
+        return;
+    }
+    let _ = anm.draw_entry_sprite(
+        "ascii.anm",
+        0,
+        132 + digit,
+        x,
+        y,
+        scale_x,
+        scale_y,
+        0.0,
+        color,
+        false,
+    );
+}
+
 /// Draws the Touhou 07 in-game frame/bezel and HUD from `front.anm`,
 /// matching `Gui::DrawGameScene` + `Gui::DrawStageElements` (`Gui.cpp`).
+#[allow(clippy::too_many_arguments)]
 pub fn draw_hud(
     hud: &GuiHud,
     state: &GameState,
@@ -272,6 +395,8 @@ pub fn draw_hud(
     boss_hp_ratio: Option<f32>,
     spellcard_name: Option<&str>,
     spellcard_secs: Option<i32>,
+    player_x: f32,
+    border_state: BorderState,
 ) {
     let Ok(anm) = global_anm().lock() else {
         return;
@@ -503,6 +628,130 @@ pub fn draw_hud(
     }
     let _ = boss_hp_ratio;
 
+    // `AsciiManager::DrawStrings` boss position markers (`AsciiManager.cpp:331-361`).
+    for (i, marker) in hud.boss_markers.iter().enumerate() {
+        if !marker.visible {
+            continue;
+        }
+        let mx = marker.pos[0];
+        if !(56.0..=392.0).contains(&mx) {
+            continue;
+        }
+        let char_width = (mx - player_x).abs();
+        let alpha = if char_width < 64.0 {
+            (char_width * 128.0 / 64.0 + 48.0) as u32
+        } else {
+            176
+        };
+        let color = if hud.boss_damage_tint[i] != 0 {
+            (128u32 << 24) | 0x0040_40ff
+        } else {
+            (alpha << 24) | 0x00ff_ffff
+        };
+        let _ = anm.draw_vm_colored(marker, color);
+    }
+
+    // `AsciiManager::DrawPopups` cherry gauge (`AsciiManager.cpp:1139-1293`).
+    if hud.cherry_gauge.visible {
+        let gauge = &hud.cherry_gauge;
+        let _ = anm.draw_vm(gauge);
+        let gauge_alpha = (gauge.color >> 24) & 0xff;
+        let gx = gauge.pos[0];
+        let gy = gauge.pos[1];
+
+        let mut x = gx + 46.0;
+        let mut y = gy + 11.0;
+        let cherry_maxed = state.cherry >= state.cherry_max;
+        let (r, g, b) = if cherry_maxed {
+            (255u32, 208u32, 128u32)
+        } else if state.cherry >= 50_000 {
+            (255, 255, 128)
+        } else {
+            (255, 255, 255)
+        };
+        let color = (gauge_alpha << 24) | (r << 16) | (g << 8) | b;
+        let mut cherry = state.cherry;
+        let mut divisor = 100_000i32;
+        let mut has_nonzero = false;
+        for _ in 0..6 {
+            let digit = cherry / divisor;
+            cherry %= divisor;
+            if digit != 0 {
+                has_nonzero = true;
+            }
+            if has_nonzero || divisor == 1 {
+                draw_cherry_digit(&anm, digit, x, y, 1.0, 1.0, color);
+            }
+            x += 7.0;
+            divisor /= 10;
+        }
+
+        has_nonzero = false;
+        cherry = state.cherry_max;
+        let color = (gauge_alpha << 24) | (240u32 << 16) | (208u32 << 8) | 224u32;
+        x += 9.0;
+        let (mut max_divisor, max_digits) = if cherry < 1_000_000 {
+            (100_000i32, 6)
+        } else {
+            (1_000_000i32, 7)
+        };
+        for _ in 0..max_digits {
+            let digit = cherry / max_divisor;
+            cherry %= max_divisor;
+            if digit != 0 {
+                has_nonzero = true;
+            }
+            if has_nonzero || max_divisor == 1 {
+                draw_cherry_digit(&anm, digit, x, y, 1.0, 1.0, color);
+            }
+            x += 7.0;
+            max_divisor /= 10;
+        }
+
+        has_nonzero = false;
+        x = gx + 40.0 + 6.0 + 7.0;
+        y = gy + 2.0;
+        cherry = state.cherry_plus;
+        let (color, scale, x_inc) = if border_state != BorderState::None {
+            let mut d = cherry % 4000;
+            if d >= 2000 {
+                d = 4000 - d;
+            }
+            let gb = (cherry * 192 / 50_000 + d * 64 / 2000) as u8;
+            (
+                (gauge_alpha << 24) | (255u32 << 16) | (u32::from(gb) << 8) | u32::from(gb),
+                1.41f32,
+                10.0f32,
+            )
+        } else {
+            ((gauge_alpha << 24) | (192u32 << 16) | (128u32 << 8) | 0xb0u32, 1.0, 7.0)
+        };
+        if border_state != BorderState::None {
+            x += 2.0;
+            y -= 2.0;
+        }
+        let mut plus_divisor = 10_000i32;
+        for _ in 0..5 {
+            let digit = cherry / plus_divisor;
+            cherry %= plus_divisor;
+            if digit != 0 {
+                has_nonzero = true;
+            }
+            if has_nonzero || plus_divisor == 1 {
+                draw_cherry_digit(&anm, digit, x, y, scale, scale, color);
+            }
+            x += x_inc;
+            plus_divisor /= 10;
+        }
+        if border_state == BorderState::Active {
+            let _ = anm.draw_vm_screen_at(
+                &hud.cherry_border_active,
+                gx + 24.0,
+                gy + 8.0,
+            );
+        }
+    }
+
     // `Gui::OnDraw` transient AsciiManager strings (`Gui.cpp:268-335`).
     if hud.bonus_score.display_arg != 0 {
         let text = format!("BONUS {:8}", hud.bonus_score.fmt_arg);
@@ -646,6 +895,36 @@ mod tests {
         assert_eq!(hud.boss_bar_state, 0);
         assert_eq!(hud.boss_bar_alpha, 0);
         assert_eq!(hud.boss_bar_eased, 0.0);
+        assert_eq!(hud.cherry_gauge.anm_key, "ascii.anm");
+        assert_eq!(hud.cherry_gauge.script_id, 4);
+        assert_eq!(hud.cherry_border_active.script_id, 5);
+        assert_eq!(hud.boss_markers[0].script_id, 6);
+        assert_eq!(hud.ui_fade_state, 1);
+        assert_eq!(hud.cherry_gauge.pending_interrupt, 1);
+        assert_eq!(hud.boss_markers[0].pending_interrupt, 2);
+    }
+
+    #[test]
+    fn cherry_gauge_fade_and_boss_markers_follow_player_and_ecl_rules() {
+        let mut hud = GuiHud::new();
+        hud.reset_for_stage(true, None);
+        hud.update_ui_fade(100.0, 450.0);
+        assert_eq!(hud.ui_fade_state, 2);
+        assert_eq!(hud.cherry_gauge.pending_interrupt, 2);
+        hud.update_ui_fade(200.0, 450.0);
+        assert_eq!(hud.ui_fade_state, 3);
+        assert_eq!(hud.cherry_gauge.pending_interrupt, 3);
+        hud.ui_fade_state = 2;
+        hud.update_ui_fade(200.0, 300.0);
+        assert_eq!(hud.ui_fade_state, 3);
+
+        hud.set_boss_marker_interrupt(1, 1);
+        assert_eq!(hud.boss_markers[1].pending_interrupt, 1);
+        hud.set_boss_marker(2, 150.0, 472.0, 1);
+        assert_eq!(hud.boss_markers[2].pos, [150.0, 472.0, 0.0]);
+        assert_eq!(hud.boss_damage_tint[2], 1);
+        hud.set_boss_marker_interrupt(-1, 2);
+        hud.set_boss_marker_interrupt(9, 2);
     }
 
     #[test]

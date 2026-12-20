@@ -1239,6 +1239,14 @@ impl AnmManager {
     pub fn draw_vm(&self, vm: &AnmVm) -> bool {
         self.draw_vm_screen_at(vm, vm.pos[0], vm.pos[1])
     }
+
+    /// Draws an `AnmVm` with an override ARGB tint (used by the HUD's
+    /// distance/damage-tinted boss markers and border-active cherry gauge).
+    pub fn draw_vm_colored(&self, vm: &AnmVm, color: u32) -> bool {
+        let mut copy = vm.clone();
+        copy.color = color;
+        self.draw_vm(&copy)
+    }
 }
 
 /// Converts logical 640x480 screen coordinates to Vulkan/wgpu NDC clip coordinates.
