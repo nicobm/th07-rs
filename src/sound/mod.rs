@@ -118,9 +118,29 @@ pub fn sfx_filename(idx: usize) -> Option<&'static str> {
     SFX_LIST.get(buf_idx).copied()
 }
 
+/// `Supervisor::LoadAudio` / `PlayAudio` path conversion: keep only the file
+/// name and force the `.wav` extension (`bgm/th07_02.mid` -> `th07_02.wav`).
+#[must_use]
+pub fn normalize_bgm_name(path: &str) -> Option<String> {
+    let base = path.rsplit(['/', '\\']).next()?.trim();
+    if base.is_empty() {
+        return None;
+    }
+    let stem = base.rsplit_once('.').map_or(base, |(stem, _)| stem);
+    if stem.is_empty() {
+        return None;
+    }
+    Some(format!("{stem}.wav"))
+}
+
+/// Number of preloaded-audio slots (`SoundPlayer::bgmFileNames[16]`).
+pub const AUDIO_SLOT_COUNT: usize = 16;
+
 pub struct SoundPlayer {
     pub tracks: Vec<ThBgmFormat>,
     pub current_track: Option<String>,
+    /// `SoundPlayer::bgmFileNames[16]` populated by `LoadAudio`.
+    pub audio_slots: [Option<String>; AUDIO_SLOT_COUNT],
     pub bgm_enabled: bool,
     pub sfx_enabled: bool,
 }
@@ -137,6 +157,7 @@ impl SoundPlayer {
         Self {
             tracks: Vec::new(),
             current_track: None,
+            audio_slots: std::array::from_fn(|_| None),
             bgm_enabled: true,
             sfx_enabled: true,
         }
@@ -160,12 +181,9 @@ impl SoundPlayer {
         }
     }
 
-    /// Plays a BGM track by name (e.g. `"th07_01.wav"`) or index from `Thbgm.dat`.
+    /// Plays (or restarts from the beginning) a BGM track by name.
     pub fn play_bgm_by_name(&mut self, name: &str) {
         if !self.bgm_enabled {
-            return;
-        }
-        if self.current_track.as_deref() == Some(name) {
             return;
         }
         let Some(track) = self
@@ -176,6 +194,13 @@ impl SoundPlayer {
         else {
             return;
         };
+        // `PlayLoadedAudio`/`PlayAudio` reopen and restart the track even when
+        // it is already the current one; reusing the staged PCM avoids a
+        // redundant disk read while still seeking back to frame 0.
+        if self.current_track.as_deref() == Some(track.name.as_str()) {
+            crate::audio::output::play_bgm(true);
+            return;
+        }
         let Some(thbgm_path) = crate::assets::bgm_archive_path() else {
             return;
         };
@@ -194,11 +219,47 @@ impl SoundPlayer {
         }
     }
 
-    pub fn play_bgm_index(&mut self, idx: usize) {
-        if let Some(track) = self.tracks.get(idx) {
-            let name = track.name.clone();
-            self.play_bgm_by_name(&name);
+    /// `Supervisor::LoadAudio(idx, path)` (`Supervisor.cpp:1303-1330`):
+    /// records the `.wav` track name in preload slot `idx`.
+    pub fn load_audio(&mut self, idx: usize, path: &str) -> bool {
+        if idx >= AUDIO_SLOT_COUNT {
+            return false;
         }
+        let Some(name) = normalize_bgm_name(path) else {
+            return false;
+        };
+        self.audio_slots[idx] = Some(name);
+        true
+    }
+
+    /// `Supervisor::PlayLoadedAudio(idx)` (`Supervisor.cpp:1333-1352`):
+    /// plays the track previously loaded in slot `idx`. Returns whether the
+    /// slot was populated (used by `MSG_MUSIC` / EX 20 fallbacks).
+    pub fn play_loaded_audio(&mut self, idx: usize) -> bool {
+        let Some(name) = self
+            .audio_slots
+            .get(idx)
+            .and_then(|slot| slot.as_deref())
+            .map(str::to_owned)
+        else {
+            return false;
+        };
+        self.play_bgm_by_name(&name);
+        true
+    }
+
+    /// `Supervisor::PlayAudio(path)` (`Supervisor.cpp:1356-1386`).
+    pub fn play_audio(&mut self, path: &str) -> bool {
+        let Some(name) = normalize_bgm_name(path) else {
+            return false;
+        };
+        self.play_bgm_by_name(&name);
+        true
+    }
+
+    /// `Supervisor::StopAudio()` (`Supervisor.cpp:1389-1417`).
+    pub fn stop_audio(&mut self) {
+        self.stop_bgm();
     }
 
     pub fn stop_bgm(&mut self) {
@@ -238,5 +299,22 @@ mod tests {
         assert_eq!(sfx_filename(sfx::BORDER_BREAK), Some("se_bonus.wav"));
         assert_eq!(sfx_filename(sfx::PAUSED), Some("se_pause.wav"));
         assert_eq!(sfx_filename(38), None);
+    }
+
+    #[test]
+    fn load_audio_normalizes_midi_paths_into_slots() {
+        assert_eq!(normalize_bgm_name("bgm/th07_02.mid").as_deref(), Some("th07_02.wav"));
+        assert_eq!(normalize_bgm_name("bgm\\th07_13b.mid").as_deref(), Some("th07_13b.wav"));
+        assert_eq!(normalize_bgm_name("th07_03.wav").as_deref(), Some("th07_03.wav"));
+        assert_eq!(normalize_bgm_name(" "), None);
+
+        let mut snd = SoundPlayer::new();
+        assert!(snd.load_audio(0, "bgm/th07_02.mid"));
+        assert!(snd.load_audio(1, "bgm/th07_03.mid"));
+        assert!(snd.load_audio(2, "bgm/th07_13b.mid"));
+        assert_eq!(snd.audio_slots[0].as_deref(), Some("th07_02.wav"));
+        assert_eq!(snd.audio_slots[1].as_deref(), Some("th07_03.wav"));
+        assert_eq!(snd.audio_slots[2].as_deref(), Some("th07_13b.wav"));
+        assert!(!snd.load_audio(AUDIO_SLOT_COUNT, "bgm/th07_01.mid"));
     }
 }

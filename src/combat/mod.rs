@@ -2888,9 +2888,13 @@ impl CombatWorld {
                 }
             }
             20 => {
-                // ExInsYuyukoPlayResurrectionButterflyBgm ("Border of Life")
+                // `ExInsYuyukoPlayResurrectionButterflyBgm` (`EnemyEclInstr.cpp:930-936`):
+                // play preloaded slot 2 (`bgm/th07_13b.mid`), else fall back to
+                // `PlayAudio("bgm/th07_13b.mid")`.
                 if let Ok(mut snd) = global_sound().lock() {
-                    snd.play_bgm_by_name("th07_14.wav");
+                    if !snd.play_loaded_audio(2) {
+                        snd.play_audio("bgm/th07_13b.mid");
+                    }
                 }
             }
             21 => self.ex_burst_large_bullets_2(enemy_idx, args[1], difficulty, player_x, player_y, mgr),
@@ -5093,13 +5097,11 @@ impl CombatWorld {
                     e.is_boss = boss_id >= 0;
                     e.boss_id = if e.is_boss { boss_id } else { -1 };
                     if e.is_boss {
-                        let (name, _spell, bgm) = Self::stage_boss_info(state.stage);
+                        let (name, _spell, _bgm) = Self::stage_boss_info(state.stage);
                         e.name = name;
                         // `ECL_SET_BOSS` only registers the boss and health
-                        // bar; the spellcard banner/flag starts at 90.
-                        if let Ok(mut snd) = global_sound().lock() {
-                            snd.play_bgm_by_name(bgm);
-                        }
+                        // bar; music changes come from `MSG_MUSIC` in the
+                        // dialogue script (`Gui.cpp:956-978`).
                     } else if was_boss {
                         // `EclManager.cpp:1521-1531`: ECL_SET_BOSS(-1) removes
                         // the boss from its slot and drops its owned effects.

@@ -360,19 +360,20 @@ impl Stage {
             }
         }
 
-        let bgm_name = match stage_num {
-            1 => "th07_02.wav",
-            2 => "th07_04.wav",
-            3 => "th07_06.wav",
-            4 => "th07_08.wav",
-            5 => "th07_10.wav",
-            6 => "th07_12.wav",
-            7 => "th07_15.wav",
-            8 => "th07_17.wav",
-            _ => "th07_02.wav",
-        };
-        if let Ok(mut snd) = global_sound().lock() {
-            snd.play_bgm_by_name(bgm_name);
+        // `GameManager.cpp:777-787`: load the stage theme/boss theme from
+        // `stdData->bgmPaths[0..1]`. Stage 6 starts silent and preloads
+        // `bgm/th07_13b.mid` in slot 2 for `ExInsYuyukoPlayResurrectionButterflyBgm`.
+        if let Some(sf) = &std_file {
+            if let Ok(mut snd) = global_sound().lock() {
+                snd.load_audio(0, &sf.bgm_paths[0]);
+                snd.load_audio(1, &sf.bgm_paths[1]);
+                if stage_num != 6 {
+                    snd.play_loaded_audio(0);
+                } else {
+                    snd.stop_audio();
+                    snd.load_audio(2, "bgm/th07_13b.mid");
+                }
+            }
         }
 
         let mut stage = Self {

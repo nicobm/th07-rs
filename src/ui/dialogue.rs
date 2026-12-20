@@ -152,6 +152,8 @@ pub struct DialogueVm {
     pub left_portrait: Option<i32>,
     pub right_portrait: Option<i32>,
     pub active_speaker: u8,
+    /// `g_Stage.stdData->bgmPaths[4]` for `MSG_MUSIC` fallback paths.
+    pub bgm_paths: [String; 4],
 }
 
 impl DialogueVm {
@@ -173,6 +175,10 @@ impl DialogueVm {
             let _ = anm.load_anm(&player_face_anm);
             let _ = anm.load_anm(&boss_face_anm);
         }
+        let bgm_paths = crate::assets::read_game_file(&format!("stage{stage}.std"))
+            .ok()
+            .and_then(|b| crate::player::std_parser::StdFile::parse(&b).ok())
+            .map_or_else(Default::default, |std| std.bgm_paths);
 
         Self {
             msg_file,
@@ -195,6 +201,7 @@ impl DialogueVm {
             left_portrait: None,
             right_portrait: None,
             active_speaker: 0,
+            bgm_paths,
         }
     }
 
@@ -347,10 +354,15 @@ impl DialogueVm {
                     self.ignore_wait_counter += 1;
                 }
                 7 => {
-                    // MSG_MUSIC
+                    // MSG_MUSIC (`Gui.cpp:956-978`): `PlayLoadedAudio(idx)` and,
+                    // if that slot is unavailable, `PlayAudio(std::bgmPaths[idx])`.
                     let track_idx = ins.arg_i32(0).max(0) as usize;
                     if let Ok(mut snd) = global_sound().lock() {
-                        snd.play_bgm_index(track_idx);
+                        if !snd.play_loaded_audio(track_idx) {
+                            if let Some(path) = self.bgm_paths.get(track_idx) {
+                                snd.play_audio(path);
+                            }
+                        }
                     }
                 }
                 8 => {

@@ -152,8 +152,18 @@ impl EndingScreen {
                     }
                 }
                 EndCommand::PlayMusic(name) => {
+                    // `Ending.cpp:299-302`: `LoadAudio(0, path)` then
+                    // `PlayLoadedAudio(0)`.
                     if let Ok(mut snd) = global_sound().lock() {
-                        snd.play_bgm_by_name(&name);
+                        snd.load_audio(0, &name);
+                        snd.play_loaded_audio(0);
+                    }
+                }
+                EndCommand::FadeOutMusic(seconds) => {
+                    // `Ending.cpp:303-306`: `FadeOutMusic(musicFadeFrames)`;
+                    // `CStreamingSound::FadeOut` treats the value as seconds.
+                    if let Ok(mut snd) = global_sound().lock() {
+                        snd.fade_out_bgm(seconds);
                     }
                 }
                 EndCommand::SetBgY(y) => self.bg_y = y as f32,
@@ -195,7 +205,6 @@ impl EndingScreen {
                     return;
                 }
                 EndCommand::SpawnAnm { .. }
-                | EndCommand::FadeOutMusic(_)
                 | EndCommand::SetTextDelays { .. }
                 | EndCommand::Unknown { .. } => {}
             }
