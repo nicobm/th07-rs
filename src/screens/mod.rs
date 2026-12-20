@@ -128,6 +128,14 @@ impl MainMenu {
         }
     }
 
+    /// Enters the Result page directly after `SUPERVISOR_STATE_RESULTSCREEN_FROM_GAME`.
+    pub fn enter_result_for(&mut self, difficulty: Difficulty) {
+        self.enter();
+        self.page = MenuPage::Result;
+        self.result_diff_idx = (difficulty as usize).min(5);
+        self.cursor = 0;
+    }
+
     fn init_title_vms(&mut self) {
         let mut vms = Vec::with_capacity(1 + TITLE_ITEMS.len());
         if let Ok(anm) = global_anm().lock()

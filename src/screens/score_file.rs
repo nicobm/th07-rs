@@ -42,6 +42,9 @@ pub struct ScoreData {
     pub spellcards: Vec<SpellcardStat>,
     pub total_play_seconds: u32,
     pub total_runs: u32,
+    /// `Plst.gameHours` (`ResultScreen.hpp:304`), used by `MainMenu.cpp:2555`
+    /// to choose `maxRetries` (3 / 4 / 5).
+    pub game_hours: u32,
     pub extra_unlocked: bool,
     pub phantasm_unlocked: bool,
 }
@@ -66,6 +69,7 @@ impl Default for ScoreData {
             spellcards: Vec::new(),
             total_play_seconds: 0,
             total_runs: 0,
+            game_hours: 0,
             extra_unlocked: true,
             phantasm_unlocked: true,
         }
@@ -225,6 +229,10 @@ impl ScoreData {
                         u32::from_le_bytes([chunk[12], chunk[13], chunk[14], chunk[15]]);
                     data.total_runs =
                         u32::from_le_bytes([chunk[16], chunk[17], chunk[18], chunk[19]]);
+                    if size >= 32 {
+                        data.game_hours =
+                            u32::from_le_bytes([chunk[28], chunk[29], chunk[30], chunk[31]]);
+                    }
                 }
                 _ => {}
             }
@@ -299,12 +307,13 @@ impl ScoreData {
             plain.extend_from_slice(&chunk);
         }
 
-        let mut plst = [0u8; 24];
+        let mut plst = [0u8; 32];
         plst[0..4].copy_from_slice(b"PLST");
-        plst[4..6].copy_from_slice(&24u16.to_le_bytes());
-        plst[6..8].copy_from_slice(&24u16.to_le_bytes());
+        plst[4..6].copy_from_slice(&32u16.to_le_bytes());
+        plst[6..8].copy_from_slice(&32u16.to_le_bytes());
         plst[12..16].copy_from_slice(&self.total_play_seconds.to_le_bytes());
         plst[16..20].copy_from_slice(&self.total_runs.to_le_bytes());
+        plst[28..32].copy_from_slice(&self.game_hours.to_le_bytes());
         plain.extend_from_slice(&plst);
 
         let mut comp = lzss::compress(&plain);
@@ -327,6 +336,19 @@ impl ScoreData {
             let _ = std::fs::create_dir_all(parent);
         }
         std::fs::write(path, self.to_bytes()).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// `MainMenu.cpp:2555-2566`: retries allowed per credit based on total
+    /// gameplay hours (`Plst.gameHours`).
+    #[must_use]
+    pub const fn max_retries(&self) -> i32 {
+        if self.game_hours < 7 {
+            3
+        } else if self.game_hours < 14 {
+            4
+        } else {
+            5
+        }
     }
 
     #[must_use]
@@ -354,6 +376,18 @@ mod tests {
         assert_eq!(top[0].name, "NICO");
         assert_eq!(top[0].score, 42_500_000);
         assert_eq!(loaded.total_runs, 1);
+        let mut hours = ScoreData {
+            game_hours: 6,
+            ..ScoreData::default()
+        };
+        assert_eq!(hours.max_retries(), 3);
+        hours.game_hours = 7;
+        assert_eq!(hours.max_retries(), 4);
+        hours.game_hours = 14;
+        assert_eq!(hours.max_retries(), 5);
+        let bytes = hours.to_bytes();
+        let loaded = ScoreData::parse(&bytes).expect("valid TH7K score data");
+        assert_eq!(loaded.game_hours, 14);
     }
 
     #[test]

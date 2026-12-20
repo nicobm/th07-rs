@@ -16,6 +16,7 @@ use crate::sound::{global_sound, sfx};
 use crate::ui::ascii_manager::{draw_text_centered, PopupManager};
 use crate::ui::dialogue::DialogueVm;
 use crate::ui::pause_menu::{PauseMenu, PauseMenuOutcome};
+use crate::ui::retry_menu::{RetryMenu, RetryMenuOutcome};
 use crate::ui::{draw_hud, GuiHud};
 
 /// Official Japanese window title (rendered natively via pure-Rust `ab_glyph`
@@ -28,7 +29,7 @@ pub enum SupervisorState {
     InGame,
     Paused,
     Ending,
-    GameOver,
+    Retry,
     Exit,
 }
 
@@ -47,9 +48,11 @@ pub struct Supervisor {
     pub popups: PopupManager,
     pub gui: GuiHud,
     pub pause_menu: PauseMenu,
+    pub retry_menu: RetryMenu,
+    /// `g_GameManager.maxRetries` (`MainMenu.cpp:2555-2566`, 3/4/5).
+    pub max_retries: i32,
     pub prev_input: u16,
     pub prev_game_input: u16,
-    pub pause_cursor: usize,
     pub stage_fade_frames: i32,
     pub frame: i32,
     pub fps: f32,
@@ -79,9 +82,10 @@ impl Supervisor {
             popups: PopupManager::new(),
             gui: GuiHud::new(),
             pause_menu: PauseMenu::new(),
+            retry_menu: RetryMenu::new(),
+            max_retries: 3,
             prev_input: 0,
             prev_game_input: 0,
-            pause_cursor: 0,
             stage_fade_frames: 0,
             frame: 0,
             fps: 60.0,
@@ -98,6 +102,7 @@ impl Supervisor {
         if let Some(score_path) = crate::assets::resolve_path("score.dat") {
             self.scores = ScoreData::load_from_path(&score_path);
         }
+        self.max_retries = self.scores.max_retries();
         if let Ok(mut snd) = global_sound().lock() {
             snd.bgm_enabled = self.config.music_mode != 0;
             snd.sfx_enabled = self.config.play_sounds != 0;
@@ -108,6 +113,47 @@ impl Supervisor {
             let _ = anm.load_anm("front.anm");
         }
         self.menu.enter();
+    }
+
+    /// `MainMenu::AddedCallback` recomputes `maxRetries` from `plst.gameHours`
+    /// whenever the title scene is entered (`MainMenu.cpp:2555-2566`).
+    fn enter_main_menu(&mut self) {
+        self.max_retries = self.scores.max_retries();
+        self.menu.enter();
+        self.state = SupervisorState::MainMenu;
+    }
+
+    fn enter_result_from_game(&mut self, difficulty: Difficulty) {
+        self.max_retries = self.scores.max_retries();
+        self.menu.enter_result_for(difficulty);
+        self.state = SupervisorState::MainMenu;
+    }
+
+    /// `GameManager::AddedCallback`: Extra/Phantasm force 2 lives and Practice
+    /// forces 8, otherwise `g_Supervisor.cfg.lifeCount` is used.
+    fn effective_life_count(config_life_count: u8, difficulty: Difficulty, practice: bool) -> u8 {
+        if practice {
+            8
+        } else if matches!(difficulty, Difficulty::Extra | Difficulty::Phantasm) {
+            2
+        } else {
+            config_life_count
+        }
+    }
+
+    fn current_life_count(&self) -> u8 {
+        Self::effective_life_count(
+            self.config.life_count,
+            self.game.difficulty,
+            self.game.practice,
+        )
+    }
+
+    fn initial_bombs(&self) -> i32 {
+        self.player.sht_header.as_ref().map_or(
+            self.game.shot_type.initial_bombs(),
+            |h| h.initial_bombs.round() as i32,
+        )
     }
 
     fn save_config(&mut self) {
@@ -140,7 +186,13 @@ impl Supervisor {
     }
 
     fn start_stage(&mut self, difficulty: Difficulty, shot_type: ShotType, stage_num: i32, practice: bool) {
-        self.game = GameState::new(difficulty, shot_type, stage_num, practice);
+        let mut game = GameState::new(difficulty, shot_type, stage_num, practice);
+        game.lives = i32::from(Self::effective_life_count(
+            self.config.life_count,
+            difficulty,
+            practice,
+        ));
+        self.game = game;
         self.player = Player::new(shot_type);
         self.stage = Some(Stage::load(stage_num));
         Self::reset_stage_effects(stage_num);
@@ -198,12 +250,6 @@ impl Supervisor {
         self.state = SupervisorState::InGame;
     }
 
-    fn save_current_replay(&mut self) {
-        if let Some(replay_dir) = crate::assets::resolve_path("replay") {
-            let _ = self.replay.save_to_dir(&replay_dir, self.game.score);
-        }
-    }
-
     /// `EffectManager::Reset`/`AddedCallback`: clear the pool and load the
     /// per-stage effect ANM (plus `etama.anm`, which holds the effect scripts).
     fn reset_stage_effects(stage_num: i32) {
@@ -232,16 +278,14 @@ impl Supervisor {
                 self.load_playback_stage(d, s, next_stage);
             } else {
                 self.replay.stop();
-                self.state = SupervisorState::MainMenu;
-                self.menu.enter();
+                self.enter_main_menu();
             }
             return;
         }
         let next = self.game.stage + 1;
         if self.game.practice {
             self.replay.commit_active_recording(self.game.score);
-            self.state = SupervisorState::MainMenu;
-            self.menu.enter();
+            self.enter_main_menu();
             return;
         }
         if next > 6 || self.game.stage >= 7 {
@@ -307,7 +351,6 @@ impl Supervisor {
             SupervisorState::InGame => {
                 if pressed(button::TH_BUTTON_MENU) || pressed(button::TH_BUTTON_ENTER) {
                     self.state = SupervisorState::Paused;
-                    self.pause_cursor = 0;
                     self.pause_menu.begin();
                     if let Ok(snd) = global_sound().lock() {
                         if self.game.stage != 6 || self.gui.frame_counter >= 300 {
@@ -470,16 +513,11 @@ impl Supervisor {
                         self.gui.tick_vms(&anm);
                     }
                     if game_over {
-                        if self.replay.is_playing() {
-                            self.replay.stop();
-                            self.state = SupervisorState::MainMenu;
-                            self.menu.enter();
-                        } else {
-                            self.replay.commit_active_recording(self.game.score);
-                            self.record_and_save_score();
-                            self.state = SupervisorState::GameOver;
-                            self.pause_cursor = 0;
-                        }
+                        // `Player::UpdateDeath` sets isInRetryMenu when
+                        // livesRemaining <= 0; the chain freezes gameplay
+                        // while AsciiManager updates RetryMenu.
+                        self.state = SupervisorState::Retry;
+                        self.retry_menu.begin();
                     } else if stage_done {
                         self.advance_next_stage();
                     }
@@ -488,8 +526,7 @@ impl Supervisor {
             SupervisorState::Ending => {
                 self.ending.update(input, self.prev_input);
                 if self.ending.finished {
-                    self.state = SupervisorState::MainMenu;
-                    self.menu.enter();
+                    self.enter_main_menu();
                 }
             }
             SupervisorState::Paused => {
@@ -512,8 +549,7 @@ impl Supervisor {
                     }
                     PauseMenuOutcome::ReturnToMenu => {
                         self.replay.stop();
-                        self.state = SupervisorState::MainMenu;
-                        self.menu.enter();
+                        self.enter_main_menu();
                     }
                     PauseMenuOutcome::RestartStage => {
                         let d = self.game.difficulty;
@@ -524,20 +560,37 @@ impl Supervisor {
                     }
                 }
             }
-            SupervisorState::GameOver => {
-                if pressed(button::TH_BUTTON_UP) || pressed(button::TH_BUTTON_DOWN) {
-                    self.pause_cursor = (self.pause_cursor + 1) % 2;
-                } else if pressed(button::TH_BUTTON_MENU) {
-                    self.replay.stop();
-                    self.state = SupervisorState::MainMenu;
-                    self.menu.enter();
-                } else if pressed(button::TH_BUTTON_SHOOT) || pressed(button::TH_BUTTON_ENTER) {
-                    if self.pause_cursor == 0 {
-                        self.save_current_replay();
-                    } else {
+            SupervisorState::Retry => {
+                let anm_guard = crate::anm::global_anm().lock().ok();
+                let is_replay = self.replay.is_playing();
+                let life_count = self.current_life_count();
+                let initial_bombs = self.initial_bombs();
+                let max_retries = self.max_retries;
+                let outcome = self.retry_menu.update(
+                    input,
+                    self.prev_input,
+                    &mut self.game,
+                    is_replay,
+                    life_count,
+                    initial_bombs,
+                    max_retries,
+                    anm_guard.as_deref(),
+                );
+                drop(anm_guard);
+                match outcome {
+                    RetryMenuOutcome::Continue => {}
+                    RetryMenuOutcome::ContinueGame => {
+                        self.state = SupervisorState::InGame;
+                    }
+                    RetryMenuOutcome::ResultFromGame => {
+                        self.replay.commit_active_recording(self.game.score);
+                        self.record_and_save_score();
+                        let difficulty = self.game.difficulty;
+                        self.enter_result_from_game(difficulty);
+                    }
+                    RetryMenuOutcome::ReplayEnd => {
                         self.replay.stop();
-                        self.state = SupervisorState::MainMenu;
-                        self.menu.enter();
+                        self.enter_main_menu();
                     }
                 }
             }
@@ -555,7 +608,7 @@ impl Supervisor {
             SupervisorState::Ending => {
                 self.ending.draw(&self.game);
             }
-            SupervisorState::InGame | SupervisorState::Paused | SupervisorState::GameOver => {
+            SupervisorState::InGame | SupervisorState::Paused | SupervisorState::Retry => {
                 if let Some(st) = &self.stage {
                     st.draw(self.frame);
                 }
@@ -575,7 +628,11 @@ impl Supervisor {
                 if let Some(combat) = &self.combat {
                     combat.draw();
                 }
-                self.player.draw(&self.game, self.frame);
+                if self.state == SupervisorState::Retry {
+                    self.player.draw_in_retry_menu(&self.game, self.frame);
+                } else {
+                    self.player.draw(&self.game, self.frame);
+                }
                 self.popups.draw(
                     self.player.x - crate::ui::PLAYFIELD_X,
                     self.player.y - crate::ui::PLAYFIELD_Y,
@@ -632,51 +689,10 @@ impl Supervisor {
                     if let Ok(anm) = crate::anm::global_anm().lock() {
                         self.pause_menu.draw(&anm);
                     }
-                } else if self.state == SupervisorState::GameOver {
-                    draw_solid_rect(32.0, 16.0, 384.0, 448.0, 0xbb18_0410, false);
-                    draw_text_centered("GAME OVER", 224.0, 170.0, 2.8, 0xffff_6688);
-                    let items: &[(&str, Option<i32>)] = &[
-                        ("Save Replay", None),
-                        ("Return to Title", Some(2)),
-                    ];
-                    for (i, (label, sp_opt)) in items.iter().enumerate() {
-                        let selected = i == self.pause_cursor;
-                        let y = 246.0 + i as f32 * 40.0;
-                        let mut drew = false;
-                        if let Some(sp_id) = *sp_opt {
-                            let (ox, oy, col) = if selected {
-                                (-2.0, -2.0, 0xffff_ffff)
-                            } else {
-                                (0.0, 0.0, 0xaa88_8899)
-                            };
-                            drew = crate::anm::global_anm().lock().ok().is_some_and(|anm| {
-                                anm.draw_entry_sprite(
-                                    "ascii.anm",
-                                    2,
-                                    sp_id,
-                                    224.0 + ox,
-                                    y + oy,
-                                    1.0,
-                                    1.0,
-                                    0.0,
-                                    col,
-                                    false,
-                                )
-                            });
-                        }
-                        if !drew {
-                            let col = if selected { 0xffff_ee66 } else { 0xffdd_ccee };
-                            draw_text_centered(label, 224.0, y - 6.0, 1.8, col);
-                        }
-                    }
-                    if let Some(saved) = &self.replay.last_saved_file {
-                        draw_text_centered(
-                            &format!("SAVED: {saved}"),
-                            224.0,
-                            330.0,
-                            1.25,
-                            0xff88_ffaa,
-                        );
+                } else if self.state == SupervisorState::Retry {
+                    draw_solid_rect(32.0, 16.0, 384.0, 448.0, 0xaa10_0818, false);
+                    if let Ok(anm) = crate::anm::global_anm().lock() {
+                        self.retry_menu.draw(&anm);
                     }
                 }
             }
@@ -771,6 +787,55 @@ pub fn run_game_loop() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn supervisor_start_stage_uses_config_and_mode_life_counts() {
+        let mut sup = Supervisor::new();
+        sup.config.life_count = 4;
+        sup.start_stage(Difficulty::Normal, ShotType::ReimuA, 1, false);
+        assert_eq!(sup.game.lives, 4);
+        sup.start_stage(Difficulty::Normal, ShotType::ReimuA, 1, true);
+        assert_eq!(sup.game.lives, 8);
+        sup.start_stage(Difficulty::Extra, ShotType::ReimuA, 7, false);
+        assert_eq!(sup.game.lives, 2);
+    }
+
+    #[test]
+    fn supervisor_retry_continue_resumes_game_and_practice_goes_to_result() {
+        let mut sup = Supervisor::new();
+        sup.config.life_count = 3;
+        sup.game = GameState::new(Difficulty::Normal, ShotType::ReimuA, 1, false);
+        sup.player = Player::new(ShotType::ReimuA);
+        sup.state = SupervisorState::Retry;
+        sup.retry_menu.begin();
+        sup.tick(0);
+        assert_eq!(sup.retry_menu.cur_state, 2);
+        for _ in 0..29 {
+            sup.tick(0);
+        }
+        sup.tick(button::TH_BUTTON_UP);
+        assert_eq!(sup.retry_menu.cur_state, 1);
+        sup.tick(0);
+        sup.tick(button::TH_BUTTON_SHOOT);
+        assert_eq!(sup.retry_menu.cur_state, 3);
+        for _ in 0..30 {
+            sup.tick(0);
+        }
+        assert_eq!(sup.state, SupervisorState::InGame);
+        assert_eq!(sup.game.num_retries, 1);
+        assert_eq!(sup.game.lives, 3);
+        assert_eq!(sup.game.score, 10);
+        assert_eq!(sup.game.power, 0);
+
+        let mut practice = Supervisor::new();
+        practice.game = GameState::new(Difficulty::Normal, ShotType::ReimuA, 1, true);
+        practice.state = SupervisorState::Retry;
+        practice.retry_menu.begin();
+        practice.tick(0);
+        assert_eq!(practice.state, SupervisorState::MainMenu);
+        assert_eq!(practice.menu.page, crate::screens::MenuPage::Result);
+        assert_eq!(practice.game.num_retries, 0);
+    }
 
     #[test]
     fn supervisor_advances_stage_when_dialogue_reaches_next_level() {

@@ -142,6 +142,8 @@ pub struct GameState {
     pub stage: i32,
     pub score: u64,
     pub hi_score: u64,
+    /// `g_GameManager.globals->numRetries` (u8 in the original).
+    pub num_retries: u32,
     pub lives: i32,
     pub bombs: i32,
     pub power: i32,
@@ -189,6 +191,7 @@ impl GameState {
             stage,
             score: 0,
             hi_score: 1_000_000,
+            num_retries: 0,
             lives: 2,
             bombs: shot_type.initial_bombs(),
             power: if practice || stage >= 7 { 128 } else { 0 },
@@ -227,6 +230,25 @@ impl GameState {
         if self.score > self.hi_score {
             self.hi_score = self.score;
         }
+    }
+
+    /// `RetryMenu::OnUpdate` continue path (`AsciiManager.cpp:969-1007`):
+    /// increments `numRetries`, resets the score to the retry count, restores
+    /// lives/bombs/power/graze/point-item counters and resets cherry to
+    /// `cherryStart` (normalized to 0 in this port).
+    pub fn apply_retry_continue(&mut self, life_count: u8, initial_bombs: i32) {
+        self.num_retries = self.num_retries.wrapping_add(1);
+        // Rust `GameState::score` uses 10x internal `globals->score` units.
+        self.score = u64::from(self.num_retries).saturating_mul(10);
+        self.lives = i32::from(life_count);
+        self.bombs = initial_bombs;
+        self.graze_in_stage = 0;
+        self.point_items_stage = 0;
+        self.point_items = 0;
+        self.power = 0;
+        self.extends_from_points = 0;
+        self.next_extend_points = 50;
+        self.cherry = 0;
     }
 
     /// Exact port of `GameManager::AddCherry` (`GameManager.cpp:933-945`),
@@ -491,6 +513,42 @@ pub struct PetalParticle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retry_continue_resets_game_state_matching_retry_menu_cpp() {
+        let mut st = GameState {
+            score: 12_345_670,
+            lives: 0,
+            bombs: 0,
+            power: 64,
+            graze: 500,
+            graze_in_stage: 120,
+            point_items: 80,
+            point_items_stage: 7,
+            extends_from_points: 2,
+            next_extend_points: 200,
+            cherry: 30_000,
+            cherry_plus: 12_000,
+            ..GameState::default()
+        };
+        st.apply_retry_continue(2, 3);
+        assert_eq!(st.num_retries, 1);
+        assert_eq!(st.score, 10);
+        assert_eq!(st.lives, 2);
+        assert_eq!(st.bombs, 3);
+        assert_eq!(st.power, 0);
+        assert_eq!(st.graze, 500);
+        assert_eq!(st.graze_in_stage, 0);
+        assert_eq!(st.point_items, 0);
+        assert_eq!(st.point_items_stage, 0);
+        assert_eq!(st.extends_from_points, 0);
+        assert_eq!(st.next_extend_points, 50);
+        assert_eq!(st.cherry, 0);
+        assert_eq!(st.cherry_plus, 12_000);
+        st.apply_retry_continue(2, 3);
+        assert_eq!(st.num_retries, 2);
+        assert_eq!(st.score, 20);
+    }
 
     #[test]
     fn supernatural_border_activates_at_50000_cherry_plus() {

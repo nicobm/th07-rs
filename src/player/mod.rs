@@ -1059,6 +1059,16 @@ impl Player {
     }
 
     pub fn draw(&self, state: &GameState, frame: i32) {
+        self.draw_inner(state, frame, true);
+    }
+
+    /// `Player::OnDrawHighPrio`: while `isInRetryMenu` is set, bullets and the
+    /// bomb overlay still draw but the player sprite/options are suppressed.
+    pub fn draw_in_retry_menu(&self, state: &GameState, frame: i32) {
+        self.draw_inner(state, frame, false);
+    }
+
+    fn draw_inner(&self, state: &GameState, frame: i32, show_player: bool) {
         let anm_guard = global_anm().lock().ok();
 
         // Real Supernatural Border ring from `etama.anm` entry 3 (`etama4.png`)
@@ -1113,7 +1123,7 @@ impl Player {
             }
 
         // Player sprite VM (`playerSprite` scripts 0..4).
-        {
+        if show_player {
             let drew_player = anm_guard.as_ref().is_some_and(|anm| {
                 anm.draw_vm_screen_at(&self.player_vm, self.x, self.y)
             });
@@ -1133,7 +1143,8 @@ impl Player {
 
         // Player options (`OPTION_HIDDEN` hides them): positions and spread
         // come from `HandlePlayerInputs` (`optionsPosition[0..1]`).
-        if self.option_state != OptionState::Hidden
+        if show_player
+            && self.option_state != OptionState::Hidden
             && matches!(
                 self.player_state,
                 PlayerState::Alive | PlayerState::Border | PlayerState::Invulnerable
@@ -1155,7 +1166,8 @@ impl Player {
         }
 
         // TH07 signature visible focus hitbox!
-        if self.focused
+        if show_player
+            && self.focused
             && !matches!(
                 self.player_state,
                 PlayerState::Dead | PlayerState::Spawning
