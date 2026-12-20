@@ -877,12 +877,18 @@ impl AnmManager {
             let mut local_sprites = HashMap::new();
             let entry_sprite_count = entry.sprites.len() as i32;
             for sp in entry.sprites {
+                // Half-texel inset for atlas sub-rectangles prevents bilinear
+                // filtering from bleeding adjacent sprite rows/columns (e.g.
+                // the top row of frame N+1 appearing below the player sprite).
+                // Full-texture tiles remain exact so repeating 3D geometry stays seamless.
+                let pad_u = if sp.width < tw && sp.width > 1.0 { 0.5 } else { 0.0 };
+                let pad_v = if sp.height < th && sp.height > 1.0 { 0.5 } else { 0.0 };
                 let loaded_sp = LoadedSprite {
                     texture_id: tex_id,
-                    u0: sp.x / tw,
-                    v0: sp.y / th,
-                    u1: (sp.x + sp.width) / tw,
-                    v1: (sp.y + sp.height) / th,
+                    u0: (sp.x + pad_u) / tw,
+                    v0: (sp.y + pad_v) / th,
+                    u1: (sp.x + sp.width - pad_u) / tw,
+                    v1: (sp.y + sp.height - pad_v) / th,
                     width: sp.width,
                     height: sp.height,
                 };

@@ -604,7 +604,7 @@ impl Stage {
         }
     }
 
-    pub fn draw(&self, frame: i32) {
+    pub fn draw(&self, _frame: i32) {
         // Fill playfield with fog color (sky backdrop)
         draw_solid_rect(PLAYFIELD_X, PLAYFIELD_Y, PLAYFIELD_W, PLAYFIELD_H, self.fog_color, false);
 
@@ -613,21 +613,6 @@ impl Stage {
 
         // Render real 3D `.std` geometry using `stg{N}bg.anm`
         let drawn_3d = self.draw_std_3d();
-
-        // Subtle falling snow / sakura petals overlay
-        for i in 0..20 {
-            let fi = i as f32;
-            let px = PLAYFIELD_X
-                + ((fi * 53.0 + frame as f32 * (0.6 + (i % 3) as f32 * 0.3)) % PLAYFIELD_W);
-            let py = PLAYFIELD_Y
-                + ((fi * 37.0 + frame as f32 * (1.2 + (i % 4) as f32 * 0.4)) % PLAYFIELD_H);
-            let col = if self.stage_num >= 5 || i % 3 == 0 {
-                0x88ff_bbee
-            } else {
-                0x77ee_f6ff
-            };
-            draw_solid_rect(px, py, 3.0, 3.0, col, true);
-        }
 
         if !drawn_3d {
             // Fallback scrolling grid if no `.std` geometry was in view

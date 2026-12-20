@@ -211,7 +211,8 @@ impl SoundPlayer {
 
     pub fn play_sfx(&self, idx: usize) {
         if self.sfx_enabled {
-            crate::audio::output::play_sfx(idx, 0);
+            let volume_mb = SOUND_BUFFER_IDX_VOL.get(idx).map_or(0, |&(_, vol, _)| vol);
+            crate::audio::output::play_sfx(idx, volume_mb);
         }
     }
 }
