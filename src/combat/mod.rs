@@ -756,6 +756,23 @@ pub struct Enemy {
     pub active: bool,
 }
 
+/// `(etama.anm entry 1 local sprite, colour tint)` for an item kind.
+/// Matches `ItemManager::SpawnItem` scripts 28..37 (sprite 4..12).
+const fn item_sprite(kind: ItemKind) -> (i32, u32) {
+    match kind {
+        ItemKind::Power => (4, 0xffff_ffff),
+        ItemKind::Point => (5, 0xffff_ffff),
+        ItemKind::BigPower => (6, 0xffff_ffff),
+        ItemKind::Bomb => (7, 0xffff_ffff),
+        ItemKind::FullPower => (8, 0xffff_ffff),
+        ItemKind::Life => (9, 0xffff_ffff),
+        // The port uses `Star` for the score/cherry point-bullet item
+        // (`ITEM_POINT_BULLET`, script 34: sprite 10, alpha 192).
+        ItemKind::Star => (10, 0xc0ff_ffff),
+        ItemKind::Cherry => (11, 0xffff_ffff),
+    }
+}
+
 pub struct CombatWorld {
     pub stage_num: i32,
     pub enm_anm: String,
@@ -1034,7 +1051,7 @@ impl CombatWorld {
     }
 
     /// Cancels all enemy bullets into auto-collecting Star / Cherry items.
-    pub fn cancel_all_bullets(&mut self, state: &mut GameState) {
+    pub fn cancel_all_bullets(&mut self, _state: &mut GameState) {
         for b in &mut self.bullets {
             if b.active {
                 b.active = false;
@@ -1046,7 +1063,6 @@ impl CombatWorld {
                     auto_collect: true,
                     active: true,
                 });
-                state.add_cherry(100);
             }
         }
         self.bullets.clear();
@@ -4671,30 +4687,70 @@ impl CombatWorld {
                     e.timer = 0;
                 }
                 115 => e.timer_cb_sub = Some(resolve_i(e, 0, rng).max(0) as usize),
-                119 | 124 | 154 => {
-                    let kind = if ins.id == 154 {
-                        ItemKind::Point
-                    } else if ins.id == 124 {
-                        match resolve_i(e, 0, rng) {
-                            0 => ItemKind::Power,
-                            1 => ItemKind::Point,
-                            2 => ItemKind::BigPower,
-                            3 => ItemKind::Bomb,
-                            4 => ItemKind::FullPower,
-                            5 => ItemKind::Life,
-                            6 | 9 => ItemKind::Star,
-                            _ => ItemKind::Cherry,
-                        }
-                    } else if state.power < 128 {
-                        ItemKind::Power
-                    } else {
-                        ItemKind::Point
+                119 => {
+                    // ECL_SPAWN_ITEMS: `numDrops` items scattered within
+                    // ±64 px of the enemy; the first is a big power item
+                    // while below max power, then small power items (or
+                    // point items at max power).
+                    let num_drops = resolve_i(e, 0, rng).max(0);
+                    let below_max = state.power < 128;
+                    for idx in 0..num_drops {
+                        let ox = rng.get_random_f32_in_range(128.0) - 64.0;
+                        let oy = rng.get_random_f32_in_range(128.0) - 64.0;
+                        let kind = if below_max {
+                            if idx == 0 {
+                                ItemKind::BigPower
+                            } else {
+                                ItemKind::Power
+                            }
+                        } else {
+                            ItemKind::Point
+                        };
+                        out.new_items.push(Item {
+                            kind,
+                            x: e.x + ox,
+                            y: e.y + oy,
+                            vy: -2.2,
+                            auto_collect: false,
+                            active: true,
+                        });
+                    }
+                }
+                154 => {
+                    // ECL_SPAWN_POINT_ITEMS: `numPointItems` scattered point
+                    // items within ±64 px of the enemy.
+                    let num_items = resolve_i(e, 0, rng).max(0);
+                    for _ in 0..num_items {
+                        let ox = rng.get_random_f32_in_range(128.0) - 64.0;
+                        let oy = rng.get_random_f32_in_range(128.0) - 64.0;
+                        out.new_items.push(Item {
+                            kind: ItemKind::Point,
+                            x: e.x + ox,
+                            y: e.y + oy,
+                            vy: -2.2,
+                            auto_collect: false,
+                            active: true,
+                        });
+                    }
+                }
+                124 => {
+                    // ECL_SPAWN_ITEM: single item at the enemy position.
+                    let kind = match resolve_i(e, 0, rng) {
+                        0 => ItemKind::Power,
+                        1 => ItemKind::Point,
+                        2 => ItemKind::BigPower,
+                        3 => ItemKind::Bomb,
+                        4 => ItemKind::FullPower,
+                        5 => ItemKind::Life,
+                        6 | 9 => ItemKind::Star,
+                        7 | 8 => ItemKind::Cherry,
+                        _ => ItemKind::Cherry,
                     };
                     out.new_items.push(Item {
                         kind,
                         x: e.x,
                         y: e.y,
-                        vy: -2.0,
+                        vy: -2.2,
                         auto_collect: false,
                         active: true,
                     });
@@ -5171,7 +5227,7 @@ impl CombatWorld {
             });
             for (x, y) in cleared {
                 self.items.push(Item {
-                    kind: ItemKind::Point,
+                    kind: ItemKind::Star,
                     x,
                     y,
                     vy: -1.5,
@@ -5823,18 +5879,10 @@ impl CombatWorld {
         let anm_guard = global_anm().lock().ok();
 
         for item in &self.items {
-            let local_sp = match item.kind {
-                ItemKind::Power => 14,
-                ItemKind::Point => 15,
-                ItemKind::BigPower => 16,
-                ItemKind::Bomb => 17,
-                ItemKind::FullPower => 18,
-                ItemKind::Life => 19,
-                ItemKind::Cherry => 21,
-                ItemKind::Star => 20,
-            };
+            // `etama.anm` entry 1 local item sprites (scripts 28..37).
+            let (local_sp, tint) = item_sprite(item.kind);
             let drew = anm_guard.as_ref().is_some_and(|anm| {
-                anm.draw_entry_sprite("etama.anm", 1, local_sp, item.x, item.y, 1.0, 1.0, 0.0, 0xffff_ffff, false)
+                anm.draw_entry_sprite("etama.anm", 1, local_sp, item.x, item.y, 1.0, 1.0, 0.0, tint, false)
             });
             if !drew {
                 let col = match item.kind {
@@ -7621,9 +7669,9 @@ mod tests {
     }
 
     #[test]
-    fn remove_bullets_radius_spawns_point_items() {
+    fn remove_bullets_radius_spawns_point_bullet_items() {
         // Frame 0 spawns one bullet at the enemy; frame 1 clears everything
-        // within 40 px and turns it into an auto-collected point item.
+        // within 40 px and turns it into an auto-collected point-bullet item.
         let mut world = world_with_sub(vec![
             bullet_ins(67, 0, 0, 1, 1, 0.5, 0.5, 0.0, 0.0),
             ins(143, 1, 12, &[40.0f32.to_bits() as i32]),
@@ -7646,9 +7694,59 @@ mod tests {
             world
                 .items
                 .iter()
-                .any(|i| i.kind == ItemKind::Point && i.auto_collect),
-            "the cleared bullet must become an auto-collected point item"
+                .any(|i| i.kind == ItemKind::Star && i.auto_collect),
+            "the cleared bullet must become an auto-collected point-bullet item"
         );
+    }
+
+    #[test]
+    fn ecl_spawn_items_and_point_items_scatter_the_full_count() {
+        let mut world = world_with_sub(vec![
+            ins(119, 0, 0, &[3]),
+            ins(154, 0, 12, &[2]),
+        ]);
+        let mut e = enemy_running(0);
+        e.x = 192.0;
+        e.y = 120.0;
+        world.enemies.push(e);
+        let mut player = Player::new(ShotType::ReimuA);
+        player.x = 50.0;
+        player.y = 400.0;
+        let mut state = GameState::default();
+
+        world.update(&mut player, &mut state, false, false);
+
+        assert_eq!(world.items.len(), 5, "3 power drops + 2 point items");
+        let kinds: Vec<ItemKind> = world.items.iter().map(|i| i.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                ItemKind::BigPower,
+                ItemKind::Power,
+                ItemKind::Power,
+                ItemKind::Point,
+                ItemKind::Point
+            ]
+        );
+        assert!(world.items.iter().all(|i| {
+            (i.x - 192.0).abs() <= 64.0 + 1e-4 && (i.y - 120.0).abs() <= 64.0 + 1e-4
+        }));
+        assert!(
+            world.items.iter().any(|i| (i.x - 192.0).abs() > 0.01 || (i.y - 120.0).abs() > 0.01),
+            "drops must use random ±64 scatter offsets"
+        );
+    }
+
+    #[test]
+    fn item_sprites_match_etama_item_scripts() {
+        assert_eq!(item_sprite(ItemKind::Power), (4, 0xffff_ffff));
+        assert_eq!(item_sprite(ItemKind::Point), (5, 0xffff_ffff));
+        assert_eq!(item_sprite(ItemKind::BigPower), (6, 0xffff_ffff));
+        assert_eq!(item_sprite(ItemKind::Bomb), (7, 0xffff_ffff));
+        assert_eq!(item_sprite(ItemKind::FullPower), (8, 0xffff_ffff));
+        assert_eq!(item_sprite(ItemKind::Life), (9, 0xffff_ffff));
+        assert_eq!(item_sprite(ItemKind::Star), (10, 0xc0ff_ffff));
+        assert_eq!(item_sprite(ItemKind::Cherry), (11, 0xffff_ffff));
     }
 
     #[test]

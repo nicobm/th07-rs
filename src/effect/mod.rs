@@ -684,6 +684,21 @@ impl EffectManager {
             }
             if let Some((sx, sy, persp)) = Self::project_weather_billboard(e.pos, cam_pos, cam_look)
             {
+                // `EffectManager::DrawLayer1Effects`: only effect 20 (falling
+                // weather) is tinted by `globalColorMultiplier*`.
+                let mut color = e.vm.color;
+                if e.effect_id == 20 {
+                    let mul = self.global_color_mul;
+                    let scale_ch = |shift: u32, m: f32| -> u32 {
+                        let c = ((color >> shift) & 0xff) as f32;
+                        (c * m).clamp(0.0, 255.0) as u32
+                    };
+                    let r = scale_ch(16, mul[0]);
+                    let g = scale_ch(8, mul[1]);
+                    let b = scale_ch(0, mul[2]);
+                    let a = scale_ch(24, mul[3]);
+                    color = (a << 24) | (r << 16) | (g << 8) | b;
+                }
                 let _ = mgr.draw_sprite(
                     &e.anm_key,
                     e.vm.active_sprite_id,
@@ -692,7 +707,7 @@ impl EffectManager {
                     e.vm.scale[0] * persp,
                     e.vm.scale[1] * persp,
                     e.vm.rotation[2],
-                    e.vm.color,
+                    color,
                     e.vm.additive,
                 );
             }

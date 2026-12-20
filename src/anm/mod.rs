@@ -225,7 +225,7 @@ impl AnmVm {
                         3 => {
                             // `AnmManager.cpp:1674`: the sprite argument is
                             // added to `spriteIndices[vm->anmFileIdx]`.
-                            self.active_sprite_id = ins.arg_i32(0) + sprite_base;
+                            self.active_sprite_id = self.anm_int_arg(ins, 0) + sprite_base;
                             self.visible = true;
                         }
                         4 => {
@@ -259,7 +259,11 @@ impl AnmVm {
                         }
                         6 => {
                             // ANM_SET_TRANSLATION: pos, or offset when armed.
-                            let v = [ins.arg_f32(0), ins.arg_f32(1), ins.arg_f32(2)];
+                            let v = [
+                                self.anm_float_arg(ins, 0),
+                                self.anm_float_arg(ins, 1),
+                                self.anm_float_arg(ins, 2),
+                            ];
                             if self.use_offset {
                                 self.offset = v;
                             } else {
@@ -308,28 +312,44 @@ impl AnmVm {
                                 [self.anm_float_arg(ins, 0), self.anm_float_arg(ins, 1)];
                         }
                         7 => {
-                            self.scale = [ins.arg_f32(0), ins.arg_f32(1)];
+                            // `ANM_SET_SCALE` resolves flagged float variables
+                            // (Stage 1's effect17 snowflakes use
+                            // `flags=3` to scale from float var 10004).
+                            self.scale = [
+                                self.anm_float_arg(ins, 0),
+                                self.anm_float_arg(ins, 1),
+                            ];
                         }
                         8 => {
                             let a = (ins.arg_i32(0).clamp(0, 255) as u32) << 24;
                             self.color = (self.color & 0x00ff_ffff) | a;
                         }
                         9 => {
-                            let r = (ins.arg_i32(0).clamp(0, 255) as u32) << 16;
-                            let g = (ins.arg_i32(1).clamp(0, 255) as u32) << 8;
-                            let b = ins.arg_i32(2).clamp(0, 255) as u32;
-                            self.color = (self.color & 0xff00_0000) | r | g | b;
+                            // `ANM_SET_COLOR` packs 0xRRGGBB into args[0].
+                            let rgb = (ins.arg_i32(0) as u32) & 0x00ff_ffff;
+                            self.color = (self.color & 0xff00_0000) | rgb;
                         }
                         10 => self.scale[0] = -self.scale[0],
                         11 => self.scale[1] = -self.scale[1],
                         12 => {
-                            self.rotation = [ins.arg_f32(0), ins.arg_f32(1), ins.arg_f32(2)];
+                            self.rotation = [
+                                self.anm_float_arg(ins, 0),
+                                self.anm_float_arg(ins, 1),
+                                self.anm_float_arg(ins, 2),
+                            ];
                         }
                         13 => {
-                            self.angle_vel = [ins.arg_f32(0), ins.arg_f32(1), ins.arg_f32(2)];
+                            self.angle_vel = [
+                                self.anm_float_arg(ins, 0),
+                                self.anm_float_arg(ins, 1),
+                                self.anm_float_arg(ins, 2),
+                            ];
                         }
                         14 => {
-                            self.scale_vel = [ins.arg_f32(0), ins.arg_f32(1)];
+                            self.scale_vel = [
+                                self.anm_float_arg(ins, 0),
+                                self.anm_float_arg(ins, 1),
+                            ];
                         }
                         16 => {
                             // ANM_SET_BLEND
@@ -525,8 +545,24 @@ impl AnmVm {
                                 continue;
                             }
                         }
-                        26 => self.uv_scroll[0] = ins.arg_f32(0),
-                        27 => self.uv_scroll[1] = ins.arg_f32(0),
+                        26 => {
+                            // ANM_SET_SCROLL_POS_X: add and wrap into [0, 1).
+                            self.uv_scroll[0] += self.anm_float_arg(ins, 0);
+                            if self.uv_scroll[0] >= 1.0 {
+                                self.uv_scroll[0] -= 1.0;
+                            } else if self.uv_scroll[0] < 0.0 {
+                                self.uv_scroll[0] += 1.0;
+                            }
+                        }
+                        27 => {
+                            // ANM_SET_SCROLL_POS_Y
+                            self.uv_scroll[1] += self.anm_float_arg(ins, 0);
+                            if self.uv_scroll[1] >= 1.0 {
+                                self.uv_scroll[1] -= 1.0;
+                            } else if self.uv_scroll[1] < 0.0 {
+                                self.uv_scroll[1] += 1.0;
+                            }
+                        }
                         28 => self.visible = ins.arg_i32(0) != 0,
                         79 => {
                             // ANM_WAIT: hold the script for N frames (`goto stop`
@@ -542,8 +578,8 @@ impl AnmVm {
                             }
                             self.wait_timer = 0;
                         }
-                        80 => self.uv_scroll_vel[0] = ins.arg_f32(0),
-                        81 => self.uv_scroll_vel[1] = ins.arg_f32(0),
+                        80 => self.uv_scroll_vel[0] = self.anm_float_arg(ins, 0),
+                        81 => self.uv_scroll_vel[1] = self.anm_float_arg(ins, 0),
                         _ => {}
                     }
                     self.pc += 1;
@@ -1556,6 +1592,78 @@ mod tests {
         vm.tick(&mgr);
         assert!((vm.scale[0] - 2.0).abs() < 1e-4);
         assert_eq!(vm.vars_i[0], 12, "ADD_2 writes int var 10000");
+    }
+
+    #[test]
+    fn anm_flagged_float_operands_resolve_variables() {
+        // Stage 1 effect17 script 7: RAND_FLOAT var10004; var += 1.5;
+        // SET_SCALE(flags=3) uses float var 10004 for both axes.
+        let mgr = manager_with_script(vec![
+            instr_at(0, 0, 60, 0, &[10004.0f32.to_bits() as i32, 1.0f32.to_bits() as i32]),
+            instr_at(
+                12,
+                3,
+                50,
+                0,
+                &[
+                    10004.0f32.to_bits() as i32,
+                    10004.0f32.to_bits() as i32,
+                    1.5f32.to_bits() as i32,
+                ],
+            ),
+            instr_at(
+                32,
+                3,
+                7,
+                0,
+                &[10004.0f32.to_bits() as i32, 10004.0f32.to_bits() as i32],
+            ),
+        ]);
+        let mut vm = AnmVm::with_script("test.anm", 0);
+        vm.tick(&mgr);
+        assert!(
+            (1.5..=2.5).contains(&vm.scale[0]) && vm.scale[0] == vm.scale[1],
+            "flagged scale must resolve var10004, got {:?}",
+            vm.scale
+        );
+    }
+
+    #[test]
+    fn anm_flagged_translation_rotation_and_velocities_resolve_variables() {
+        let f = |v: f32| v.to_bits() as i32;
+        let mgr = manager_with_script(vec![
+            instr_at(0, 0x7, 6, 0, &[f(10004.0), f(10005.0), f(10006.0)]),
+            instr_at(20, 0x7, 12, 0, &[f(10007.0), f(10004.0), f(10005.0)]),
+            instr_at(40, 0x7, 13, 0, &[f(10004.0), f(10005.0), f(10006.0)]),
+            instr_at(60, 0x3, 14, 0, &[f(10006.0), f(10007.0)]),
+        ]);
+        let mut vm = AnmVm::with_script("test.anm", 0);
+        vm.vars_f[0] = 0.125;
+        vm.vars_f[1] = 0.25;
+        vm.vars_f[2] = 0.375;
+        vm.vars_f[3] = 0.5;
+        vm.tick(&mgr);
+        assert_eq!(vm.pos, [0.125, 0.25, 0.375]);
+        assert_eq!(vm.angle_vel, [0.125, 0.25, 0.375]);
+        assert_eq!(vm.scale_vel, [0.375, 0.5]);
+        // The end-of-tick angle velocity integration runs after SET_ROTATION.
+        assert!((vm.rotation[0] - 0.625).abs() < 1e-5);
+        assert!((vm.rotation[1] - 0.375).abs() < 1e-5);
+        assert!((vm.rotation[2] - 0.625).abs() < 1e-5);
+    }
+
+    #[test]
+    fn anm_packed_color_and_scroll_pos_match_cpp() {
+        let mgr = manager_with_script(vec![
+            instr_at(0, 0, 9, 0, &[0x0011_2233]),
+            instr_at(12, 0, 26, 0, &[0.75f32.to_bits() as i32]),
+            instr_at(24, 0, 26, 0, &[0.5f32.to_bits() as i32]),
+        ]);
+        let mut vm = AnmVm::with_script("test.anm", 0);
+        vm.tick(&mgr);
+        assert_eq!(vm.color & 0x00ff_ffff, 0x0011_2233);
+        assert!((vm.scale[0] - 1.0).abs() < 1e-4);
+        assert!((vm.uv_scroll[0] - 0.25).abs() < 1e-4, "scroll accumulated and wrapped: {}", vm.uv_scroll[0]);
     }
 
     #[test]
