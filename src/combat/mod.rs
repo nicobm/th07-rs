@@ -654,6 +654,9 @@ pub struct CombatWorld {
     pub ecl: Option<EclFile>,
     pub timeline_idx: usize,
     pub timeline_time: i32,
+    /// Per-timeline instruction cursors and timers (`EnemyManager.cpp:640-647`).
+    pub timeline_indices: Vec<usize>,
+    pub timeline_times: Vec<i32>,
     pub pending_msg: Option<i32>,
     pub enemies: Vec<Enemy>,
     pub bullets: Vec<EnemyBullet>,
@@ -730,12 +733,15 @@ impl CombatWorld {
         let ecl = crate::assets::read_game_file(&ecl_name)
             .ok()
             .and_then(|b| EclFile::parse(&b).ok());
+        let tl_count = ecl.as_ref().map_or(0, |e| e.timelines.len());
         Self {
             stage_num: stage,
             enm_anm,
             ecl,
             timeline_idx: 0,
             timeline_time: 0,
+            timeline_indices: vec![0; tl_count],
+            timeline_times: vec![0; tl_count],
             pending_msg: None,
             enemies: Vec::with_capacity(64),
             bullets: Vec::with_capacity(1024),
@@ -913,92 +919,114 @@ impl CombatWorld {
         if dialogue_active {
             return;
         }
-        // Borrow the timeline out of `self.ecl` instead of deep-cloning the
+        // Borrow the timelines out of `self.ecl` instead of deep-cloning the
         // whole `.ecl` file every frame (that clone dominated the update cost).
         let Some(ecl) = self.ecl.as_ref() else {
             return;
         };
-        let Some(tl) = ecl.timelines.first() else {
+        let tl_count = ecl.timelines.len();
+        if tl_count == 0 {
             return;
-        };
-
-        while self.timeline_idx < tl.len() {
-            let ins = &tl[self.timeline_idx];
-            if i32::from(ins.time) > self.timeline_time {
-                break;
-            }
-            match ins.opcode {
-                0..=7 => {
-                    let sub_id = ins.arg0.max(0) as usize;
-                    let mut ex = ins.arg_f32(0);
-                    let mut ey = ins.arg_f32(1);
-                    if ex <= -990.0 {
-                        ex = 32.0 + self.rng.get_random_f32_in_range(PLAYFIELD_W - 64.0);
-                    }
-                    if ey <= -990.0 {
-                        ey = 16.0 + self.rng.get_random_f32_in_range(120.0);
-                    }
-                    let (life, item_drop, score) = if ins.opcode % 2 == 0 {
-                        (
-                            ins.arg_i32(3).max(15),
-                            ins.arg_i32(4),
-                            ins.arg_i32(5).max(500) as u64,
-                        )
-                    } else {
-                        (60, 0, 1000)
-                    };
-                    let mut enemy = Self::make_enemy(
-                        &self.enm_anm,
-                        mgr,
-                        sub_id,
-                        PLAYFIELD_X + ex,
-                        PLAYFIELD_Y + ey,
-                        life,
-                        item_drop,
-                        score,
-                    );
-                    enemy.mirror = matches!(ins.opcode, 2 | 3 | 6 | 7);
-                    enemy.ecl_globals = self.ecl_globals.clone();
-                    self.enemies.push(enemy);
-                }
-                8 => {
-                    // `EnemyManager.cpp`: MsgRead(arg0 + character * 10)
-                    self.pending_msg = Some(i32::from(ins.arg0));
-                }
-                9 => {
-                    // `EnemyManager.cpp`: MsgWait() — hold timeline until dialogue ends.
-                    if dialogue_active || self.pending_msg.is_some() {
-                        return;
-                    }
-                }
-                10 => {
-                    // `EnemyManager.cpp`: bosses[arg0]->runInterrupt = arg1
-                    let boss_slot = ins.arg_i32(0);
-                    let interrupt = ins.arg_i32(1);
-                    if let Some(boss) = self
-                        .enemies
-                        .iter_mut()
-                        .find(|e| e.active && e.is_boss && e.boss_id == boss_slot)
-                    {
-                        boss.run_interrupt = interrupt;
-                    }
-                }
-                12 => {
-                    // `EnemyManager.cpp`: hold timeline while bosses[arg0] is active.
-                    let boss_slot = i32::from(ins.arg0);
-                    if self
-                        .enemies
-                        .iter()
-                        .any(|e| e.active && e.is_boss && e.boss_id == boss_slot)
-                    {
-                        return;
-                    }
-                }
-                _ => {}
-            }
-            self.timeline_idx += 1;
         }
-        self.timeline_time += 1;
+        if self.timeline_indices.len() < tl_count {
+            self.timeline_indices.resize(tl_count, 0);
+            self.timeline_times.resize(tl_count, 0);
+        }
+
+        // Exact port of `EnemyManager.cpp:640-647`: run every timeline in
+        // parallel with its own instruction cursor and frame timer.
+        for ti in 0..tl_count {
+            let tl = &ecl.timelines[ti];
+            let mut idx = self.timeline_indices[ti];
+            let mut time = self.timeline_times[ti];
+            let mut held = false;
+
+            while idx < tl.len() {
+                let ins = &tl[idx];
+                if i32::from(ins.time) > time {
+                    break;
+                }
+                match ins.opcode {
+                    0..=7 => {
+                        let sub_id = ins.arg0.max(0) as usize;
+                        let mut ex = ins.arg_f32(0);
+                        let mut ey = ins.arg_f32(1);
+                        if ex <= -990.0 {
+                            ex = 32.0 + self.rng.get_random_f32_in_range(PLAYFIELD_W - 64.0);
+                        }
+                        if ey <= -990.0 {
+                            ey = 16.0 + self.rng.get_random_f32_in_range(120.0);
+                        }
+                        let (life, item_drop, score) = if ins.opcode % 2 == 0 {
+                            (
+                                ins.arg_i32(3).max(15),
+                                ins.arg_i32(4),
+                                ins.arg_i32(5).max(500) as u64,
+                            )
+                        } else {
+                            (60, 0, 1000)
+                        };
+                        let mut enemy = Self::make_enemy(
+                            &self.enm_anm,
+                            mgr,
+                            sub_id,
+                            PLAYFIELD_X + ex,
+                            PLAYFIELD_Y + ey,
+                            life,
+                            item_drop,
+                            score,
+                        );
+                        enemy.mirror = matches!(ins.opcode, 2 | 3 | 6 | 7);
+                        enemy.ecl_globals = self.ecl_globals.clone();
+                        self.enemies.push(enemy);
+                    }
+                    8 => {
+                        // `EnemyManager.cpp`: MsgRead(arg0 + character * 10)
+                        self.pending_msg = Some(i32::from(ins.arg0));
+                    }
+                    9 => {
+                        // `EnemyManager.cpp`: MsgWait() — hold timeline until dialogue ends.
+                        if dialogue_active || self.pending_msg.is_some() {
+                            held = true;
+                            break;
+                        }
+                    }
+                    10 => {
+                        // `EnemyManager.cpp`: bosses[arg0]->runInterrupt = arg1
+                        let boss_slot = ins.arg_i32(0);
+                        let interrupt = ins.arg_i32(1);
+                        if let Some(boss) = self
+                            .enemies
+                            .iter_mut()
+                            .find(|e| e.active && e.is_boss && e.boss_id == boss_slot)
+                        {
+                            boss.run_interrupt = interrupt;
+                        }
+                    }
+                    12 => {
+                        // `EnemyManager.cpp`: hold timeline while bosses[arg0] is active.
+                        let boss_slot = i32::from(ins.arg0);
+                        if self
+                            .enemies
+                            .iter()
+                            .any(|e| e.active && e.is_boss && e.boss_id == boss_slot)
+                        {
+                            held = true;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+                idx += 1;
+            }
+            if !held {
+                time += 1;
+            }
+            self.timeline_indices[ti] = idx;
+            self.timeline_times[ti] = time;
+        }
+        self.timeline_idx = self.timeline_indices[0];
+        self.timeline_time = self.timeline_times[0];
     }
 
     fn set_int_var(e: &mut Enemy, var_id: i32, val: i32) {
@@ -5211,11 +5239,13 @@ impl CombatWorld {
         self.items.retain(|i| i.active);
 
         if !self.stage_cleared && !dialogue_active && self.pending_msg.is_none() {
-            let timeline_done = self
-                .ecl
-                .as_ref()
-                .and_then(|ecl| ecl.timelines.first())
-                .is_some_and(|tl| !tl.is_empty() && self.timeline_idx >= tl.len());
+            let timeline_done = self.ecl.as_ref().is_some_and(|ecl| {
+                !ecl.timelines.is_empty()
+                    && ecl.timelines.iter().any(|tl| !tl.is_empty())
+                    && ecl.timelines.iter().enumerate().all(|(ti, tl)| {
+                        self.timeline_indices.get(ti).copied().unwrap_or(0) >= tl.len()
+                    })
+            });
             if timeline_done && !self.enemies.iter().any(|e| e.active) {
                 self.cancel_all_bullets(state);
                 self.stage_cleared = true;
