@@ -48,6 +48,10 @@ pub struct LoadedAnm {
 #[derive(Clone, Debug)]
 pub struct AnmVm {
     pub anm_key: String,
+    /// Optional separate ANM file used for sprite lookup (C++ VMs can run a
+    /// script from one loaded ANM file while displaying a sprite from another,
+    /// e.g. Gui enemy spellcard portraits).
+    pub sprite_anm_key: Option<String>,
     pub script_id: u32,
     pub active_sprite_id: i32,
     pub pc: usize,
@@ -105,6 +109,7 @@ impl Default for AnmVm {
     fn default() -> Self {
         Self {
             anm_key: String::new(),
+            sprite_anm_key: None,
             script_id: 0,
             active_sprite_id: -1,
             pc: 0,
@@ -1025,6 +1030,16 @@ impl AnmManager {
             .get(&local_sprite_id)
     }
 
+    /// Returns the cumulative sprite-table base for an ANM entry.
+    #[must_use]
+    pub fn entry_sprite_offset(&self, anm_key: &str, entry_idx: usize) -> Option<i32> {
+        self.loaded
+            .get(anm_key)?
+            .entries
+            .get(entry_idx)
+            .map(|entry| entry.sprite_offset)
+    }
+
     /// Draws a sprite centered at `(cx, cy)` by cumulative sprite ID.
     /// Returns `true` if the sprite existed and was drawn.
     #[allow(clippy::too_many_arguments)]
@@ -1193,7 +1208,8 @@ impl AnmManager {
         if !vm.visible || vm.active_sprite_id < 0 || (vm.color >> 24) == 0 {
             return false;
         }
-        let Some(sp) = self.get_sprite(&vm.anm_key, vm.active_sprite_id) else {
+        let sprite_key = vm.sprite_anm_key.as_deref().unwrap_or(&vm.anm_key);
+        let Some(sp) = self.get_sprite(sprite_key, vm.active_sprite_id) else {
             return false;
         };
         let hw = sp.width * vm.scale[0] * 0.5;

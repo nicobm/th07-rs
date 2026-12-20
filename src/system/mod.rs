@@ -19,7 +19,7 @@ use crate::ui::ascii_manager::{draw_text_centered, PopupManager};
 use crate::ui::dialogue::DialogueVm;
 use crate::ui::pause_menu::{PauseMenu, PauseMenuOutcome};
 use crate::ui::retry_menu::{RetryMenu, RetryMenuOutcome};
-use crate::ui::{draw_hud, GuiHud};
+use crate::ui::{draw_hud, GuiHud, SpellcardBannerStats};
 
 /// Official Japanese window title (rendered natively via pure-Rust `ab_glyph`
 /// with automatic CJK+Latin font selection on GNOME/Adwaita Wayland CSD).
@@ -116,6 +116,7 @@ impl Supervisor {
         if let Ok(mut anm) = crate::anm::global_anm().lock() {
             let _ = anm.load_anm("ascii.anm");
             let _ = anm.load_anm("front.anm");
+            let _ = anm.load_anm("text.anm");
         }
         self.menu.enter();
     }
@@ -221,6 +222,7 @@ impl Supervisor {
         self.combat = Some(combat);
         self.dialogue = Some(DialogueVm::load(stage_num, shot_type));
         self.popups.clear();
+        self.gui.configure_stage(shot_type, stage_num);
         {
             let anm = crate::anm::global_anm().lock().ok();
             self.gui.reset_for_stage(true, anm.as_deref());
@@ -262,6 +264,7 @@ impl Supervisor {
         self.combat = Some(combat);
         self.dialogue = Some(DialogueVm::load(stage_num, shot_type));
         self.popups.clear();
+        self.gui.configure_stage(shot_type, stage_num);
         {
             let anm = crate::anm::global_anm().lock().ok();
             self.gui.reset_for_stage(true, anm.as_deref());
@@ -355,6 +358,7 @@ impl Supervisor {
         self.combat = Some(combat);
         self.dialogue = Some(DialogueVm::load(next, self.game.shot_type));
         self.popups.clear();
+        self.gui.configure_stage(self.game.shot_type, next);
         {
             let anm = crate::anm::global_anm().lock().ok();
             self.gui.reset_for_stage(false, anm.as_deref());
@@ -484,6 +488,15 @@ impl Supervisor {
                         self.player
                             .update(game_input, self.prev_game_input, &mut self.game)
                     };
+                    if let Some((sprite, name)) = self.player.pending_bomb_banner.take() {
+                        let guard = crate::anm::global_anm().lock().ok();
+                        self.gui
+                            .show_bomb_name_portrait(sprite, &name, guard.as_deref());
+                    }
+                    if self.player.pending_end_bomb_banner {
+                        self.player.pending_end_bomb_banner = false;
+                        self.gui.end_player_spellcard();
+                    }
                     self.prev_game_input = game_input;
                     self.gui.update_ui_fade(
                         self.player.x - crate::ui::PLAYFIELD_X,
@@ -517,11 +530,14 @@ impl Supervisor {
                     let mut boss_marker_updates = Vec::new();
                     let mut pending_spellcard_begin = None;
                     let mut pending_spellcard_capture = None;
+                    let mut pending_end_spellcard_banner = false;
                     if let Some(combat) = &mut self.combat {
                         game_over = combat.update(&mut self.player, &mut self.game, bomb, msg_wait);
                         popup_requests = std::mem::take(&mut combat.pending_popups);
                         pending_spellcard_begin = combat.pending_spellcard_begin.take();
                         pending_spellcard_capture = combat.pending_spellcard_capture.take();
+                        pending_end_spellcard_banner = combat.pending_end_spellcard_banner;
+                        combat.pending_end_spellcard_banner = false;
                         framerate_multiplier = combat.effective_framerate_multiplier;
                         for e in &combat.enemies {
                             if e.active && e.is_boss && (0..4).contains(&e.boss_id) {
@@ -546,9 +562,9 @@ impl Supervisor {
                             stage_done = true;
                         }
                     }
-                    if !self.replay.is_playing() {
-                        let shot_idx = self.game.shot_type as usize;
-                        if let Some((idx, name, raw_name)) = pending_spellcard_begin {
+                    if let Some((idx, portrait, name, raw_name)) = pending_spellcard_begin {
+                        if !self.replay.is_playing() {
+                            let shot_idx = self.game.shot_type as usize;
                             self.scores.begin_spellcard_attempt(
                                 idx,
                                 &name,
@@ -556,6 +572,14 @@ impl Supervisor {
                                 shot_idx,
                             );
                         }
+                        let guard = crate::anm::global_anm().lock().ok();
+                        self.gui.show_spellcard(portrait, &name, guard.as_deref());
+                    }
+                    if pending_end_spellcard_banner {
+                        self.gui.end_enemy_spellcard();
+                    }
+                    if !self.replay.is_playing() {
+                        let shot_idx = self.game.shot_type as usize;
                         if let Some((idx, score)) = pending_spellcard_capture {
                             self.scores.complete_spellcard_capture(idx, score, shot_idx);
                             self.scores.recompute_unlocks();
@@ -828,6 +852,25 @@ impl Supervisor {
                     .combat
                     .as_ref()
                     .is_some_and(|c| c.boss_spawned);
+                let spellcard_stats = self.combat.as_ref().map(|combat| {
+                    let shot_idx = self.game.shot_type as usize;
+                    let (idx, bonus) = combat.ecl_globals.lock().map_or((0, 0), |g| {
+                        (
+                            g.spellcard_idx,
+                            if g.spellcard_capturing {
+                                g.spellcard_capture_score + g.graze_bonus_score
+                            } else {
+                                0
+                            },
+                        )
+                    });
+                    let stat = self.scores.spellcards.get(idx);
+                    SpellcardBannerStats {
+                        remaining_bonus: bonus,
+                        successes: stat.map_or(0, |s| i32::from(s.num_successes_per_shot[shot_idx])),
+                        attempts: stat.map_or(0, |s| i32::from(s.num_attempts_per_shot[shot_idx])),
+                    }
+                });
                 draw_hud(
                     &self.gui,
                     &self.game,
@@ -840,6 +883,7 @@ impl Supervisor {
                     self.player.border_state,
                     self.config.life_count,
                     self.replay.is_playing(),
+                    spellcard_stats,
                 );
                 if self.replay.is_playing() {
                     draw_text_centered("REPLAY", 76.0, 26.0, 1.3, 0xffaa_eeff);

@@ -430,6 +430,20 @@ fn spawn_bomb_invuln_effect(
 }
 
 
+/// `ShowBombNamePortrait` sprite index inside the loaded face ANM
+/// (`BombData.cpp` calls with `ANM_SPRITE_FACE_PORTRAIT_ARRAY + 1/2/3`).
+#[must_use]
+pub const fn bomb_portrait_sprite(shot_type: ShotType, focused: bool) -> i32 {
+    match (shot_type, focused) {
+        (ShotType::ReimuA | ShotType::ReimuB | ShotType::SakuyaA, _) => 1,
+        (ShotType::MarisaA, false) => 3,
+        (ShotType::MarisaA, true) => 2,
+        (ShotType::MarisaB, false) => 1,
+        (ShotType::MarisaB, true) => 2,
+        (ShotType::SakuyaB, _) => 3,
+    }
+}
+
 impl ActiveBombState {
     /// Dispatches the active shot type's `BombData::Bomb*Calc`.
     pub(crate) fn calc(
@@ -438,6 +452,12 @@ impl ActiveBombState {
         state: &mut GameState,
         mgr: Option<&AnmManager>,
     ) -> bool {
+        if self.timer == 0 {
+            player.pending_bomb_banner = Some((
+                bomb_portrait_sprite(self.shot_type, self.focused),
+                self.spec.name.to_owned(),
+            ));
+        }
         let active = match (self.shot_type, self.focused) {
             (ShotType::ReimuA, false) => bomb_reimu_a_calc(self, player, state, mgr),
             (ShotType::ReimuA, true) => bomb_reimu_a_focus_calc(self, player, state, mgr),
@@ -457,6 +477,7 @@ impl ActiveBombState {
             self.timer += 1;
         } else {
             self.active = false;
+            player.pending_end_bomb_banner = true;
         }
         active
     }
@@ -1788,6 +1809,7 @@ mod tests {
         let mut bomb =
             ActiveBombState::start(ShotType::MarisaA, false, 0, 0, Difficulty::Normal, 192.0);
         assert!(bomb.calc(&mut player, &mut state, None));
+        assert_eq!(player.pending_bomb_banner.as_ref().map(|(s, _)| *s), Some(3));
         let x0 = bomb.projectiles[0].pos[0];
         let vx = bomb.projectiles[0].velocity[0];
         assert!(bomb.calc(&mut player, &mut state, None));

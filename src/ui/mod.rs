@@ -10,7 +10,7 @@ use crate::anm::{draw_colored_quad, global_anm, AnmManager, AnmVm};
 use crate::game::GameState;
 use crate::player::BorderState;
 use crate::sound::global_sound;
-use ascii_manager::{draw_ascii_string, draw_text_shadow_with_anm};
+use ascii_manager::draw_ascii_string;
 
 pub const PLAYFIELD_X: f32 = 32.0;
 pub const PLAYFIELD_Y: f32 = 16.0;
@@ -56,6 +56,14 @@ pub fn boss_name_sprite_id(name: &str) -> Option<i32> {
         "Yukari Yakumo" => Some(15),
         _ => None,
     }
+}
+
+/// Live spellcard capture stats passed to the HUD capture-bonus digits.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SpellcardBannerStats {
+    pub remaining_bonus: i32,
+    pub successes: i32,
+    pub attempts: i32,
 }
 
 /// `GuiFormattedText` (`Gui.hpp:111-117`): transient HUD message state.
@@ -109,6 +117,25 @@ pub struct GuiHud {
     pub clear_point_items: i32,
     pub clear_cherry_max: i32,
     pub clear_graze: i32,
+    /// `GuiImpl` spellcard banner VMs (`face_*.anm`, `text.anm`, `ascii.anm`).
+    pub face_anm: String,
+    pub enemy_face_anm: String,
+    pub bomb_spellcard_portrait: AnmVm,
+    pub bomb_spellcard_decor_left: AnmVm,
+    pub bomb_spellcard_decor_right: AnmVm,
+    pub bomb_spellcard_name: AnmVm,
+    pub bomb_spellcard_name_bg: AnmVm,
+    pub enemy_spellcard_portrait: AnmVm,
+    pub enemy_spellcard_decor_up: AnmVm,
+    pub enemy_spellcard_decor_down: AnmVm,
+    pub enemy_spellcard_name: AnmVm,
+    pub enemy_spellcard_name_bg: AnmVm,
+    pub spellcard_bonus_indicator: AnmVm,
+    pub capture_bonus_vm: AnmVm,
+    pub bomb_spellcard_name_text: String,
+    pub enemy_spellcard_name_text: String,
+    pub bomb_name_bar_length: f32,
+    pub spellcard_bar_length: f32,
 }
 
 impl Default for GuiHud {
@@ -145,6 +172,24 @@ impl GuiHud {
             clear_point_items: 0,
             clear_cherry_max: 0,
             clear_graze: 0,
+            face_anm: "face_rm00.anm".to_owned(),
+            enemy_face_anm: "face_01_00.anm".to_owned(),
+            bomb_spellcard_portrait: AnmVm::default(),
+            bomb_spellcard_decor_left: AnmVm::default(),
+            bomb_spellcard_decor_right: AnmVm::default(),
+            bomb_spellcard_name: AnmVm::default(),
+            bomb_spellcard_name_bg: AnmVm::default(),
+            enemy_spellcard_portrait: AnmVm::default(),
+            enemy_spellcard_decor_up: AnmVm::default(),
+            enemy_spellcard_decor_down: AnmVm::default(),
+            enemy_spellcard_name: AnmVm::default(),
+            enemy_spellcard_name_bg: AnmVm::default(),
+            spellcard_bonus_indicator: AnmVm::default(),
+            capture_bonus_vm: AnmVm::default(),
+            bomb_spellcard_name_text: String::new(),
+            enemy_spellcard_name_text: String::new(),
+            bomb_name_bar_length: 0.0,
+            spellcard_bar_length: 0.0,
         }
     }
 
@@ -192,6 +237,114 @@ impl GuiHud {
     pub fn clear_boss_health(&mut self) {
         self.boss_health_eased = [0.0; 8];
         self.boss_health = [0.0; 8];
+    }
+
+    /// Selects the character face and stage-face ANM files used by
+    /// `ShowBombNamePortrait` / `ShowSpellcard`.
+    pub fn configure_stage(&mut self, shot_type: crate::game::ShotType, stage: i32) {
+        use crate::game::ShotType;
+        self.face_anm = match shot_type {
+            ShotType::ReimuA | ShotType::ReimuB => "face_rm00.anm",
+            ShotType::MarisaA | ShotType::MarisaB => "face_mr00.anm",
+            ShotType::SakuyaA | ShotType::SakuyaB => "face_sk00.anm",
+        }
+        .to_owned();
+        self.enemy_face_anm = format!("face_{stage:02}_00.anm");
+    }
+
+    /// `Gui::ShowBombNamePortrait` (`Gui.cpp:341-362`).
+    pub fn show_bomb_name_portrait(
+        &mut self,
+        sprite: i32,
+        name: &str,
+        anm: Option<&AnmManager>,
+    ) {
+        let face = self.face_anm.clone();
+        init_script_vm(&mut self.bomb_spellcard_portrait, &face, 1, anm);
+        let base = anm
+            .and_then(|m| m.entry_sprite_offset(&face, 0))
+            .unwrap_or(0);
+        self.bomb_spellcard_portrait.active_sprite_id = base + sprite;
+        self.bomb_spellcard_portrait.visible = true;
+
+        let decor_base = anm
+            .and_then(|m| m.entry_sprite_offset(&face, 1))
+            .unwrap_or(8);
+        init_script_vm(&mut self.bomb_spellcard_decor_left, &face, 4, anm);
+        self.bomb_spellcard_decor_left.active_sprite_id = decor_base + 4;
+        self.bomb_spellcard_decor_left.visible = true;
+        init_script_vm(&mut self.bomb_spellcard_decor_right, &face, 6, anm);
+        self.bomb_spellcard_decor_right.active_sprite_id = decor_base + 4;
+        self.bomb_spellcard_decor_right.visible = true;
+
+        init_script_vm(&mut self.bomb_spellcard_name, "text.anm", 4, anm);
+        self.bomb_spellcard_name.visible = true;
+        self.bomb_spellcard_name_text.clear();
+        self.bomb_spellcard_name_text.push_str(name);
+        self.bomb_name_bar_length = name.len() as f32 * 15.0 / 2.0 + 16.0;
+        self.bomb_spellcard_name_bg.pending_interrupt = 1;
+        if let Ok(snd) = global_sound().lock() {
+            snd.play_sfx(crate::sound::sfx::BOMB);
+        }
+    }
+
+    /// `Gui::ShowSpellcard` (`Gui.cpp:365-413`).
+    pub fn show_spellcard(&mut self, sprite: i32, name: &str, anm: Option<&AnmManager>) {
+        let face = self.face_anm.clone();
+        let enemy_face = self.enemy_face_anm.clone();
+        if sprite >= 0 {
+            init_script_vm(&mut self.enemy_spellcard_portrait, &face, 3, anm);
+            self.enemy_spellcard_portrait.sprite_anm_key = Some(enemy_face.clone());
+            let base = anm
+                .and_then(|m| m.entry_sprite_offset(&enemy_face, 0))
+                .unwrap_or(0);
+            self.enemy_spellcard_portrait.active_sprite_id = base + sprite;
+            let width = anm
+                .and_then(|m| m.get_entry_sprite(&enemy_face, 0, sprite))
+                .map_or(0.0, |sp| sp.width);
+            self.enemy_spellcard_portrait.offset[0] = if width > 256.0 {
+                -288.0
+            } else if width > 128.0 {
+                -112.0
+            } else {
+                0.0
+            };
+            self.enemy_spellcard_portrait.visible = true;
+        }
+
+        let decor_base = anm
+            .and_then(|m| m.entry_sprite_offset(&face, 1))
+            .unwrap_or(8);
+        init_script_vm(&mut self.enemy_spellcard_decor_up, &face, 5, anm);
+        self.enemy_spellcard_decor_up.active_sprite_id = decor_base + 4;
+        self.enemy_spellcard_decor_up.visible = true;
+        init_script_vm(&mut self.enemy_spellcard_decor_down, &face, 7, anm);
+        self.enemy_spellcard_decor_down.active_sprite_id = decor_base + 4;
+        self.enemy_spellcard_decor_down.visible = true;
+
+        init_script_vm(&mut self.enemy_spellcard_name, "text.anm", 5, anm);
+        self.enemy_spellcard_name.visible = true;
+        self.enemy_spellcard_name_text.clear();
+        self.enemy_spellcard_name_text.push_str(name);
+        self.spellcard_bar_length = name.len() as f32 * 15.0 / 2.0 + 16.0;
+        self.enemy_spellcard_name_bg.pending_interrupt = 1;
+        self.spellcard_bonus_indicator.pending_interrupt = 1;
+        if let Ok(snd) = global_sound().lock() {
+            snd.play_sfx(crate::sound::sfx::BOMB);
+        }
+    }
+
+    /// `Gui::EndPlayerSpellcard` (`Gui.cpp:46-50`).
+    pub fn end_player_spellcard(&mut self) {
+        self.bomb_spellcard_name.pending_interrupt = 1;
+        self.bomb_spellcard_name_bg.pending_interrupt = 2;
+    }
+
+    /// `Gui::EndEnemySpellcard` (`Gui.cpp:53-58`).
+    pub fn end_enemy_spellcard(&mut self) {
+        self.enemy_spellcard_name.pending_interrupt = 1;
+        self.enemy_spellcard_name_bg.pending_interrupt = 2;
+        self.spellcard_bonus_indicator.pending_interrupt = 2;
     }
 
     /// `Gui::ActualAddedCallback`: initializes the 14 front UI VMs on a fresh
@@ -254,6 +407,33 @@ impl GuiHud {
         for marker in self.boss_markers.iter_mut().take(3) {
             marker.pending_interrupt = 2;
         }
+        // `Gui::ActualAddedCallback` (`Gui.cpp:662-699`): initialise the
+        // spellcard banner scripts and hide inactive portraits/names.
+        let face = self.face_anm.clone();
+        init_script_vm(&mut self.bomb_spellcard_portrait, &face, 1, anm);
+        self.bomb_spellcard_portrait.visible = false;
+        init_script_vm(&mut self.bomb_spellcard_decor_left, &face, 4, anm);
+        self.bomb_spellcard_decor_left.visible = false;
+        init_script_vm(&mut self.bomb_spellcard_decor_right, &face, 6, anm);
+        self.bomb_spellcard_decor_right.visible = false;
+        init_script_vm(&mut self.bomb_spellcard_name, "text.anm", 4, anm);
+        self.bomb_spellcard_name.visible = false;
+        init_script_vm(&mut self.bomb_spellcard_name_bg, "ascii.anm", 1, anm);
+        init_script_vm(&mut self.enemy_spellcard_portrait, &face, 3, anm);
+        self.enemy_spellcard_portrait.visible = false;
+        init_script_vm(&mut self.enemy_spellcard_decor_up, &face, 5, anm);
+        self.enemy_spellcard_decor_up.visible = false;
+        init_script_vm(&mut self.enemy_spellcard_decor_down, &face, 7, anm);
+        self.enemy_spellcard_decor_down.visible = false;
+        init_script_vm(&mut self.enemy_spellcard_name, "text.anm", 5, anm);
+        self.enemy_spellcard_name.visible = false;
+        init_script_vm(&mut self.enemy_spellcard_name_bg, "ascii.anm", 0, anm);
+        init_script_vm(&mut self.spellcard_bonus_indicator, "ascii.anm", 2, anm);
+        init_script_vm(&mut self.capture_bonus_vm, "ascii.anm", 3, anm);
+        self.bomb_spellcard_name_text.clear();
+        self.enemy_spellcard_name_text.clear();
+        self.bomb_name_bar_length = 0.0;
+        self.spellcard_bar_length = 0.0;
     }
 
     /// `Gui::UpdateGui`: executes all `vms0` scripts once per frame.
@@ -261,6 +441,18 @@ impl GuiHud {
         for vm in &mut self.vms0 {
             vm.tick(anm);
         }
+        // `Gui::UpdateGui` (`Gui.cpp:1290-1302`): spellcard banner scripts.
+        self.bomb_spellcard_portrait.tick(anm);
+        self.bomb_spellcard_decor_left.tick(anm);
+        self.bomb_spellcard_decor_right.tick(anm);
+        self.bomb_spellcard_name.tick(anm);
+        self.enemy_spellcard_portrait.tick(anm);
+        self.enemy_spellcard_decor_up.tick(anm);
+        self.enemy_spellcard_decor_down.tick(anm);
+        self.enemy_spellcard_name.tick(anm);
+        self.bomb_spellcard_name_bg.tick(anm);
+        self.enemy_spellcard_name_bg.tick(anm);
+        self.spellcard_bonus_indicator.tick(anm);
     }
 
     /// `AsciiManager::UpdateScripts`: advances cherry gauge and boss markers.
@@ -454,6 +646,144 @@ impl GuiHud {
 }
 
 
+/// `AnmManager::SetAnmIdxAndExecuteScript` equivalent for a specific VM.
+fn init_script_vm(vm: &mut AnmVm, key: &str, script: u32, anm: Option<&AnmManager>) {
+    *vm = AnmVm::with_script(key, script);
+    vm.visible = false;
+    if let Some(mgr) = anm {
+        vm.tick(mgr);
+    }
+}
+
+fn draw_banner_name_text(
+    anm: &AnmManager,
+    tex_key: &str,
+    vm: &AnmVm,
+    dims: Option<(u32, u32)>,
+    rgb: u32,
+) {
+    let Some((w, h)) = dims else {
+        return;
+    };
+    if w == 0 || h == 0 || !vm.visible {
+        return;
+    }
+    let alpha = (vm.color >> 24) & 0xff;
+    if alpha == 0 {
+        return;
+    }
+    let tw = w as f32 * vm.scale[0].abs();
+    let th = h as f32 * vm.scale[1].abs();
+    if tw <= 0.0 || th <= 0.0 {
+        return;
+    }
+    let x = if vm.anchor & 1 == 0 {
+        vm.pos[0] - tw * 0.5
+    } else {
+        vm.pos[0]
+    };
+    let y = if vm.anchor & 2 == 0 {
+        vm.pos[1] - th * 0.5
+    } else {
+        vm.pos[1]
+    };
+    let color = (alpha << 24) | (rgb & 0x00ff_ffff);
+    let _ = anm.draw_texture_rect(tex_key, 0, x, y, tw, th, color);
+}
+
+/// `Gui::DrawStageElements` spellcard portrait/name/capture-bonus block
+/// (`Gui.cpp:1724-1813`).
+fn draw_stage_spellcard_banners(
+    anm: &AnmManager,
+    hud: &GuiHud,
+    bomb_dims: Option<(u32, u32)>,
+    enemy_dims: Option<(u32, u32)>,
+    stats: Option<SpellcardBannerStats>,
+) {
+    if hud.bomb_spellcard_portrait.visible {
+        let _ = anm.draw_vm(&hud.bomb_spellcard_portrait);
+        let _ = anm.draw_vm(&hud.bomb_spellcard_decor_left);
+        let _ = anm.draw_vm(&hud.bomb_spellcard_decor_right);
+    }
+    if hud.enemy_spellcard_portrait.visible {
+        let p = &hud.enemy_spellcard_portrait;
+        let _ = anm.draw_vm_screen_at(p, p.pos[0] + p.offset[0], p.pos[1] + p.offset[1]);
+        let _ = anm.draw_vm(&hud.enemy_spellcard_decor_up);
+        let _ = anm.draw_vm(&hud.enemy_spellcard_decor_down);
+    }
+    if hud.bomb_spellcard_name.visible {
+        let _ = anm.draw_vm_screen_at(
+            &hud.bomb_spellcard_name_bg,
+            hud.bomb_spellcard_name.pos[0],
+            hud.bomb_spellcard_name.pos[1],
+        );
+        draw_banner_name_text(
+            anm,
+            "__bomb_spellcard_name",
+            &hud.bomb_spellcard_name,
+            bomb_dims,
+            0x00f0_f0ff,
+        );
+    }
+    if hud.enemy_spellcard_name.visible {
+        let _ = anm.draw_vm_screen_at(
+            &hud.enemy_spellcard_name_bg,
+            hud.enemy_spellcard_name.pos[0],
+            hud.enemy_spellcard_name.pos[1],
+        );
+        draw_banner_name_text(
+            anm,
+            "__enemy_spellcard_name",
+            &hud.enemy_spellcard_name,
+            enemy_dims,
+            0x00ff_f0f0,
+        );
+        let _ = anm.draw_vm(&hud.spellcard_bonus_indicator);
+
+        let stats = stats.unwrap_or_default();
+        let digit_base = anm.entry_sprite_offset("ascii.anm", 0).unwrap_or(0);
+        let mut vm = hud.capture_bonus_vm.clone();
+        vm.visible = true;
+        vm.pos = hud.spellcard_bonus_indicator.pos;
+        vm.pos[0] -= 40.0;
+        let mut remaining = stats.remaining_bonus;
+        let mut digit_divisor = 10_000_000i32;
+        let mut leading_zero_skipped = false;
+        for _ in 0..8 {
+            let digit = (remaining / digit_divisor).clamp(0, 9);
+            if digit != 0 {
+                leading_zero_skipped = true;
+            }
+            if leading_zero_skipped || digit_divisor == 1 {
+                vm.active_sprite_id = digit_base + 132 + digit;
+                let _ = anm.draw_vm(&vm);
+            }
+            vm.pos[0] += 7.0;
+            remaining %= digit_divisor;
+            digit_divisor /= 10;
+        }
+        let mut digit = stats.successes.clamp(0, 99);
+        vm.pos[0] += 36.0;
+        if digit / 10 != 0 {
+            vm.active_sprite_id = digit_base + 132 + digit / 10;
+            let _ = anm.draw_vm(&vm);
+        }
+        vm.pos[0] += 7.0;
+        vm.active_sprite_id = digit_base + 132 + digit % 10;
+        let _ = anm.draw_vm(&vm);
+
+        digit = stats.attempts.clamp(0, 99);
+        vm.pos[0] += 14.0;
+        if digit / 10 != 0 {
+            vm.active_sprite_id = digit_base + 132 + digit / 10;
+            let _ = anm.draw_vm(&vm);
+        }
+        vm.pos[0] += 7.0;
+        vm.active_sprite_id = digit_base + 132 + digit % 10;
+        let _ = anm.draw_vm(&vm);
+    }
+}
+
 /// Draws one `ANM_SPRITE_ASCII_DIGITS` (8x12) digit with `AnmVm` anchor 0
 /// (centered at `(x, y)`, matching `AsciiManager::cherryDigit`).
 fn draw_cherry_digit(
@@ -491,16 +821,24 @@ pub fn draw_hud(
     boss_present: bool,
     boss_name: Option<&str>,
     boss_hp_ratio: Option<f32>,
-    spellcard_name: Option<&str>,
+    _spellcard_name: Option<&str>,
     spellcard_secs: Option<i32>,
     player_x: f32,
     border_state: BorderState,
     life_count: u8,
     is_replay: bool,
+    spellcard_stats: Option<SpellcardBannerStats>,
 ) {
-    let banner_dims = spellcard_name
-        .filter(|s| !s.is_ascii())
-        .and_then(prepare_spellcard_banner);
+    let bomb_dims = if hud.bomb_spellcard_name_text.is_empty() {
+        None
+    } else {
+        prepare_banner_text(0, &hud.bomb_spellcard_name_text)
+    };
+    let enemy_dims = if hud.enemy_spellcard_name_text.is_empty() {
+        None
+    } else {
+        prepare_banner_text(1, &hud.enemy_spellcard_name_text)
+    };
     let Ok(anm) = global_anm().lock() else {
         return;
     };
@@ -508,6 +846,8 @@ pub fn draw_hud(
         return;
     }
     let vms = &hud.vms0;
+
+    draw_stage_spellcard_banners(&anm, hud, bomb_dims, enemy_dims, spellcard_stats);
 
     // `Gui::DrawGameScene` (`Gui.cpp:1456-1490`): tiled 32x32 backdrop
     // (vms0[12], front.anm sprite 12) and 128x16 top/bottom border strips
@@ -733,31 +1073,6 @@ pub fn draw_hud(
                 1.0,
                 14.0,
                 time_color,
-            );
-        }
-    }
-    if let Some(sc) = spellcard_name {
-        if sc.is_ascii() {
-            draw_text_shadow_with_anm(
-                &anm,
-                sc,
-                PLAYFIELD_X + 12.0,
-                PLAYFIELD_Y + 26.0,
-                1.2,
-                0xffff_ccff,
-            );
-        } else if let Some((w, h)) = banner_dims
-            && w > 0
-            && h > 0
-        {
-            let _ = anm.draw_texture_rect(
-                "__spellcard_name",
-                0,
-                PLAYFIELD_X + 12.0,
-                PLAYFIELD_Y + 24.0,
-                w as f32,
-                h as f32,
-                0xffff_ffff,
             );
         }
     }
@@ -1024,10 +1339,10 @@ pub fn draw_hud(
     }
 }
 
-/// Rasterizes and caches a UTF-8 (Japanese) spellcard name for the playfield
-/// top banner so `ab_glyph` only runs when the active spellcard changes.
-/// Must be called **before** acquiring the `global_anm()` mutex in `draw_hud`.
-fn prepare_spellcard_banner(text: &str) -> Option<(u32, u32)> {
+/// Rasterizes and caches UTF-8 spellcard names for the two Gui banner VMs
+/// (`ShowBombNamePortrait` / `ShowSpellcard`). Must run before the
+/// `global_anm()` lock in `draw_hud`.
+fn prepare_banner_text(slot: usize, text: &str) -> Option<(u32, u32)> {
     use std::sync::{Mutex, OnceLock};
 
     #[derive(Default)]
@@ -1036,21 +1351,33 @@ fn prepare_spellcard_banner(text: &str) -> Option<(u32, u32)> {
         w: u32,
         h: u32,
     }
-    static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(Cache::default()));
+    static CACHE: OnceLock<Mutex<[Cache; 2]>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new([Cache::default(), Cache::default()]));
     let mut guard = cache.lock().ok()?;
-    if guard.text != text
-        && let Some((w, h, rgba)) = dialogue::rasterize_line_rgba(text, 13.0, 0xffff_ccff, 340)
-    {
-        if let Ok(mut anm) = global_anm().lock() {
-            anm.upload_dynamic_rgba("__spellcard_name", w, h, rgba);
-        }
-        guard.text.clear();
-        guard.text.push_str(text);
-        guard.w = w;
-        guard.h = h;
+    if slot >= 2 {
+        return None;
     }
-    Some((guard.w, guard.h))
+    if guard[slot].text != text {
+        if text.is_empty() {
+            guard[slot] = Cache::default();
+        } else if let Some((w, h, rgba)) =
+            dialogue::rasterize_line_rgba(text, 15.0, 0xffff_ffff, 420)
+        {
+            let key = if slot == 0 {
+                "__bomb_spellcard_name"
+            } else {
+                "__enemy_spellcard_name"
+            };
+            if let Ok(mut anm) = global_anm().lock() {
+                anm.upload_dynamic_rgba(key, w, h, rgba);
+            }
+            guard[slot].text.clear();
+            guard[slot].text.push_str(text);
+            guard[slot].w = w;
+            guard[slot].h = h;
+        }
+    }
+    Some((guard[slot].w, guard[slot].h))
 }
 
 #[cfg(test)]
@@ -1242,5 +1569,43 @@ mod tests {
         hud.clear_boss_health();
         assert_eq!(hud.boss_health, [0.0; 8]);
         assert_eq!(hud.boss_health_eased, [0.0; 8]);
+    }
+
+    #[test]
+    fn spellcard_banner_show_and_end_methods_match_gui_cpp() {
+        use crate::game::ShotType;
+
+        let mut hud = GuiHud::new();
+        hud.configure_stage(ShotType::MarisaA, 4);
+        assert_eq!(hud.face_anm, "face_mr00.anm");
+        assert_eq!(hud.enemy_face_anm, "face_04_00.anm");
+        hud.reset_for_stage(false, None);
+        assert_eq!(hud.bomb_spellcard_portrait.script_id, 1);
+        assert!(!hud.bomb_spellcard_portrait.visible);
+        assert_eq!(hud.enemy_spellcard_name.anm_key, "text.anm");
+        assert_eq!(hud.enemy_spellcard_name.script_id, 5);
+
+        hud.show_bomb_name_portrait(3, "Test Bomb", None);
+        assert_eq!(hud.bomb_spellcard_name.anm_key, "text.anm");
+        assert_eq!(hud.bomb_spellcard_name.script_id, 4);
+        assert!(hud.bomb_spellcard_name.visible);
+        assert_eq!(hud.bomb_spellcard_name_text, "Test Bomb");
+        assert!((hud.bomb_name_bar_length - (9.0 * 15.0 / 2.0 + 16.0)).abs() < 1e-4);
+        assert_eq!(hud.bomb_spellcard_name_bg.pending_interrupt, 1);
+        hud.end_player_spellcard();
+        assert_eq!(hud.bomb_spellcard_name.pending_interrupt, 1);
+        assert_eq!(hud.bomb_spellcard_name_bg.pending_interrupt, 2);
+
+        hud.show_spellcard(2, "Test Card", None);
+        assert_eq!(hud.enemy_spellcard_portrait.script_id, 3);
+        assert_eq!(hud.enemy_spellcard_decor_up.script_id, 5);
+        assert_eq!(hud.enemy_spellcard_decor_down.script_id, 7);
+        assert_eq!(hud.enemy_spellcard_name_text, "Test Card");
+        assert_eq!(hud.enemy_spellcard_name_bg.pending_interrupt, 1);
+        assert_eq!(hud.spellcard_bonus_indicator.pending_interrupt, 1);
+        hud.end_enemy_spellcard();
+        assert_eq!(hud.enemy_spellcard_name.pending_interrupt, 1);
+        assert_eq!(hud.enemy_spellcard_name_bg.pending_interrupt, 2);
+        assert_eq!(hud.spellcard_bonus_indicator.pending_interrupt, 2);
     }
 }

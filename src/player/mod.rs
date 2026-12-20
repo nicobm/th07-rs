@@ -89,6 +89,10 @@ pub struct Player {
     pub pending_game_over: bool,
     pub pending_screen_shakes: Vec<(i32, f32, f32)>,
     pub pending_stop_bullet_movement: bool,
+    /// Deferred `Gui::ShowBombNamePortrait(sprite, name)` request.
+    pub pending_bomb_banner: Option<(i32, String)>,
+    /// Deferred `Gui::EndPlayerSpellcard()` request.
+    pub pending_end_bomb_banner: bool,
     pub sht_header: Option<ShtHeader>,
     pub sht: Option<ShtFile>,
     pub sht_focus: Option<ShtFile>,
@@ -209,6 +213,8 @@ impl Player {
             pending_game_over: false,
             pending_screen_shakes: Vec::new(),
             pending_stop_bullet_movement: false,
+            pending_bomb_banner: None,
+            pending_end_bomb_banner: false,
             sht_header,
             sht,
             sht_focus,
@@ -795,6 +801,8 @@ impl Player {
     }
 
     pub fn update(&mut self, input: u16, prev_input: u16, state: &mut GameState) -> bool {
+        self.pending_bomb_banner = None;
+        self.pending_end_bomb_banner = false;
         self.anim_tick += 1;
         self.sync_border_state(state);
 
