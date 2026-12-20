@@ -582,7 +582,7 @@ impl Player {
         if self.timers[idx].bullet_uid != Some(bullet.uid) && bullet.vm.stopped {
             bullet.vm.pending_interrupt = 1;
         }
-        if self.bomb_timer > 0 && self.timers[idx].timer > 20 {
+        if self.is_bomb_in_use() && self.timers[idx].timer > 20 {
             self.timers[idx].timer = 20;
         }
         if self.timers[idx].timer <= 0 {
@@ -610,7 +610,7 @@ impl Player {
         if self.timers[idx].bullet_uid != Some(bullet.uid) && bullet.vm.stopped {
             bullet.vm.pending_interrupt = 1;
         }
-        if self.bomb_timer > 0 && self.timers[idx].timer > 20 {
+        if self.is_bomb_in_use() && self.timers[idx].timer > 20 {
             self.timers[idx].timer = 20;
         }
         if self.timers[idx].timer <= 0 {
@@ -728,8 +728,9 @@ impl Player {
                 bullet.active = false;
                 continue;
             }
-            bullet.x += bullet.vx;
-            bullet.y += bullet.vy;
+            let mul = self.effective_framerate_multiplier;
+            bullet.x += bullet.vx * mul;
+            bullet.y += bullet.vy * mul;
             if bullet.bullet_state2 != 4 && bullet.bullet_state2 != 5 {
                 let (w, h) = mgr
                     .and_then(|m| m.get_sprite(&bullet.vm.anm_key, bullet.vm.active_sprite_id))

@@ -585,13 +585,20 @@ impl Player {
         };
         let horizontal_velocity = dx * speed;
         let vertical_velocity = dy * speed;
+        let mul = self.effective_framerate_multiplier;
+        let velocity_x = horizontal_velocity
+            * self.horizontal_movement_speed_multiplier_during_bomb
+            * mul;
+        let velocity_y = vertical_velocity
+            * self.vertical_movement_speed_multiplier_during_bomb
+            * mul;
 
-        self.x = (self.x
-            + dx * speed * self.horizontal_movement_speed_multiplier_during_bomb)
-            .clamp(PLAYFIELD_X + 12.0, PLAYFIELD_X + PLAYFIELD_W - 12.0);
-        self.y = (self.y
-            + dy * speed * self.vertical_movement_speed_multiplier_during_bomb)
-            .clamp(PLAYFIELD_Y + 18.0, PLAYFIELD_Y + PLAYFIELD_H - 18.0);
+        // `Player.cpp:1389-1405`: `playerMovementAreaTopLeftPos (8,16)` size
+        // `(368,416)` in playfield-local coordinates.
+        self.x = (self.x + velocity_x)
+            .clamp(PLAYFIELD_X + 8.0, PLAYFIELD_X + 8.0 + 368.0);
+        self.y = (self.y + velocity_y)
+            .clamp(PLAYFIELD_Y + 16.0, PLAYFIELD_Y + 16.0 + 416.0);
 
         // `HandlePlayerInputs`: directional sprite script transitions
         // (`ANM_SCRIPT_PLAYER_MOVING/STOPPING_LEFT/RIGHT`).
@@ -616,7 +623,7 @@ impl Player {
         if shoot_held && !self.focused {
             let pi = std::f32::consts::PI;
             if horizontal_velocity != 0.0 {
-                let angle_step = -(horizontal_velocity / 4.0) * pi / 5.0 / 10.0;
+                let angle_step = -(velocity_x / 4.0) * pi / 5.0 / 10.0;
                 self.option_angle -= angle_step;
                 if self.option_angle < -(7.0 * pi / 10.0) {
                     self.option_angle = -(7.0 * pi / 10.0);
@@ -625,9 +632,9 @@ impl Player {
                 }
             } else if (self.option_angle - (-pi / 2.0)).abs() > pi / 100.0 {
                 let angle_step = if self.option_angle < -pi / 2.0 {
-                    pi / 50.0
+                    pi / 50.0 * mul
                 } else {
-                    -pi / 50.0
+                    -pi / 50.0 * mul
                 };
                 self.option_angle += angle_step;
             } else {
@@ -1798,8 +1805,8 @@ mod tests {
         // Slam left and shoot for 80 frames
         for _ in 0..80 {
             p.update(button::TH_BUTTON_LEFT | button::TH_BUTTON_SHOOT, 0, &mut st);
-            assert!(p.x >= PLAYFIELD_X + 12.0 && p.x <= PLAYFIELD_X + PLAYFIELD_W - 12.0);
-            assert!(p.y >= PLAYFIELD_Y + 18.0 && p.y <= PLAYFIELD_Y + PLAYFIELD_H - 18.0);
+            assert!(p.x >= PLAYFIELD_X + 8.0 && p.x <= PLAYFIELD_X + 376.0);
+            assert!(p.y >= PLAYFIELD_Y + 16.0 && p.y <= PLAYFIELD_Y + 432.0);
             for b in &p.bullets {
                 assert!(
                     b.x >= PLAYFIELD_X && b.x <= PLAYFIELD_X + PLAYFIELD_W,
@@ -1813,5 +1820,48 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn update_shots_scales_velocity_by_effective_framerate_multiplier() {
+        let mut p = player_with_sht();
+        p.player_state = PlayerState::Alive;
+        p.effective_framerate_multiplier = 2.0;
+        let b = PlayerBullet::simple(PLAYFIELD_X + 100.0, PLAYFIELD_Y + 100.0, 2.0, -1.0, 10, false);
+        p.bullets.push(b);
+        p.update_shots_with_mgr(None);
+        assert_eq!(p.bullets.len(), 1);
+        assert!((p.bullets[0].x - (PLAYFIELD_X + 104.0)).abs() < 1e-4);
+        assert!((p.bullets[0].y - (PLAYFIELD_Y + 98.0)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn player_movement_scales_and_clamps_to_cpp_movement_area() {
+        let mut p = Player::new(ShotType::ReimuA);
+        p.player_state = PlayerState::Alive;
+        p.invuln_timer = 0;
+        p.respawn_timer = 15;
+        p.x = PLAYFIELD_X + 100.0;
+        p.y = PLAYFIELD_Y + 100.0;
+        p.effective_framerate_multiplier = 2.0;
+        let mut st = GameState::default();
+        let base_speed = ShotType::ReimuA.move_speeds().0;
+        let before = p.x;
+        p.update(button::TH_BUTTON_RIGHT, 0, &mut st);
+        assert!((p.x - (before + base_speed * 2.0)).abs() < 1e-4);
+
+        p.x = PLAYFIELD_X + 9.0;
+        p.effective_framerate_multiplier = 1.0;
+        p.update(button::TH_BUTTON_LEFT, 0, &mut st);
+        assert!((p.x - (PLAYFIELD_X + 8.0)).abs() < 1e-4);
+        p.x = PLAYFIELD_X + 375.0;
+        p.update(button::TH_BUTTON_RIGHT, 0, &mut st);
+        assert!((p.x - (PLAYFIELD_X + 376.0)).abs() < 1e-4);
+        p.y = PLAYFIELD_Y + 17.0;
+        p.update(button::TH_BUTTON_UP, 0, &mut st);
+        assert!((p.y - (PLAYFIELD_Y + 16.0)).abs() < 1e-4);
+        p.y = PLAYFIELD_Y + 431.0;
+        p.update(button::TH_BUTTON_DOWN, 0, &mut st);
+        assert!((p.y - (PLAYFIELD_Y + 432.0)).abs() < 1e-4);
     }
 }
