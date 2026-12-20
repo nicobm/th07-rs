@@ -923,6 +923,8 @@ struct EclStepOutputs {
     new_items: Vec<Item>,
     new_enemies: Vec<PendingEnemySpawn>,
     clear_bullets: Option<bool>, // Some(true) = spawn items, Some(false) = no items
+    /// `RemoveAllBullets(10)` (timeout callback) also clears `flags & 4` lasers.
+    clear_all_lasers: bool,
     remove_non_boss_enemies: bool,
     /// `ECL_END_SPELLCARD` (91): release every boss's special ring effect.
     clear_special_effects: bool,
@@ -4125,6 +4127,7 @@ impl CombatWorld {
                 if out.clear_bullets.is_none() {
                     out.clear_bullets = Some(false);
                 }
+                out.clear_all_lasers = true;
                 let globals = e.ecl_globals.clone();
                 if let Ok(mut g) = globals.lock() {
                     g.spellcard_capture_score = 0;
@@ -5590,18 +5593,6 @@ impl CombatWorld {
         let mgr = anm_guard.as_deref();
         self.apply_player_events(player, state, mgr);
 
-        // `Enemy::HandleLifeCallback` wipes every non-boss enemy when a boss
-        // life marker fires (the spell-card transition clears the field).
-        if self.enemies.iter().any(|e| e.clear_minions) {
-            for e in &mut self.enemies {
-                e.clear_minions = false;
-            }
-            for e in &mut self.enemies {
-                if !e.is_boss && e.active {
-                    e.hp = 0;
-                }
-            }
-        }
 
         // Exact port of `EnemyManager.cpp:625-633`: periodic rank increase
         // while no dialogue script is active.
@@ -5948,6 +5939,36 @@ impl CombatWorld {
             }
         }
 
+        // `Enemy::HandleLifeCallback` / `HandleTimerCallback` wipe every
+        // non-boss enemy; non-dying enemies run their death callback
+        // immediately (`EnemyManager.cpp:402-421, 484-504`).
+        if self.enemies.iter().any(|e| e.clear_minions) {
+            for e in &mut self.enemies {
+                e.clear_minions = false;
+            }
+            for e in &mut self.enemies {
+                if e.is_boss || !e.active {
+                    continue;
+                }
+                e.hp = 0;
+                if !e.can_die
+                    && let Some(cb) = e.death_cb_sub.take()
+                {
+                    e.life_cb_thresholds.fill(-1);
+                    e.timer_cb_threshold = -1;
+                    e.timer_cb_sub = None;
+                    e.periodic_sub = None;
+                    e.bullet_props = None;
+                    e.shoot_interval = 0;
+                    e.call_stack.clear();
+                    e.wait_timer = 0;
+                    e.sub_id = Some(cb);
+                    e.pc = 0;
+                    e.ecl_time = 0;
+                }
+            }
+        }
+
         if !out.ex_requests.is_empty() {
             let requests = std::mem::take(&mut out.ex_requests);
             let difficulty = state.difficulty;
@@ -5985,9 +6006,13 @@ impl CombatWorld {
             if spawn_items {
                 self.cancel_all_bullets(state);
             } else {
-                // `RemoveAllBullets(ITEM_STATE_DEFAULT)` (`BulletManager.cpp:479-483`).
+                // `RemoveAllBullets(ITEM_STATE_DEFAULT)` or `(10)` (`BulletManager.cpp:479-524`).
                 self.bullets.clear();
-                self.lasers.retain(|l| l.active && l.flags & 4 != 0);
+                if out.clear_all_lasers {
+                    self.lasers.clear();
+                } else {
+                    self.lasers.retain(|l| l.active && l.flags & 4 != 0);
+                }
                 self.screen_clear_time = 10;
             }
         }
@@ -10969,5 +10994,38 @@ mod tests {
         world.update(&mut player, &mut state, false, false);
         assert!((world.enemies[0].angle - 1.0).abs() < 1e-4);
         assert!((world.enemies[0].speed - 1.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn life_marker_wipes_minions_and_runs_non_dying_callbacks() {
+        let mut world = world_with_subs(vec![vec![], vec![], vec![]]);
+        let mut boss = enemy_running(0);
+        boss.is_boss = true;
+        boss.boss_id = 0;
+        boss.hp = 40;
+        boss.life_cb_thresholds[0] = 50;
+        boss.life_cb_subs[0] = 1;
+        let mut minion = enemy_running(0);
+        minion.hp = 100;
+        let mut special = enemy_running(0);
+        special.hp = 100;
+        special.can_die = false;
+        special.death_cb_sub = Some(2);
+        world.enemies.push(boss);
+        world.enemies.push(minion);
+        world.enemies.push(special);
+
+        let mut player = Player::new(ShotType::ReimuA);
+        player.player_state = PlayerState::Alive;
+        player.x = 1000.0;
+        player.y = 1000.0;
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(world.enemies[0].hp, 50, "boss life clamped to marker");
+        assert_eq!(world.enemies.len(), 2, "regular minion was killed/removed");
+        assert_eq!(world.enemies[1].hp, 0, "non-dying minion life zeroed");
+        assert_eq!(world.enemies[1].death_cb_sub, None);
+        assert_eq!(world.enemies[1].sub_id, Some(2));
+        assert_eq!(world.enemies[1].pc, 0);
     }
 }
