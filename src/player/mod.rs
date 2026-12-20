@@ -118,6 +118,20 @@ pub struct Player {
     pub next_bullet_uid: u64,
 }
 
+/// `Player.cpp:1966-1984` / `Player.cpp:2314-2332`: `ZunColor` queued into
+/// `g_Stage.SmoothBlendColor` while the Supernatural Border is active.
+fn border_stage_blend_color(invuln_timer: i32) -> u32 {
+    let gray = if invuln_timer >= 510 {
+        128 - (540 - invuln_timer) * 80 / 30
+    } else if invuln_timer < 30 {
+        128 - invuln_timer * 80 / 30
+    } else {
+        48
+    };
+    let gray = gray.clamp(0, 255) as u32;
+    (128u32 << 24) | (gray << 16) | (gray << 8) | gray
+}
+
 impl Default for Player {
     fn default() -> Self {
         Self::new(ShotType::ReimuA)
@@ -837,10 +851,13 @@ impl Player {
                 if self.invuln_timer <= 0 {
                     self.player_vm.color = 0xffff_ffff;
                     self.break_border_naturally(state);
-                } else if self.invuln_timer % 4 < 2 {
-                    self.player_vm.color = 0xffff_0000;
                 } else {
-                    self.player_vm.color = 0xffff_ffff;
+                    if self.invuln_timer % 4 < 2 {
+                        self.player_vm.color = 0xffff_0000;
+                    } else {
+                        self.player_vm.color = 0xffff_ffff;
+                    }
+                    stage::smooth_blend_color(border_stage_blend_color(self.invuln_timer));
                 }
             }
             _ => {
@@ -1166,30 +1183,6 @@ impl Player {
     fn draw_inner(&self, state: &GameState, frame: i32, show_player: bool) {
         let anm_guard = global_anm().lock().ok();
 
-        // Real Supernatural Border ring from `etama.anm` entry 3 (`etama4.png`)
-        if state.border_timer > 0 {
-            let rot = frame as f32 * 0.04;
-            let pulse = 0.52 + (frame as f32 * 0.1).sin() * 0.04;
-            let drew_border = anm_guard.as_ref().is_some_and(|anm| {
-                anm.draw_entry_sprite("etama.anm", 3, 0, self.x, self.y, pulse, pulse, rot, 0xddff_ccff, true)
-            });
-            if !drew_border {
-                let r = 34.0;
-                for i in 0..16 {
-                    let a = (i as f32 / 16.0) * std::f32::consts::TAU + rot;
-                    draw_solid_rect(self.x + a.cos() * r - 3.0, self.y + a.sin() * r - 3.0, 6.0, 6.0, 0xccff_99dd, true);
-                }
-            }
-        }
-
-        // `BombData::DarkenViewport` overlay.
-        if let Some(bomb) = &self.active_bomb {
-            let dim = bomb.darken_overlay_argb();
-            if (dim & 0xff00_0000) != 0 {
-                draw_solid_rect(PLAYFIELD_X, PLAYFIELD_Y, PLAYFIELD_W, PLAYFIELD_H, dim, false);
-            }
-        }
-
         // Player shots: real `.sht` ANM scripts via `DrawBullets` /
         // `DrawBulletExplosions` + `ShtData::DrawBulletWithTrail`.
         if let Some(anm) = anm_guard.as_ref() {
@@ -1258,6 +1251,11 @@ impl Player {
                     });
                 }
             }
+        }
+
+        // `Player::OnDrawHighPrio` border dimming (`Player.cpp:2302-2334`).
+        if self.player_state == PlayerState::Border && self.invuln_timer > 0 {
+            stage::smooth_blend_color(border_stage_blend_color(self.invuln_timer));
         }
 
         // TH07 signature visible focus hitbox!

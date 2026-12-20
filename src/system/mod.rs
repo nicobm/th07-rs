@@ -882,6 +882,12 @@ impl Supervisor {
     }
 
     pub fn draw(&mut self) {
+        // `Supervisor::OnUpdate` (`Supervisor.cpp:150-160`) resets the ANM
+        // global color to neutral `0x80808080` with color multiplication off
+        // at the start of every frame.
+        if let Ok(anm) = crate::anm::global_anm().lock() {
+            anm.set_color(0x8080_8080);
+        }
         match self.state {
             SupervisorState::MainMenu => {
                 self.menu.draw(&self.scores);
@@ -905,6 +911,12 @@ impl Supervisor {
                             fx.draw_layer1(&anm);
                         }
                     crate::player::stage::draw_spellcard_phase(&anm);
+                    // `Stage::OnDrawLowPrio` tail (`Stage.cpp:684-688`):
+                    // normal frames restore neutral ANM color before
+                    // player/enemy/effect draws; bomb darkening keeps it set.
+                    if crate::player::stage::finish_stage_color() {
+                        anm.set_color(0x8080_8080);
+                    }
                     if let Ok(fx) = crate::effect::global_effects().lock() {
                         fx.draw(&anm);
                     }

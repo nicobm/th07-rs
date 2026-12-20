@@ -874,6 +874,7 @@ fn draw_billboard_effect(
     if (color >> 24) == 0 {
         return;
     }
+    let color = mgr.modulate_color(color);
     let Some(sp) = mgr.get_sprite(&e.anm_key, e.vm.active_sprite_id) else {
         return;
     };
@@ -915,6 +916,10 @@ fn draw_projected_effect(
         d3dx_matrix_rotation_x, d3dx_matrix_rotation_y, d3dx_matrix_rotation_z,
         d3dx_vec3_project, D3DXMATRIX, D3DVIEWPORT8, D3DXVECTOR3,
     };
+    if (e.vm.color >> 24) == 0 {
+        return;
+    }
+    let color = mgr.modulate_color(e.vm.color);
     let Some(sp) = mgr.get_sprite(&e.anm_key, e.vm.active_sprite_id) else {
         return;
     };
@@ -983,7 +988,7 @@ fn draw_projected_effect(
         [sp.u0, sp.v1],
         [sp.u1, sp.v1],
     ];
-    crate::anm::draw_textured_quad_corners(sp.texture_id, corners, uvs, e.vm.color, e.vm.additive);
+    crate::anm::draw_textured_quad_corners(sp.texture_id, corners, uvs, color, e.vm.additive);
 }
 
 fn normalize3(v: [f32; 3]) -> [f32; 3] {

@@ -819,6 +819,11 @@ pub struct AnmManager {
     /// `g_Rng` for the `ANM_RAND` / `ANM_RAND_FLOAT` opcodes. `Cell` because
     /// `AnmVm::tick` only borrows the manager immutably.
     pub rng: std::cell::Cell<crate::core::Rng>,
+    /// `AnmManager::color` / `colorMulEnabled` (`AnmManager.hpp:467-477`,
+    /// `:618-619`): global vertex-color modulation used by `Stage` and
+    /// `Player` darkening (`SetColor` vs `SetColorWithMulEnabled`).
+    color: std::cell::Cell<u32>,
+    color_mul_enabled: std::cell::Cell<bool>,
 }
 
 impl Default for AnmManager {
@@ -836,6 +841,43 @@ impl AnmManager {
             texture_generations: HashMap::new(),
             textures_rgba: HashMap::new(),
             rng: std::cell::Cell::new(crate::core::Rng::new(0x1d07)),
+            color: std::cell::Cell::new(0),
+            color_mul_enabled: std::cell::Cell::new(false),
+        }
+    }
+
+    /// `AnmManager::SetColor` (`AnmManager.hpp:467-471`): select the global
+    /// color and disable vertex-color multiplication.
+    pub fn set_color(&self, color: u32) {
+        self.color_mul_enabled.set(false);
+        self.color.set(color);
+    }
+
+    /// `AnmManager::SetColorWithMulEnabled` (`AnmManager.hpp:473-477`):
+    /// select the global multiplier and enable modulation of subsequent draws.
+    pub fn set_color_with_mul_enabled(&self, color: u32) {
+        self.color_mul_enabled.set(true);
+        self.color.set(color);
+    }
+
+    #[must_use]
+    pub fn color_mul_enabled(&self) -> bool {
+        self.color_mul_enabled.get()
+    }
+
+    #[must_use]
+    pub fn global_color(&self) -> u32 {
+        self.color.get()
+    }
+
+    /// Applies the active global color multiplier (`colorMulEnabled`) to a
+    /// per-vertex ARGB color, matching `SetRenderStateForVm` / `DrawInner`.
+    #[must_use]
+    pub fn modulate_color(&self, color: u32) -> u32 {
+        if self.color_mul_enabled.get() {
+            crate::core::zun_color::multiply_color(color, self.color.get())
+        } else {
+            color
         }
     }
 
@@ -1075,7 +1117,7 @@ impl AnmManager {
             sp.height * scale_y,
             rot_z,
             [sp.u0, sp.v0, sp.u1, sp.v1],
-            color,
+            self.modulate_color(color),
             additive,
         );
         true
@@ -1107,7 +1149,7 @@ impl AnmManager {
             sp.height * scale_y,
             rot_z,
             [sp.u0, sp.v0, sp.u1, sp.v1],
-            color,
+            self.modulate_color(color),
             additive,
         );
         true
@@ -1137,7 +1179,7 @@ impl AnmManager {
             h,
             0.0,
             [sp.u0, sp.v0, sp.u1, sp.v1],
-            color,
+            self.modulate_color(color),
             additive,
         );
         true
@@ -1169,7 +1211,7 @@ impl AnmManager {
             h,
             0.0,
             [0.0, 0.0, 1.0, 1.0],
-            color,
+            self.modulate_color(color),
             false,
         );
         true
@@ -1204,7 +1246,7 @@ impl AnmManager {
             sp.texture_id,
             corners,
             [[sp.u0, va], [sp.u1, va], [sp.u0, vb], [sp.u1, vb]],
-            color,
+            self.modulate_color(color),
             additive,
         );
         true
@@ -1230,6 +1272,7 @@ impl AnmManager {
         let Some(sp) = self.get_sprite(sprite_key, vm.active_sprite_id) else {
             return false;
         };
+        let color = self.modulate_color(color);
         let hw = sp.width * scale[0] * 0.5;
         let hh = sp.height * scale[1] * 0.5;
         let u0 = sp.u0 + vm.uv_scroll[0];
@@ -1559,6 +1602,20 @@ mod tests {
         anm.scripts.insert(0, script);
         mgr.loaded.insert("test.anm".to_owned(), anm);
         mgr
+    }
+
+    #[test]
+    fn anm_global_color_mul_matches_set_color_modes() {
+        let mgr = AnmManager::new();
+        mgr.set_color_with_mul_enabled(0x8040_2040);
+        assert!(mgr.color_mul_enabled());
+        let src = 0xff80_4020;
+        assert_eq!(mgr.modulate_color(src), 0xff40_1010);
+        mgr.set_color(0x8080_8080);
+        assert!(!mgr.color_mul_enabled());
+        assert_eq!(mgr.modulate_color(src), src, "SetColor disables multiplication");
+        mgr.set_color_with_mul_enabled(0x8080_8080);
+        assert_eq!(mgr.modulate_color(src), src, "0x80808080 is the neutral factor");
     }
 
     #[test]

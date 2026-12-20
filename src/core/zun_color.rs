@@ -106,3 +106,36 @@ pub const fn red(color: u32) -> u8 {
 pub const fn alpha(color: u32) -> u8 {
     color_channel(color, COLOR_ALPHA_BYTE_IDX)
 }
+
+/// `ZunColor::Multiply(u8 src, u8 factor)` (`ZunColor.hpp:8-15`):
+/// `(src * factor) >> 7`, saturating at 255.
+#[must_use]
+pub const fn multiply_channel(src: u8, factor: u8) -> u8 {
+    let tmp = ((src as u32) * (factor as u32)) >> 7;
+    if tmp >= 256 { 255 } else { tmp as u8 }
+}
+
+/// Applies `ZunColor::Multiply` to all four channels of a `0xAARRGGBB` color.
+#[must_use]
+pub const fn multiply_color(src: u32, factor: u32) -> u32 {
+    let b = multiply_channel((src & 0xff) as u8, (factor & 0xff) as u8) as u32;
+    let g = multiply_channel(((src >> 8) & 0xff) as u8, ((factor >> 8) & 0xff) as u8) as u32;
+    let r = multiply_channel(((src >> 16) & 0xff) as u8, ((factor >> 16) & 0xff) as u8) as u32;
+    let a = multiply_channel(((src >> 24) & 0xff) as u8, ((factor >> 24) & 0xff) as u8) as u32;
+    (a << 24) | (r << 16) | (g << 8) | b
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zun_color_multiply_matches_cpp_shift_and_clamp() {
+        assert_eq!(multiply_channel(255, 128), 255);
+        assert_eq!(multiply_channel(100, 48), 37);
+        assert_eq!(multiply_channel(255, 255), 255);
+        assert_eq!(multiply_channel(200, 200), 255);
+        assert_eq!(multiply_color(0xffff_ffff, 0x8080_8080), 0xffff_ffff);
+        assert_eq!(multiply_color(0xff80_4020, 0x8040_2040), 0xff40_1010);
+    }
+}

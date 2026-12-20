@@ -167,6 +167,14 @@ pub fn darken_viewport_gray(timer: i32, duration: i32) -> u8 {
     v.clamp(0, 255) as u8
 }
 
+/// Exact port of `BombData::DarkenViewport`'s `ZunColor` (`BombData.cpp:32-60`):
+/// `a = 128` with `r = g = b = darken_viewport_gray(timer, duration)`.
+#[must_use]
+pub fn darken_viewport_color(timer: i32, duration: i32) -> u32 {
+    let gray = u32::from(darken_viewport_gray(timer, duration));
+    (128u32 << 24) | (gray << 16) | (gray << 8) | gray
+}
+
 /// Exact port of the Reimu A orb launch angle (`BombData.cpp:166-174`).
 #[must_use]
 pub fn reimu_a_orb_angle(index: i32, start_x_local: f32) -> f32 {
@@ -268,12 +276,10 @@ impl ActiveBombState {
         }
     }
 
-    /// Returns the darkening overlay ARGB color for the current frame.
+    /// Returns the `BombData::DarkenViewport` target color for this frame.
     #[must_use]
-    pub fn darken_overlay_argb(&self) -> u32 {
-        let g = darken_viewport_gray(self.timer, self.spec.duration);
-        let alpha = (128u32).saturating_sub(g as u32);
-        alpha << 24
+    pub fn darken_viewport_argb(&self) -> u32 {
+        darken_viewport_color(self.timer, self.spec.duration)
     }
 }
 
@@ -1427,9 +1433,10 @@ fn draw_vm(
 }
 
 impl ActiveBombState {
-    /// Per-shot `BombData::Bomb*Draw` projectile drawing. The stage darkening
-    /// overlay is drawn by `Player::draw` via `darken_overlay_argb`.
+    /// Per-shot `BombData::Bomb*Draw` projectile drawing. Each original draw
+    /// function begins with `BombData::DarkenViewport(player)`.
     pub(crate) fn draw(&self, player: &Player, anm: &AnmManager) {
+        crate::player::stage::darken_viewport(anm, self.darken_viewport_argb());
         match (self.shot_type, self.focused) {
             (ShotType::ReimuA, false) => {
                 for i in 0..8 {
@@ -1708,6 +1715,11 @@ mod tests {
         assert_eq!(darken_viewport_gray(60, 140), 48);
         assert_eq!(darken_viewport_gray(70, 140), 48);
         assert_eq!(darken_viewport_gray(140, 140), 128);
+        assert_eq!(
+            super::darken_viewport_color(60, 140),
+            0x8030_3030,
+            "DarkenViewport packs a=128 and gray=48 into ARGB"
+        );
     }
 
     #[test]

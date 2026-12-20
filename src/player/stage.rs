@@ -88,6 +88,92 @@ pub struct Stage {
 /// combat VM arms it and the stage script consumes it at `STD_HALT`.
 static STAGE_SCRIPT_WAIT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
+/// `g_Stage.color2` / `g_Stage.isDarkening` (`Stage.hpp:216-217`). The
+/// original `g_Stage` is global; keeping this small state global lets
+/// `Player::UpdateState` / `Player::OnDrawHighPrio` queue the next frame's
+/// background blend without threading `&mut Stage` through every player path.
+#[derive(Clone, Copy, Debug)]
+struct StageBlendState {
+    color2: u32,
+    is_darkening: bool,
+}
+
+static STAGE_BLEND: std::sync::OnceLock<std::sync::Mutex<StageBlendState>> =
+    std::sync::OnceLock::new();
+
+fn stage_blend_slot() -> &'static std::sync::Mutex<StageBlendState> {
+    STAGE_BLEND.get_or_init(|| {
+        std::sync::Mutex::new(StageBlendState {
+            color2: 0,
+            is_darkening: false,
+        })
+    })
+}
+
+/// `Stage::RegisterChain` memsets `g_Stage` (clears `color2`/`isDarkening`).
+pub fn reset_stage_blend() {
+    if let Ok(mut blend) = stage_blend_slot().lock() {
+        blend.color2 = 0;
+        blend.is_darkening = false;
+    }
+}
+
+/// Pure `Stage::SmoothBlendColor` channel step: when the stored target has no
+/// alpha yet the new color replaces it; otherwise each channel is averaged.
+fn smooth_blend_color_value(old: u32, color: u32) -> u32 {
+    if (old >> 24) == 0 {
+        color
+    } else {
+        let avg = |shift: u32| -> u32 {
+            ((((color >> shift) & 0xff) + ((old >> shift) & 0xff)) >> 1) & 0xff
+        };
+        (avg(24) << 24) | (avg(16) << 16) | (avg(8) << 8) | avg(0)
+    }
+}
+
+/// `Stage::SmoothBlendColor` (`Stage.cpp:511-531`): first color replaces the
+/// target, subsequent calls average each channel with the previous value.
+pub fn smooth_blend_color(color: u32) {
+    if let Ok(mut blend) = stage_blend_slot().lock() {
+        blend.color2 = smooth_blend_color_value(blend.color2, color);
+    }
+}
+
+/// `BombData::DarkenViewport` tail (`BombData.cpp:57-60`): resets the ANM
+/// global color, queues the viewport blend and keeps the multiply active for
+/// the rest of this frame's draw chains.
+pub fn darken_viewport(anm: &AnmManager, color: u32) {
+    anm.set_color(0x8080_8080);
+    smooth_blend_color(color);
+    if let Ok(mut blend) = stage_blend_slot().lock() {
+        blend.is_darkening = true;
+    }
+}
+
+/// `Stage::OnDrawHighPrio` start: returns `color2` for this frame and resets
+/// the pending blend to transparent `0x00808080` (`Stage.cpp:565-572`).
+pub fn take_stage_color2() -> u32 {
+    if let Ok(mut blend) = stage_blend_slot().lock() {
+        let color = blend.color2;
+        blend.color2 = 0x0080_8080;
+        color
+    } else {
+        0
+    }
+}
+
+/// `Stage::OnDrawLowPrio` tail: clears `isDarkening` and reports whether the
+/// global color multiply should be disabled (`SetColor(0x80808080)`).
+pub fn finish_stage_color() -> bool {
+    if let Ok(mut blend) = stage_blend_slot().lock() {
+        let was_darkening = blend.is_darkening;
+        blend.is_darkening = false;
+        !was_darkening
+    } else {
+        true
+    }
+}
+
 /// `Stage::spellCardState` values (`Stage.hpp:20-25`).
 pub const SPELLCARD_STATE_INACTIVE: i32 = 0;
 pub const SPELLCARD_STATE_STARTING: i32 = 1;
@@ -345,6 +431,7 @@ fn take_stage_script_wait() -> i32 {
 
 impl Stage {
     pub fn load(stage_num: i32) -> Self {
+        reset_stage_blend();
         let std_name = format!("stage{stage_num}.std");
         let bg_anm = format!("stg{stage_num}bg.anm");
 
@@ -833,6 +920,14 @@ impl Stage {
     }
 
     pub fn draw(&self, _frame: i32) {
+        // `Stage.cpp:565-572`: install pending `color2` (border/bomb blend)
+        // and reset it to transparent `0x00808080` for the next frame.
+        if let Ok(anm) = global_anm().lock() {
+            let color2 = take_stage_color2();
+            if (color2 >> 24) != 0 {
+                anm.set_color_with_mul_enabled(color2);
+            }
+        }
         // `Supervisor.cpp:637/644` clears the render target to black each
         // frame; the stage background is drawn by the 3D scene itself.
         draw_solid_rect(PLAYFIELD_X, PLAYFIELD_Y, PLAYFIELD_W, PLAYFIELD_H, 0xff00_0000, false);
@@ -923,10 +1018,13 @@ impl Stage {
             ))
         };
 
+        // `Stage.cpp:598-610`: the stage fog color is multiplied by the
+        // active `AnmManager` global color when `colorMulEnabled` is set.
+        let fog_argb = anm.modulate_color(0xff00_0000 | (self.fog_color & 0x00ff_ffff));
         let fog_rgb = [
-            ((self.fog_color >> 16) & 0xff) as f32 / 255.0,
-            ((self.fog_color >> 8) & 0xff) as f32 / 255.0,
-            (self.fog_color & 0xff) as f32 / 255.0,
+            ((fog_argb >> 16) & 0xff) as f32 / 255.0,
+            ((fog_argb >> 8) & 0xff) as f32 / 255.0,
+            (fog_argb & 0xff) as f32 / 255.0,
         ];
         let fog_span = self.fog_far - self.fog_near;
         let fog_span = if fog_span.abs() > 0.001 { fog_span } else { 1.0 };
@@ -1159,7 +1257,7 @@ impl Stage {
                         sp.texture_id,
                         clip,
                         uvs,
-                        vm.color,
+                        anm.modulate_color(vm.color),
                         fog_rgb,
                         fogs,
                         vm.additive,
@@ -1272,6 +1370,16 @@ mod tests {
 
     fn f32_args(x: f32, y: f32, z: f32) -> [u32; 3] {
         [x.to_bits(), y.to_bits(), z.to_bits()]
+    }
+
+    #[test]
+    fn smooth_blend_color_replaces_then_averages_like_cpp() {
+        let first = smooth_blend_color_value(0x0080_8080, 0x8030_3030);
+        assert_eq!(first, 0x8030_3030, "transparent old target is replaced");
+        let second = smooth_blend_color_value(first, 0x8080_8080);
+        assert_eq!(second, 0x8058_5858, "subsequent calls average channels");
+        let third = smooth_blend_color_value(second, 0x0000_0000);
+        assert_eq!(third, 0x402c_2c2c);
     }
 
     #[test]
