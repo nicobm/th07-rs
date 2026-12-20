@@ -7,7 +7,7 @@ pub mod ending;
 pub mod music_room;
 pub mod score_file;
 
-use crate::anm::{draw_solid_rect, global_anm};
+use crate::anm::{draw_solid_rect, global_anm, AnmVm};
 use crate::core::button;
 use crate::game::{Difficulty, ShotType, MUSIC_ROOM_TRACKS};
 use crate::sound::{global_sound, sfx};
@@ -54,6 +54,10 @@ pub struct MainMenu {
     music_cmt_uploaded: Option<usize>,
     music_cmt_dims: Vec<(u32, u32)>,
     pub replay_files: Vec<(String, String)>,
+    /// Title screen ANM VMs (`MainMenu::vms`): `[0]` is the `title02.png`
+    /// logo script (entry 0), `[1..=8]` are the `title01.anm` entry 1 scripts
+    /// 0..7 for the eight menu items (`MainMenu.cpp:210-224, 2490-2507`).
+    title_vms: Vec<AnmVm>,
     pub frame: i32,
     pub anm_loaded: bool,
 }
@@ -91,6 +95,7 @@ impl MainMenu {
             music_cmt_uploaded: None,
             music_cmt_dims: Vec::new(),
             replay_files: Vec::new(),
+            title_vms: Vec::new(),
             frame: 0,
             anm_loaded: false,
         }
@@ -116,10 +121,39 @@ impl MainMenu {
             }
             self.anm_loaded = true;
         }
+        self.init_title_vms();
         self.scan_replays();
         if let Ok(mut snd) = global_sound().lock() {
             snd.play_bgm_by_name("th07_01.wav");
         }
+    }
+
+    fn init_title_vms(&mut self) {
+        let mut vms = Vec::with_capacity(1 + TITLE_ITEMS.len());
+        if let Ok(anm) = global_anm().lock() {
+            if let Some(title_anm) = anm.get("title01.anm") {
+                let logo_base = title_anm.entries.first().map_or(0, |e| e.script_offset);
+                let item_base = title_anm.entries.get(1).map_or(0, |e| e.script_offset);
+                // `ExecuteVmsAnms`: execute every script once at setup.
+                let mut logo = AnmVm::with_script("title01.anm", logo_base);
+                logo.tick(&anm);
+                vms.push(logo);
+                if title_anm.entries.get(1).is_some() {
+                    for i in 0..TITLE_ITEMS.len() as u32 {
+                        let mut vm = AnmVm::with_script("title01.anm", item_base + i);
+                        vm.tick(&anm);
+                        vms.push(vm);
+                    }
+                }
+            }
+        }
+        // `SetInterruptActiveVms(this->vms, this->vmCount, 2)`.
+        for vm in &mut vms {
+            if vm.active_sprite_id >= 0 {
+                vm.pending_interrupt = 2;
+            }
+        }
+        self.title_vms = vms;
     }
 
     fn scan_replays(&mut self) {
@@ -386,6 +420,15 @@ impl MainMenu {
                 }
             }
         }
+        // `MainMenu::OnUpdate` runs `ExecuteScripts(vms, vmCount)` every frame
+        // after the state logic (`MainMenu.cpp:179`).
+        if self.page == MenuPage::Title {
+            if let Ok(anm) = global_anm().lock() {
+                for vm in &mut self.title_vms {
+                    vm.tick(&anm);
+                }
+            }
+        }
         MenuAction::None
     }
 
@@ -443,25 +486,58 @@ impl MainMenu {
             if !drew_select_bg {
                 anm.draw_full_texture("title00.jpg", 0, 0xffff_ffff);
             }
-            if self.page == MenuPage::Title {
-                drew_logo = anm.draw_entry_sprite(
-                    "title01.anm",
-                    0,
-                    0,
-                    320.0,
-                    82.0,
-                    0.92,
-                    0.92,
-                    0.0,
-                    0xffff_ffff,
-                    false,
-                );
+        }
+
+        // `MainMenu::OnDraw` (`MainMenu.cpp:2490-2507`): draw every VM in
+        // order, adding `vm->offset` and honoring `anchor` via DrawNoRotation.
+        if self.page == MenuPage::Title {
+            if let Ok(anm) = global_anm().lock() {
+                for (idx, vm) in self.title_vms.iter().enumerate() {
+                    if !vm.visible || vm.finished || vm.active_sprite_id < 0 {
+                        continue;
+                    }
+                    // The cursor swap (`MainMenu.cpp:217-224`) selects the
+                    // even sprite of each pair (`baseSpriteIdx`) for the active
+                    // item and `baseSpriteIdx + 1` for the others.
+                    let mut sprite_id = vm.active_sprite_id;
+                    let is_item = idx >= 1;
+                    if is_item && idx - 1 != self.cursor {
+                        sprite_id += 1;
+                    }
+                    let Some(sp) = anm.get_sprite("title01.anm", sprite_id) else {
+                        continue;
+                    };
+                    let mut px = vm.pos[0] + vm.offset[0];
+                    let mut py = vm.pos[1] + vm.offset[1];
+                    let w = sp.width * vm.scale[0];
+                    let h = sp.height * vm.scale[1];
+                    if vm.anchor & 1 != 0 {
+                        px += w * 0.5;
+                    }
+                    if vm.anchor & 2 != 0 {
+                        py += h * 0.5;
+                    }
+                    let _ = anm.draw_sprite(
+                        "title01.anm",
+                        sprite_id,
+                        px,
+                        py,
+                        vm.scale[0],
+                        vm.scale[1],
+                        vm.rotation[2],
+                        vm.color,
+                        vm.additive,
+                    );
+                    if !is_item {
+                        drew_logo = true;
+                    }
+                }
             }
         }
 
-        if self.page == MenuPage::Title {
-            draw_solid_rect(420.0, 190.0, 220.0, 246.0, 0x5512_0820, false);
-        } else if !matches!(self.page, MenuPage::DifficultySelect | MenuPage::ShotSelect) {
+        if self.page != MenuPage::Title
+            && !matches!(self.page, MenuPage::DifficultySelect | MenuPage::ShotSelect)
+        {
             draw_solid_rect(60.0, 24.0, 520.0, 432.0, 0xaa16_0a24, false);
         }
 
@@ -471,45 +547,10 @@ impl MainMenu {
                     draw_text_centered("TOUHOU 07", 320.0, 48.0, 3.0, 0xffff_ccff);
                     draw_text_centered("PERFECT CHERRY BLOSSOM", 320.0, 84.0, 2.0, 0xffff_99cc);
                 }
-                // `MainMenu.cpp` places the 8 items with `title01.anm` entry 1
-                // scripts 0..7: `ANM_SET_ACTIVE_SPRITE` pairs 0/1, 2/3, ...,
-                // 14/15, left/top anchored (`ANM_22`) at x=432, y=200+28*i.
-                const TITLE_SPRITE_PAIRS: &[(i32, i32)] = &[
-                    (0, 1),   // Start
-                    (2, 3),   // Extra Start
-                    (4, 5),   // Practice Start
-                    (6, 7),   // Replay
-                    (8, 9),   // Result
-                    (10, 11), // Music Room
-                    (12, 13), // Option
-                    (14, 15), // Quit
-                ];
-                for (i, label) in TITLE_ITEMS.iter().enumerate() {
-                    let y = 200.0 + i as f32 * 28.0;
-                    let selected = i == self.cursor;
-                    let mut drew_item = false;
-                    if let Some(&(sel_sp, unsel_sp)) = TITLE_SPRITE_PAIRS.get(i) {
-                        let sp_id = if selected { sel_sp } else { unsel_sp };
-                        if let Ok(anm) = global_anm().lock() {
-                            if let Some(sp) = anm.get_entry_sprite("title01.anm", 1, sp_id) {
-                                let cx = 432.0 + sp.width * 0.5;
-                                let cy = y + sp.height * 0.5;
-                                drew_item = anm.draw_entry_sprite(
-                                    "title01.anm",
-                                    1,
-                                    sp_id,
-                                    cx,
-                                    cy,
-                                    1.0,
-                                    1.0,
-                                    0.0,
-                                    0xffff_ffff,
-                                    false,
-                                );
-                            }
-                        }
-                    }
-                    if !drew_item {
+                if self.title_vms.len() <= 1 {
+                    for (i, label) in TITLE_ITEMS.iter().enumerate() {
+                        let y = 200.0 + i as f32 * 28.0;
+                        let selected = i == self.cursor;
                         let col = if selected { 0xffff_ee66 } else { 0xff99_88aa };
                         let text = if selected {
                             format!("> {label} <")
@@ -519,13 +560,6 @@ impl MainMenu {
                         draw_text_shadow(&text, 432.0, y + 6.0, 1.6, col);
                     }
                 }
-                draw_text_centered(
-                    "WASD/ARROWS: MOVE   J/Z: CONFIRM   K/X/ESC: BACK   F11: FULLSCREEN",
-                    320.0,
-                    430.0,
-                    1.0,
-                    0xffcc_bbdd,
-                );
             }
             MenuPage::DifficultySelect => {
                 let mut drew_sprites = false;

@@ -1035,6 +1035,7 @@ mod tests {
     fn manager_with_etama(scripts: Vec<(u32, Vec<AnmInstr>)>) -> AnmManager {
         let mut mgr = AnmManager::new();
         let mut anm = LoadedAnm {
+            script_sprite_offsets: std::collections::HashMap::new(),
             name: "etama.anm".to_owned(),
             sprites: HashMap::new(),
             scripts: HashMap::new(),

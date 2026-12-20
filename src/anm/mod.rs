@@ -36,6 +36,9 @@ pub struct LoadedAnm {
     pub sprites: HashMap<i32, LoadedSprite>,
     /// Cumulative script table across all entries in the `.anm` file.
     pub scripts: HashMap<u32, Vec<AnmInstr>>,
+    /// `AnmManager::spriteIndices`: per-script sprite-table base offset, so
+    /// `ANM_SET_ACTIVE_SPRITE` arguments stay entry-relative.
+    pub script_sprite_offsets: HashMap<u32, i32>,
     /// Per-entry breakdown preserving local sprite/script IDs.
     pub entries: Vec<LoadedAnmEntry>,
     pub texture_ids: Vec<i32>,
@@ -172,6 +175,11 @@ impl AnmVm {
         }
         if let Some(anm) = mgr.get(&self.anm_key) {
             if let Some(instrs) = anm.scripts.get(&self.script_id) {
+                let sprite_base = anm
+                    .script_sprite_offsets
+                    .get(&self.script_id)
+                    .copied()
+                    .unwrap_or(0);
                 // `ExecuteScript` handles a pending interrupt first, even on a
                 // stopped VM (`ANM_STOP` + `ECL_SET_VM_INTERRUPT`).
                 if self.pending_interrupt != 0 {
@@ -215,7 +223,9 @@ impl AnmVm {
                             continue;
                         }
                         3 => {
-                            self.active_sprite_id = ins.arg_i32(0);
+                            // `AnmManager.cpp:1674`: the sprite argument is
+                            // added to `spriteIndices[vm->anmFileIdx]`.
+                            self.active_sprite_id = ins.arg_i32(0) + sprite_base;
                             self.visible = true;
                         }
                         4 => {
@@ -797,6 +807,7 @@ impl AnmManager {
                 name: key.to_owned(),
                 sprites: HashMap::new(),
                 scripts: HashMap::new(),
+                script_sprite_offsets: HashMap::new(),
                 entries: Vec::new(),
                 texture_ids: vec![tex_id],
             },
@@ -826,6 +837,7 @@ impl AnmManager {
                 name: key.to_owned(),
                 sprites: HashMap::new(),
                 scripts: HashMap::new(),
+                script_sprite_offsets: HashMap::new(),
                 entries: Vec::new(),
                 texture_ids: vec![tex_id],
             },
@@ -845,10 +857,12 @@ impl AnmManager {
 
         let mut all_sprites = HashMap::new();
         let mut all_scripts = HashMap::new();
+        let mut script_sprite_offsets = HashMap::new();
         let mut entries_out = Vec::with_capacity(parsed.entries.len());
         let mut texture_ids = Vec::new();
-        let mut sprite_base: i32 = 0;
-        let mut script_base: u32 = 0;
+        // C++ `LoadAnms` shares one offset base for sprites and scripts per
+        // entry and advances by `max_id + 1` (AnmManager.cpp:396-554).
+        let mut entry_base: i32 = 0;
 
         for entry in parsed.entries {
             let tex_data = if let Some(emb) = entry.embedded_texture {
@@ -875,8 +889,11 @@ impl AnmManager {
             };
 
             let mut local_sprites = HashMap::new();
-            let entry_sprite_count = entry.sprites.len() as i32;
+            let mut max_id: i32 = 0;
             for sp in entry.sprites {
+                if sp.id > max_id {
+                    max_id = sp.id;
+                }
                 // Half-texel inset for atlas sub-rectangles prevents bilinear
                 // filtering from bleeding adjacent sprite rows/columns (e.g.
                 // the top row of frame N+1 appearing below the player sprite).
@@ -893,25 +910,28 @@ impl AnmManager {
                     height: sp.height,
                 };
                 local_sprites.insert(sp.id, loaded_sp.clone());
-                all_sprites.insert(sprite_base.wrapping_add(sp.id), loaded_sp);
+                all_sprites.insert(entry_base.wrapping_add(sp.id), loaded_sp);
             }
 
             let mut local_scripts = HashMap::new();
-            let entry_script_count = entry.scripts.len() as u32;
             for sc in entry.scripts {
+                if sc.id as i32 > max_id {
+                    max_id = sc.id as i32;
+                }
+                let global_script = entry_base.wrapping_add(sc.id as i32) as u32;
                 local_scripts.insert(sc.id, sc.instrs.clone());
-                all_scripts.insert(script_base.wrapping_add(sc.id), sc.instrs);
+                script_sprite_offsets.insert(global_script, entry_base);
+                all_scripts.insert(global_script, sc.instrs);
             }
 
             entries_out.push(LoadedAnmEntry {
                 texture_id: tex_id,
-                sprite_offset: sprite_base,
-                script_offset: script_base,
+                sprite_offset: entry_base,
+                script_offset: entry_base as u32,
                 sprites: local_sprites,
                 scripts: local_scripts,
             });
-            sprite_base += entry_sprite_count;
-            script_base += entry_script_count;
+            entry_base += max_id + 1;
         }
 
         self.loaded.insert(
@@ -920,6 +940,7 @@ impl AnmManager {
                 name: key.to_owned(),
                 sprites: all_sprites,
                 scripts: all_scripts,
+                script_sprite_offsets,
                 entries: entries_out,
                 texture_ids,
             },
@@ -1364,6 +1385,7 @@ mod tests {
     fn manager_with_script(script: Vec<AnmInstr>) -> AnmManager {
         let mut mgr = AnmManager::new();
         let mut anm = LoadedAnm {
+            script_sprite_offsets: HashMap::new(),
             name: "test.anm".to_owned(),
             sprites: HashMap::new(),
             scripts: HashMap::new(),
