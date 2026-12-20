@@ -161,6 +161,7 @@ impl StereoClip {
 struct BgmState {
     clip: Option<StereoClip>,
     playing: bool,
+    paused: bool,
     looping: bool,
     loop_start: usize,
     loop_end: usize,
@@ -174,6 +175,7 @@ impl Default for BgmState {
         Self {
             clip: None,
             playing: false,
+            paused: false,
             looping: false,
             loop_start: 0,
             loop_end: 0,
@@ -212,7 +214,7 @@ impl MixerState {
         let mut out_r = 0.0f32;
         let out_rate = f64::from(self.output_rate.max(8000));
 
-        if self.bgm.playing {
+        if self.bgm.playing && !self.bgm.paused {
             if let Some(clip) = &self.bgm.clip {
                 if clip.frames > 0 {
                     let (l, r) = clip.sample_at(self.bgm.cursor);
@@ -350,6 +352,7 @@ pub fn load_bgm_wav(path: &str) -> bool {
     if let Ok(mut guard) = engine().mixer.lock() {
         guard.bgm.clip = Some(clip);
         guard.bgm.playing = false;
+        guard.bgm.paused = false;
         guard.bgm.looping = false;
         guard.bgm.loop_start = 0;
         guard.bgm.loop_end = frames;
@@ -409,6 +412,7 @@ pub fn load_bgm_pcm(
     if let Ok(mut guard) = engine().mixer.lock() {
         guard.bgm.clip = Some(clip);
         guard.bgm.playing = false;
+        guard.bgm.paused = false;
         guard.bgm.looping = true;
         guard.bgm.loop_start = loop_start.min(frames);
         guard.bgm.loop_end = if loop_end > loop_start && loop_end <= frames {
@@ -428,6 +432,7 @@ pub fn play_bgm(is_looping: bool) {
     if let Ok(mut guard) = engine().mixer.lock() {
         if guard.bgm.clip.is_some() {
             guard.bgm.playing = true;
+            guard.bgm.paused = false;
             guard.bgm.looping = is_looping;
             guard.bgm.cursor = 0.0;
             guard.bgm.gain = 1.0;
@@ -441,7 +446,26 @@ pub fn stop_bgm() {
     if let Some(eng) = ENGINE.get() {
         if let Ok(mut guard) = eng.mixer.lock() {
             guard.bgm.playing = false;
+            guard.bgm.paused = false;
             guard.bgm.fade_step_per_sample = 0.0;
+        }
+    }
+}
+
+/// `AUDIO_PAUSE`: freezes BGM playback without changing its cursor/gain.
+pub fn pause_bgm() {
+    if let Some(eng) = ENGINE.get() {
+        if let Ok(mut guard) = eng.mixer.lock() {
+            guard.bgm.paused = true;
+        }
+    }
+}
+
+/// `AUDIO_UNPAUSE`: resumes frozen BGM playback.
+pub fn unpause_bgm() {
+    if let Some(eng) = ENGINE.get() {
+        if let Ok(mut guard) = eng.mixer.lock() {
+            guard.bgm.paused = false;
         }
     }
 }

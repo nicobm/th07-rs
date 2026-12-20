@@ -15,6 +15,7 @@ use crate::screens::{EndingScreen, MainMenu, MenuAction, ScoreData};
 use crate::sound::{global_sound, sfx};
 use crate::ui::ascii_manager::{draw_text_centered, PopupManager};
 use crate::ui::dialogue::DialogueVm;
+use crate::ui::pause_menu::{PauseMenu, PauseMenuOutcome};
 use crate::ui::{draw_hud, GuiHud};
 
 /// Official Japanese window title (rendered natively via pure-Rust `ab_glyph`
@@ -45,6 +46,7 @@ pub struct Supervisor {
     pub replay: ReplayController,
     pub popups: PopupManager,
     pub gui: GuiHud,
+    pub pause_menu: PauseMenu,
     pub prev_input: u16,
     pub prev_game_input: u16,
     pub pause_cursor: usize,
@@ -76,6 +78,7 @@ impl Supervisor {
             replay: ReplayController::new(),
             popups: PopupManager::new(),
             gui: GuiHud::new(),
+            pause_menu: PauseMenu::new(),
             prev_input: 0,
             prev_game_input: 0,
             pause_cursor: 0,
@@ -307,7 +310,11 @@ impl Supervisor {
                 if pressed(button::TH_BUTTON_MENU) || pressed(button::TH_BUTTON_ENTER) {
                     self.state = SupervisorState::Paused;
                     self.pause_cursor = 0;
+                    self.pause_menu.begin();
                     if let Ok(snd) = global_sound().lock() {
+                        if self.game.stage != 6 || self.gui.frame_counter >= 300 {
+                            snd.pause_bgm();
+                        }
                         snd.play_sfx(sfx::PAUSED);
                     }
                 } else {
@@ -489,51 +496,34 @@ impl Supervisor {
                 }
             }
             SupervisorState::Paused => {
-                let item_count = if self.replay.is_recording() { 4 } else { 3 };
-                if pressed(button::TH_BUTTON_Q) {
-                    self.state = SupervisorState::Exit;
-                } else if pressed(button::TH_BUTTON_UP) {
-                    self.pause_cursor = (self.pause_cursor + item_count - 1) % item_count;
-                } else if pressed(button::TH_BUTTON_DOWN) {
-                    self.pause_cursor = (self.pause_cursor + 1) % item_count;
-                } else if pressed(button::TH_BUTTON_MENU) {
-                    self.state = SupervisorState::InGame;
-                } else if pressed(button::TH_BUTTON_SHOOT) || pressed(button::TH_BUTTON_ENTER) {
-                    if self.replay.is_recording() {
-                        match self.pause_cursor {
-                            0 => self.state = SupervisorState::InGame,
-                            1 => {
-                                let d = self.game.difficulty;
-                                let s = self.game.shot_type;
-                                let st = self.game.stage;
-                                let p = self.game.practice;
-                                self.start_stage(d, s, st, p);
-                            }
-                            2 => {
-                                self.save_current_replay();
-                            }
-                            _ => {
-                                self.replay.stop();
-                                self.state = SupervisorState::MainMenu;
-                                self.menu.enter();
-                            }
-                        }
-                    } else {
-                        match self.pause_cursor {
-                            0 => self.state = SupervisorState::InGame,
-                            1 => {
-                                let d = self.game.difficulty;
-                                let s = self.game.shot_type;
-                                let st = self.game.stage;
-                                let p = self.game.practice;
-                                self.start_stage(d, s, st, p);
-                            }
-                            _ => {
-                                self.replay.stop();
-                                self.state = SupervisorState::MainMenu;
-                                self.menu.enter();
-                            }
-                        }
+                let anm_guard = crate::anm::global_anm().lock().ok();
+                let allow_audio_unpause = self.game.stage != 6 || self.gui.frame_counter >= 300;
+                let outcome = self.pause_menu.update(
+                    input,
+                    self.prev_input,
+                    &self.game,
+                    self.config.slow_mode,
+                    self.replay.is_playing(),
+                    allow_audio_unpause,
+                    anm_guard.as_deref(),
+                );
+                drop(anm_guard);
+                match outcome {
+                    PauseMenuOutcome::Continue => {}
+                    PauseMenuOutcome::Unpause => {
+                        self.state = SupervisorState::InGame;
+                    }
+                    PauseMenuOutcome::ReturnToMenu => {
+                        self.replay.stop();
+                        self.state = SupervisorState::MainMenu;
+                        self.menu.enter();
+                    }
+                    PauseMenuOutcome::RestartStage => {
+                        let d = self.game.difficulty;
+                        let s = self.game.shot_type;
+                        let st = self.game.stage;
+                        let p = self.game.practice;
+                        self.start_stage(d, s, st, p);
                     }
                 }
             }
@@ -644,80 +634,9 @@ impl Supervisor {
 
                 if self.state == SupervisorState::Paused {
                     draw_solid_rect(32.0, 16.0, 384.0, 448.0, 0xaa10_0818, false);
-                    let drew_pause_title = crate::anm::global_anm()
-                        .lock()
-                        .ok()
-                        .is_some_and(|anm| {
-                            anm.draw_entry_sprite(
-                                "ascii.anm",
-                                2,
-                                0,
-                                224.0,
-                                146.0,
-                                1.2,
-                                1.2,
-                                0.0,
-                                0xffff_ffff,
-                                false,
-                            )
-                        });
-                    if !drew_pause_title {
-                        draw_text_centered("PAUSED", 224.0, 140.0, 2.6, 0xffff_ccff);
+                    if let Ok(anm) = crate::anm::global_anm().lock() {
+                        self.pause_menu.draw(&anm);
                     }
-                    let items: &[(&str, Option<i32>)] = if self.replay.is_recording() {
-                        &[
-                            ("Resume", Some(1)),
-                            ("Restart Stage", Some(3)),
-                            ("Save Replay", None),
-                            ("Return to Title", Some(2)),
-                        ]
-                    } else {
-                        &[
-                            ("Resume", Some(1)),
-                            ("Restart Stage", Some(3)),
-                            ("Return to Title", Some(2)),
-                        ]
-                    };
-                    for (i, (label, sp_opt)) in items.iter().enumerate() {
-                        let selected = i == self.pause_cursor;
-                        let y = 214.0 + i as f32 * 36.0;
-                        let mut drew = false;
-                        if let Some(sp_id) = *sp_opt {
-                            let (ox, oy, col) = if selected {
-                                (-2.0, -2.0, 0xffff_ffff)
-                            } else {
-                                (0.0, 0.0, 0xaa88_8899)
-                            };
-                            drew = crate::anm::global_anm().lock().ok().is_some_and(|anm| {
-                                anm.draw_entry_sprite(
-                                    "ascii.anm",
-                                    2,
-                                    sp_id,
-                                    224.0 + ox,
-                                    y + oy,
-                                    1.0,
-                                    1.0,
-                                    0.0,
-                                    col,
-                                    false,
-                                )
-                            });
-                        }
-                        if !drew {
-                            let col = if selected { 0xffff_ee66 } else { 0xffdd_ccee };
-                            draw_text_centered(label, 224.0, y - 6.0, 1.75, col);
-                        }
-                    }
-                    if let Some(saved) = &self.replay.last_saved_file {
-                        draw_text_centered(
-                            &format!("SAVED: {saved}"),
-                            224.0,
-                            350.0,
-                            1.2,
-                            0xff88_ffaa,
-                        );
-                    }
-                    draw_text_centered("Q: INSTANT QUIT", 224.0, 382.0, 1.2, 0xffaa_99bb);
                 } else if self.state == SupervisorState::GameOver {
                     draw_solid_rect(32.0, 16.0, 384.0, 448.0, 0xbb18_0410, false);
                     draw_text_centered("GAME OVER", 224.0, 170.0, 2.8, 0xffff_6688);

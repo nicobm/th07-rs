@@ -57,6 +57,7 @@ pub mod button {
     pub const TH_BUTTON_S: u16 = 1 << 10;
     pub const TH_BUTTON_HOME: u16 = 1 << 11;
     pub const TH_BUTTON_ENTER: u16 = 1 << 12;
+    pub const TH_BUTTON_RESET: u16 = 1 << 14;
 
     pub const TH_BUTTON_UP_LEFT: u16 = TH_BUTTON_UP | TH_BUTTON_LEFT;
     pub const TH_BUTTON_UP_RIGHT: u16 = TH_BUTTON_UP | TH_BUTTON_RIGHT;

@@ -267,6 +267,16 @@ impl SoundPlayer {
         self.current_track = None;
     }
 
+    /// `SoundPlayer` `AUDIO_PAUSE`: pauses BGM (used by the pause/retry menus).
+    pub fn pause_bgm(&self) {
+        crate::audio::output::pause_bgm();
+    }
+
+    /// `SoundPlayer` `AUDIO_UNPAUSE`: resumes BGM.
+    pub fn unpause_bgm(&self) {
+        crate::audio::output::unpause_bgm();
+    }
+
     pub fn fade_out_bgm(&mut self, seconds: f32) {
         crate::audio::output::fade_out_bgm(seconds);
         self.current_track = None;

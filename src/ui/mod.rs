@@ -3,6 +3,7 @@
 pub mod ascii_manager;
 pub mod dialogue;
 pub mod msg_parser;
+pub mod pause_menu;
 
 use crate::anm::{draw_colored_quad, global_anm, AnmManager, AnmVm};
 use crate::game::GameState;

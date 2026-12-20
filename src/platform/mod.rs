@@ -339,6 +339,7 @@ fn key_bit(key: KeyCode) -> u16 {
         KeyCode::ControlLeft | KeyCode::ControlRight => button::TH_BUTTON_SKIP,
         KeyCode::Enter => button::TH_BUTTON_ENTER,
         KeyCode::KeyQ => button::TH_BUTTON_Q,
+        KeyCode::KeyR => button::TH_BUTTON_RESET,
         _ => 0,
     }
 }
@@ -356,6 +357,7 @@ fn parse_key_name(name: &str) -> u16 {
         "skip" | "u" | "ctrl" => button::TH_BUTTON_SKIP,
         "enter" => button::TH_BUTTON_ENTER,
         "q" => button::TH_BUTTON_Q,
+        "r" => button::TH_BUTTON_RESET,
         _ => 0,
     }
 }
