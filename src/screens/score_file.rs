@@ -138,7 +138,7 @@ impl Default for ClrdRecord {
 }
 
 /// One `Pscr` record (`ResultScreen.hpp:277-286`, 0x18 bytes).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PscrRecord {
     pub play_count: i32,
     pub score: i32,

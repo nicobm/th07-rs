@@ -51,6 +51,8 @@ pub struct MainMenu {
     pub selected_difficulty: Difficulty,
     pub selected_shot: ShotType,
     pub practice_mode: bool,
+    pub extra_mode: bool,
+    pub default_difficulty: Difficulty,
     pub result_diff_idx: usize,
     pub music_cursor: usize,
     pub music_comments: Vec<TrackComment>,
@@ -92,6 +94,8 @@ impl MainMenu {
             selected_difficulty: Difficulty::Normal,
             selected_shot: ShotType::ReimuA,
             practice_mode: false,
+            extra_mode: false,
+            default_difficulty: Difficulty::Normal,
             result_diff_idx: 1,
             music_cursor: 0,
             music_comments: Vec::new(),
@@ -106,6 +110,7 @@ impl MainMenu {
 
     pub fn enter(&mut self) {
         self.page = MenuPage::Title;
+        self.extra_mode = false;
         self.frame = 0;
         if !self.anm_loaded {
             if let Ok(mut anm) = global_anm().lock() {
@@ -191,6 +196,7 @@ impl MainMenu {
         default_difficulty: Difficulty,
     ) -> MenuAction {
         self.frame += 1;
+        self.default_difficulty = default_difficulty;
         let pressed = |bit: u16| (input & bit) != 0 && (prev_input & bit) == 0;
         let confirm = pressed(button::TH_BUTTON_SHOOT) || pressed(button::TH_BUTTON_ENTER);
         let cancel = pressed(button::TH_BUTTON_BOMB) || pressed(button::TH_BUTTON_MENU);
@@ -218,21 +224,31 @@ impl MainMenu {
                     match self.cursor {
                         0 => {
                             self.practice_mode = false;
+                            self.extra_mode = false;
                             self.page = MenuPage::DifficultySelect;
-                            self.cursor = 1;
+                            let d = default_difficulty as usize;
+                            self.cursor = if d >= 4 { 1 } else { d };
                         }
                         1 => {
                             if scores.extra_unlocked {
                                 self.practice_mode = false;
-                                self.selected_difficulty = Difficulty::Extra;
-                                self.page = MenuPage::ShotSelect;
-                                self.cursor = 0;
+                                self.extra_mode = true;
+                                self.page = MenuPage::DifficultySelect;
+                                self.cursor = if scores.phantasm_unlocked
+                                    && default_difficulty == Difficulty::Phantasm
+                                {
+                                    1
+                                } else {
+                                    0
+                                };
                             }
                         }
                         2 => {
                             self.practice_mode = true;
+                            self.extra_mode = false;
                             self.page = MenuPage::DifficultySelect;
-                            self.cursor = 1;
+                            let d = default_difficulty as usize;
+                            self.cursor = if d >= 4 { 1 } else { d };
                         }
                         3 => {
                             self.scan_replays();
@@ -256,38 +272,94 @@ impl MainMenu {
                 }
             }
             MenuPage::DifficultySelect => {
+                let option_count = if self.extra_mode {
+                    if scores.phantasm_unlocked { 2 } else { 1 }
+                } else {
+                    4
+                };
                 if up {
-                    self.cursor = (self.cursor + 3) % 4;
+                    self.cursor = (self.cursor + option_count - 1) % option_count;
                     self.play_sfx(sfx::MOVE_MENU);
                 } else if down {
-                    self.cursor = (self.cursor + 1) % 4;
+                    self.cursor = (self.cursor + 1) % option_count;
                     self.play_sfx(sfx::MOVE_MENU);
                 } else if cancel {
                     self.play_sfx(sfx::BACK);
                     self.page = MenuPage::Title;
-                    self.cursor = 0;
+                    self.cursor = if self.extra_mode { 1 } else { 0 };
+                    self.extra_mode = false;
                 } else if confirm {
                     self.play_sfx(sfx::SELECT);
-                    self.selected_difficulty = Difficulty::ALL[self.cursor];
+                    self.selected_difficulty = if self.extra_mode {
+                        if self.cursor == 0 {
+                            Difficulty::Extra
+                        } else {
+                            Difficulty::Phantasm
+                        }
+                    } else {
+                        Difficulty::ALL[self.cursor.min(3)]
+                    };
+                    self.extra_mode = false;
                     self.page = MenuPage::ShotSelect;
                     self.cursor = 0;
                 }
             }
             MenuPage::ShotSelect => {
-                if left {
-                    // Switch character (Reimu / Marisa / Sakuya), keeping A/B slot
-                    let char_idx = (self.cursor / 2 + 2) % 3;
-                    self.cursor = char_idx * 2 + (self.cursor % 2);
+                let shot_allowed = |idx: usize| -> bool {
+                    if idx >= 6 {
+                        return false;
+                    }
+                    match self.selected_difficulty {
+                        Difficulty::Extra => scores.has_reached_max_clears_any_difficulty(idx),
+                        Difficulty::Phantasm => scores.has_unlocked_phantasm(idx),
+                        _ => true,
+                    }
+                };
+                if !shot_allowed(self.cursor) {
+                    let mut guard = 0;
+                    while !shot_allowed(self.cursor) && guard < 6 {
+                        self.cursor = (self.cursor + 1) % 6;
+                        guard += 1;
+                    }
+                }
+                if left || right {
+                    let dir: isize = if right { 1 } else { -1 };
+                    let sub = self.cursor % 2;
+                    let mut char_idx = (self.cursor / 2) as isize;
+                    let mut guard = 0;
+                    loop {
+                        char_idx = (char_idx + dir).rem_euclid(3);
+                        let a = (char_idx as usize) * 2;
+                        let b = a + 1;
+                        let candidate = if shot_allowed(a + sub) {
+                            a + sub
+                        } else if shot_allowed(a + (1 - sub)) {
+                            a + (1 - sub)
+                        } else if shot_allowed(a) {
+                            a
+                        } else if shot_allowed(b) {
+                            b
+                        } else {
+                            guard += 1;
+                            if guard >= 3 {
+                                break;
+                            }
+                            continue;
+                        };
+                        self.cursor = candidate;
+                        break;
+                    }
                     self.play_sfx(sfx::MOVE_MENU);
-                } else if right {
-                    let char_idx = (self.cursor / 2 + 1) % 3;
-                    self.cursor = char_idx * 2 + (self.cursor % 2);
-                    self.play_sfx(sfx::MOVE_MENU);
-                } else if up {
-                    self.cursor = (self.cursor + 5) % 6;
-                    self.play_sfx(sfx::MOVE_MENU);
-                } else if down {
-                    self.cursor = (self.cursor + 1) % 6;
+                } else if up || down {
+                    let dir: isize = if down { 1 } else { -1 };
+                    let mut guard = 0;
+                    loop {
+                        self.cursor = ((self.cursor as isize + dir).rem_euclid(6)) as usize;
+                        guard += 1;
+                        if shot_allowed(self.cursor) || guard >= 6 {
+                            break;
+                        }
+                    }
                     self.play_sfx(sfx::MOVE_MENU);
                 } else if cancel {
                     self.play_sfx(sfx::BACK);
@@ -295,12 +367,20 @@ impl MainMenu {
                         self.selected_difficulty,
                         Difficulty::Extra | Difficulty::Phantasm
                     ) {
-                        MenuPage::Title
+                        if scores.phantasm_unlocked && scores.extra_unlocked {
+                            self.extra_mode = true;
+                            MenuPage::DifficultySelect
+                        } else {
+                            MenuPage::Title
+                        }
                     } else {
                         MenuPage::DifficultySelect
                     };
                     self.cursor = 0;
                 } else if confirm {
+                    if !shot_allowed(self.cursor) {
+                        return MenuAction::None;
+                    }
                     self.play_sfx(sfx::SELECT);
                     self.selected_shot = ShotType::ALL[self.cursor];
                     if self.practice_mode {
@@ -596,6 +676,15 @@ impl MainMenu {
                 }
             }
             MenuPage::DifficultySelect => {
+                let diffs: Vec<Difficulty> = if self.extra_mode {
+                    if scores.phantasm_unlocked {
+                        vec![Difficulty::Extra, Difficulty::Phantasm]
+                    } else {
+                        vec![Difficulty::Extra]
+                    }
+                } else {
+                    Difficulty::ALL[..4].to_vec()
+                };
                 let mut drew_sprites = false;
                 if let Ok(anm) = global_anm().lock() {
                     // Header from `select01.png` (entry 2, sprite 10 = 256x32)
@@ -611,16 +700,22 @@ impl MainMenu {
                         0xffff_ffff,
                         false,
                     );
-                    // Difficulty banners (`select01.png` sprites 0, 2, 4, 6)
-                    for i in 0..4usize {
-                        let y = 122.0 + i as f32 * 86.0;
+                    // Difficulty banners (`select01.png` sprites 0,2,4,6 for normal;
+                    // Extra/Phantasm use the same banner sprites in extra mode).
+                    for (i, _) in diffs.iter().enumerate() {
+                        let y = if self.extra_mode {
+                            180.0 + i as f32 * 86.0
+                        } else {
+                            122.0 + i as f32 * 86.0
+                        };
                         let selected = i == self.cursor;
                         let col = if selected { 0xffff_ffff } else { 0x9988_8899 };
                         let sc = if selected { 1.0 } else { 0.88 };
+                        let sprite_i = if self.extra_mode { i + 4 } else { i };
                         let ok = anm.draw_entry_sprite(
                             "title01.anm",
                             2,
-                            (i * 2) as i32,
+                            (sprite_i * 2) as i32,
                             320.0,
                             y,
                             sc,
@@ -637,8 +732,12 @@ impl MainMenu {
                 if !drew_sprites {
                     draw_solid_rect(60.0, 24.0, 520.0, 432.0, 0xaa16_0a24, false);
                     draw_text_centered("SELECT DIFFICULTY", 320.0, 64.0, 2.4, 0xffff_ccff);
-                    for (i, diff) in Difficulty::ALL[..4].iter().enumerate() {
-                        let y = 156.0 + i as f32 * 48.0;
+                    for (i, diff) in diffs.iter().enumerate() {
+                        let y = if self.extra_mode {
+                            180.0 + i as f32 * 70.0
+                        } else {
+                            156.0 + i as f32 * 48.0
+                        };
                         let col = if i == self.cursor { 0xffff_ee66 } else { 0xffdd_ccee };
                         draw_text_centered(diff.name(), 320.0, y, 2.2, col);
                     }
@@ -647,6 +746,16 @@ impl MainMenu {
             MenuPage::ShotSelect => {
                 let char_idx = self.cursor / 2; // 0=Reimu, 1=Marisa, 2=Sakuya
                 let shot_sub = self.cursor % 2; // 0=A, 1=B
+                let shot_allowed = |idx: usize| -> bool {
+                    if idx >= 6 {
+                        return false;
+                    }
+                    match self.selected_difficulty {
+                        Difficulty::Extra => scores.has_reached_max_clears_any_difficulty(idx),
+                        Difficulty::Phantasm => scores.has_unlocked_phantasm(idx),
+                        _ => true,
+                    }
+                };
                 let mut drew_portrait = false;
                 if let Ok(anm) = global_anm().lock() {
                     // Header (`sl_text.png` entry 7, sprite 1 = Character Select)
@@ -694,7 +803,15 @@ impl MainMenu {
                     for sub in 0..2usize {
                         let s = ShotType::ALL[char_idx * 2 + sub];
                         let selected = sub == shot_sub;
-                        let col = if selected { 0xffff_ee66 } else { 0xff99_99aa };
+                        let col = if selected && shot_allowed(self.cursor) {
+                            0xffff_ee66
+                        } else if selected {
+                            0xffff_4444
+                        } else if shot_allowed(char_idx * 2 + sub) {
+                            0xff99_99aa
+                        } else {
+                            0xff44_4455
+                        };
                         let label = if selected {
                             format!("> {} <", s.label())
                         } else {
@@ -721,12 +838,39 @@ impl MainMenu {
                 }
             }
             MenuPage::PracticeStageSelect => {
-                draw_text_centered("SELECT PRACTICE STAGE", 320.0, 64.0, 2.2, 0xffff_ccff);
-                for i in 0..6 {
-                    let y = 140.0 + i as f32 * 42.0;
-                    let col = if i == self.cursor { 0xffff_ee66 } else { 0xffdd_ccee };
-                    draw_text_centered(&format!("STAGE {}", i + 1), 320.0, y, 2.0, col);
+                let diff_idx = (self.default_difficulty as usize).min(3);
+                let cleared = scores
+                    .clear_data
+                    .get(self.selected_shot as usize)
+                    .map_or(1, |c| c.difficulty_cleared_without_retries[diff_idx]);
+                draw_text_centered("SELECT PRACTICE STAGE", 320.0, 54.0, 2.2, 0xffff_ccff);
+                draw_text_centered("Stage    HI-Score   (PLAYS)", 320.0, 88.0, 1.5, 0xffe0_e0ef);
+                for i in 0..6usize {
+                    let y = 122.0 + i as f32 * 42.0;
+                    let col = if i == self.cursor {
+                        0xffff_eeee
+                    } else if (i as i32) < i32::from(cleared) {
+                        0xffa0_a0a0
+                    } else {
+                        0xff40_4040
+                    };
+                    let score = ScoreData::practice_index(
+                        self.selected_shot,
+                        i,
+                        self.default_difficulty,
+                    )
+                    .and_then(|idx| scores.practice_scores.get(idx))
+                    .copied()
+                    .unwrap_or_default();
+                    let line = format!(
+                        "Stage {} {:9}0 ({:3})",
+                        i + 1,
+                        score.score,
+                        score.play_count
+                    );
+                    draw_text_centered(&line, 320.0, y, 1.8, col);
                 }
+                draw_text_centered("J/Z: START    K/X/ESC: BACK", 320.0, 412.0, 1.2, 0xffcc_bbdd);
             }
             MenuPage::Replay => {
                 let mut drew_header = false;
@@ -872,5 +1016,66 @@ impl MainMenu {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extra_mode_selects_phantasm_only_when_unlocked() {
+        let mut menu = MainMenu::new();
+        let mut scores = ScoreData::default();
+        scores.clear_data[0].difficulty_cleared_with_retries[1] = 99;
+        scores.recompute_unlocks();
+        assert!(scores.extra_unlocked);
+        assert!(!scores.phantasm_unlocked);
+        menu.cursor = 1;
+        assert!(matches!(
+            menu.update(button::TH_BUTTON_SHOOT, 0, &scores, Difficulty::Normal),
+            MenuAction::None
+        ));
+        assert_eq!(menu.page, MenuPage::DifficultySelect);
+        assert!(menu.extra_mode);
+        assert_eq!(menu.cursor, 0);
+        // Only Extra is selectable while Phantasm is locked.
+        menu.update(button::TH_BUTTON_DOWN, 0, &scores, Difficulty::Normal);
+        assert_eq!(menu.cursor, 0);
+
+        // Unlock Phantasm: Extra Start now offers Phantasm and starts stage 8.
+        scores.clear_data[0].difficulty_cleared_with_retries[5] = 99;
+        scores.recompute_unlocks();
+        assert!(scores.phantasm_unlocked);
+        menu.cursor = 0;
+        menu.update(button::TH_BUTTON_DOWN, 0, &scores, Difficulty::Normal);
+        assert_eq!(menu.cursor, 1);
+        menu.update(button::TH_BUTTON_SHOOT, 0, &scores, Difficulty::Normal);
+        assert_eq!(menu.selected_difficulty, Difficulty::Phantasm);
+        assert_eq!(menu.page, MenuPage::ShotSelect);
+        let action = menu.update(button::TH_BUTTON_SHOOT, 0, &scores, Difficulty::Normal);
+        assert!(matches!(
+            action,
+            MenuAction::StartGame {
+                difficulty: Difficulty::Phantasm,
+                shot_type: ShotType::ReimuA,
+                stage: 8,
+                practice: false,
+            }
+        ));
+    }
+
+    #[test]
+    fn practice_stage_select_clamps_to_clrd_clear_count() {
+        let mut menu = MainMenu::new();
+        let mut scores = ScoreData::default();
+        menu.selected_shot = ShotType::ReimuA;
+        menu.page = MenuPage::PracticeStageSelect;
+        menu.cursor = 0;
+        scores.clear_data[0].difficulty_cleared_without_retries[Difficulty::Normal as usize] = 2;
+        menu.update(button::TH_BUTTON_DOWN, 0, &scores, Difficulty::Normal);
+        assert_eq!(menu.cursor, 1);
+        menu.update(button::TH_BUTTON_DOWN, 0, &scores, Difficulty::Normal);
+        assert_eq!(menu.cursor, 0, "only the first two stages are selectable");
     }
 }
