@@ -115,15 +115,14 @@ th07-rs/
 
 The authentic v1.00b release of Touhou 07 is **100% in Japanese** (encoded in Shift-JIS). No official English translation ever existed; English versions circulate only as community fan patches (`th07e.dat` or `thpatch`/`thcrap`).
 
-Compare your files against the official **SHA-256** checksums (matching [some100/th07](https://github.com/some100/th07)):
+Compare your files against the official **SHA-256** checksums of the two required Japanese assets (matching [some100/th07](https://github.com/some100/th07)):
 
-| File | Role | Official v1.00b SHA-256 |
+| Original File | Role | Official v1.00b SHA-256 |
 | :--- | :--- | :--- |
 | `Th07.dat` | PBG4 archive (ANM v2, STD, ECL, MSG, SFX WAVs, `thbgm.fmt`) | `5fe8d772191505bf208f966da8070ee0a9e0d0ee8567a8827ef3a362bcb0c287` |
 | `Thbgm.dat` | 20-track lossless stereo PCM soundtrack | `e4ac97b24ffa46d0bf769e6d202b697625d7318bd8e2590ad7a8bf569d8759c5` |
-| `Th07.exe` | *(optional reference check only; never executed)* | `35467eaf8dc7fc85f024f16fb2037255f151cefda33cf4867bc9122aaa2e80ca` |
 
-Clean Japanese `Th07.dat` is automatically prioritized over fan-patched `th07e.dat` if both exist in the same folder.
+The original `Th07.exe` is not required: the port never executes it. Only these two asset archives are needed. Clean Japanese `Th07.dat` is automatically prioritized over fan-patched `th07e.dat` if both exist in the same folder.
 
 ---
 

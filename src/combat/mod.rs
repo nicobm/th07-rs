@@ -788,6 +788,10 @@ pub struct CombatWorld {
     pub lasers: Vec<EnemyLaser>,
     pub items: Vec<Item>,
     pub rng: Rng,
+    /// `EnemyManager::randomItemSpawnIdx` / `randomItemTableIdx`: sequence for
+    /// `itemDrop == -1` (-1 = random) drops (`EnemyManager.cpp:1383-1384`).
+    pub random_item_spawn_idx: u16,
+    pub random_item_table_idx: u16,
     /// `g_GlobalEclVars`: shared with every enemy of the stage.
     pub ecl_globals: EclGlobalsHandle,
     /// `g_Supervisor.effectiveFramerateMultiplier` (modified by Youmu's EX 10/11).
@@ -863,6 +867,9 @@ impl CombatWorld {
             .ok()
             .and_then(|b| EclFile::parse(&b).ok());
         let tl_count = ecl.as_ref().map_or(0, |e| e.timelines.len());
+        let mut rng = Rng::new((stage as u16).wrapping_mul(0x1337).wrapping_add(7));
+        let random_item_spawn_idx = rng.get_random_u16_in_range(3);
+        let random_item_table_idx = rng.get_random_u16_in_range(8);
         Self {
             stage_num: stage,
             enm_anm,
@@ -876,7 +883,9 @@ impl CombatWorld {
             bullets: Vec::with_capacity(1024),
             lasers: Vec::with_capacity(32),
             items: Vec::with_capacity(256),
-            rng: Rng::new((stage as u16).wrapping_mul(0x1337).wrapping_add(7)),
+            rng,
+            random_item_spawn_idx,
+            random_item_table_idx,
             ecl_globals: std::sync::Arc::default(),
             effective_framerate_multiplier: 1.0,
             screen_pulses: Vec::new(),
@@ -1035,6 +1044,55 @@ impl CombatWorld {
 
     /// `GuiImpl::MsgRead` side effects: remove all bullets/lasers, mark all
     /// active non-boss enemies for removal and make existing items collect.
+    /// `EnemyManager::RemoveAllEnemies` (`EnemyManager.cpp:1458-1531`):
+    /// kills every non-boss enemy; projectile enemies (and their trail nodes)
+    /// drop auto-collected point-bullet items worth up to `score_max` each.
+    pub fn remove_all_enemies(&mut self, score_max: i32, score_min: i32) -> i32 {
+        let mut total_score = score_min;
+        let mut popup_score = 2000;
+        for e in &mut self.enemies {
+            if !e.active || e.is_boss {
+                continue;
+            }
+            e.hp = 0;
+            if e.is_projectile {
+                self.items.push(Item {
+                    kind: ItemKind::Star,
+                    x: e.x,
+                    y: e.y,
+                    vy: -1.5,
+                    auto_collect: true,
+                    active: true,
+                });
+                total_score += popup_score;
+                popup_score = (popup_score + 30).min(score_max);
+                if e.trail_flags != 0 {
+                    let count = (e.trail_count.max(0) as usize)
+                        .min(e.enemy_history.len());
+                    let mut j = 0usize;
+                    while j < count {
+                        let p = e.enemy_history[j].pos;
+                        self.items.push(Item {
+                            kind: ItemKind::Star,
+                            x: p[0] + PLAYFIELD_X,
+                            y: p[1] + PLAYFIELD_Y,
+                            vy: -1.5,
+                            auto_collect: true,
+                            active: true,
+                        });
+                        total_score += popup_score;
+                        popup_score = (popup_score + 30).min(score_max);
+                        j += 6;
+                    }
+                }
+            }
+            // `RemoveAllEnemies` also triggers non-dying enemies' death
+            // callbacks immediately; defer to the normal death pass via hp=0
+            // and clearing can_die so `reset_enemy_effects` still runs.
+        }
+        total_score
+    }
+
     pub fn clear_for_msg(&mut self) {
         self.bullets.clear();
         self.lasers.clear();
@@ -5234,14 +5292,8 @@ impl CombatWorld {
             }
         }
         if out.remove_non_boss_enemies {
-            self.enemies.retain_mut(|e| {
-                if e.is_boss {
-                    true
-                } else {
-                    Self::reset_enemy_effects(e);
-                    false
-                }
-            });
+            // `ECL_REMOVE_ALL_ENEMIES` (94) -> `EnemyManager::RemoveAllEnemies`.
+            self.remove_all_enemies(8000, 0);
         }
         if out.clear_special_effects {
             // `EndSpellcard` releases every boss's special ring.
@@ -5491,6 +5543,7 @@ impl CombatWorld {
             }
             if death_type != 3 {
                 if e.item_drop >= 0 {
+                    // `EnemyManager.cpp:975-984`: drop effect + one item.
                     let kind = match e.item_drop {
                         0 => ItemKind::Power,
                         1 => ItemKind::Point,
@@ -5502,31 +5555,41 @@ impl CombatWorld {
                         7 | 8 => ItemKind::Cherry,
                         _ => ItemKind::Cherry,
                     };
+                    pending_death_effects.push((e.death_anm[1] + 4, pos, 3));
                     self.items.push(Item {
                         kind,
                         x: e.x,
                         y: e.y,
-                        vy: -2.0,
+                        vy: -2.2,
                         auto_collect: false,
                         active: true,
                     });
                 } else if e.item_drop == -1 {
-                    let idx = (self.rng.get_random_u16() as usize)
-                        % item_manager::ITEM_DROP_TABLE.len();
-                    let kind = match item_manager::ITEM_DROP_TABLE[idx] {
-                        0 => ItemKind::Power,
-                        1 => ItemKind::Point,
-                        2 => ItemKind::BigPower,
-                        _ => ItemKind::Cherry,
-                    };
-                    self.items.push(Item {
-                        kind,
-                        x: e.x,
-                        y: e.y,
-                        vy: -2.0,
-                        auto_collect: false,
-                        active: true,
-                    });
+                    // `EnemyManager.cpp:985-998`: every third random-drop
+                    // enemy spawns an item from `g_ItemDropTable`.
+                    if i32::from(self.random_item_spawn_idx) % 3 == 0 {
+                        pending_death_effects.push((e.death_anm[1] + 4, pos, 6));
+                        let table_len = item_manager::ITEM_DROP_TABLE.len();
+                        let idx = usize::from(self.random_item_table_idx) % table_len;
+                        let kind = match item_manager::ITEM_DROP_TABLE[idx] {
+                            0 => ItemKind::Power,
+                            1 => ItemKind::Point,
+                            2 => ItemKind::BigPower,
+                            _ => ItemKind::Cherry,
+                        };
+                        self.items.push(Item {
+                            kind,
+                            x: e.x,
+                            y: e.y,
+                            vy: -2.2,
+                            auto_collect: false,
+                            active: true,
+                        });
+                        self.random_item_table_idx =
+                            ((idx + 1) % table_len) as u16;
+                    }
+                    self.random_item_spawn_idx =
+                        self.random_item_spawn_idx.wrapping_add(1);
                 }
                 e.hp = 0;
             }
@@ -7862,6 +7925,66 @@ mod tests {
         assert_eq!(world.enemies[0].hp, 998);
         assert_eq!(state.score, 20);
         assert_eq!(state.cherry_plus, 10);
+    }
+
+    #[test]
+    fn remove_all_enemies_scores_projectile_and_trail_items() {
+        let mut world = world_with_sub(vec![]);
+        let mut e = CombatWorld::make_enemy(
+            "stg1enm.anm",
+            None,
+            0,
+            120.0,
+            100.0,
+            100,
+            0,
+            100,
+        );
+        e.is_projectile = true;
+        e.trail_flags = 1;
+        e.trail_count = 12;
+        for (i, node) in e.enemy_history.iter_mut().take(12).enumerate() {
+            node.pos = [120.0 + i as f32, 100.0, 0.0];
+        }
+        world.enemies.push(e);
+
+        let score = world.remove_all_enemies(8000, 0);
+
+        assert_eq!(world.enemies[0].hp, 0);
+        // One item at the enemy + nodes 0 and 6 of the trail; score starts at
+        // 2000 and increases by 30 per popped item (capped at 8000).
+        assert_eq!(world.items.len(), 3);
+        assert!(world.items.iter().all(|i| i.kind == ItemKind::Star && i.auto_collect));
+        assert_eq!(score, 2000 + 2030 + 2060);
+    }
+
+    #[test]
+    fn random_item_drops_follow_spawn_and_table_indices() {
+        let mut world = world_with_sub(vec![]);
+        world.random_item_spawn_idx = 0;
+        world.random_item_table_idx = 7;
+        let mut e = CombatWorld::make_enemy(
+            "stg1enm.anm",
+            None,
+            0,
+            192.0,
+            100.0,
+            100,
+            0,
+            100,
+        );
+        e.item_drop = -1;
+        e.hp = 0;
+        world.enemies.push(e);
+        let mut player = Player::new(ShotType::ReimuA);
+        let mut state = GameState::default();
+
+        world.update(&mut player, &mut state, false, false);
+
+        assert_eq!(world.items.len(), 1);
+        assert_eq!(world.items[0].kind, ItemKind::Cherry);
+        assert_eq!(world.random_item_spawn_idx, 1);
+        assert_eq!(world.random_item_table_idx, 8);
     }
 
     #[test]

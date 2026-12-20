@@ -1095,7 +1095,7 @@ fn weather_spin_init(e: &mut Effect, kind: InitKind, rng: &mut Rng, ctx: &Effect
         InitKind::WeatherBackward | InitKind::WeatherSlow | InitKind::WeatherFalling
     ) {
         e.vm.active_sprite_id = CHERRY_PETAL_SPRITE;
-        e.vm.color = 0xffff_ffff;
+        e.vm.color = (e.vm.color & 0xff00_0000) | 0x00ff_ffff;
     } else {
         weather_sprite(e, rng, ctx);
     }
@@ -1110,7 +1110,7 @@ fn weather_sprite(e: &mut Effect, rng: &mut Rng, ctx: &EffectCtx) {
     };
     if chance as u32 >= rng.get_random_u32_in_range(100) {
         e.vm.active_sprite_id = CHERRY_PETAL_SPRITE;
-        e.vm.color = 0xffff_ffff;
+        e.vm.color = (e.vm.color & 0xff00_0000) | 0x00ff_ffff;
     }
 }
 
