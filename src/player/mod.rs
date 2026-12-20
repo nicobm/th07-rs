@@ -10,11 +10,11 @@ pub mod std_parser;
 pub use bomb_data::{ActiveBombState, BombSpec};
 pub use sht_parser::{ShtFile, ShtHeader};
 pub use shots::{
-    BombDamageRegion, OptionState, PlayerBullet, PlayerBulletTimer, ShtEntryKey,
+    BombCancelRegion, BombDamageRegion, OptionState, PlayerBullet, PlayerBulletTimer, ShtEntryKey,
     MAX_BULLET_HISTORY, MAX_PLAYER_BULLETS,
 };
 
-use crate::anm::{draw_solid_rect, global_anm};
+use crate::anm::{draw_solid_rect, global_anm, AnmManager, AnmVm};
 use crate::core::button;
 use crate::game::{GameState, ItemKind, ShotType};
 use crate::sound::{global_sound, sfx};
@@ -59,9 +59,10 @@ pub struct Player {
     pub respawn_timer: i32,
     pub border_invulnerability_time: i32,
     pub bullet_grace_period: i32,
-    pub sprite_scale: [f32; 2],
-    pub sprite_color: u32,
-    pub sprite_blend: bool,
+    pub player_vm: AnmVm,
+    pub option_vms: [AnmVm; 2],
+    pub previous_horizontal_speed: f32,
+    pub previous_vertical_speed: f32,
     /// Deferred side effects consumed by `CombatWorld::update`.
     pub pending_spawn_items: Vec<ItemKind>,
     pub pending_activate_all_items: bool,
@@ -89,6 +90,8 @@ pub struct Player {
     pub sakuya_target_position: [f32; 2],
     pub targeting_enemy: bool,
     pub bomb_damage_regions: [BombDamageRegion; 112],
+    pub bomb_cancel_regions: [BombCancelRegion; 96],
+    pub item_type: i32,
     pub bomb_particle_time: u8,
     pub next_bullet_uid: u64,
 }
@@ -97,6 +100,19 @@ impl Default for Player {
     fn default() -> Self {
         Self::new(ShotType::ReimuA)
     }
+}
+
+fn make_player_vm(
+    anm_key: &str,
+    script_id: u32,
+    mgr: Option<&AnmManager>,
+) -> AnmVm {
+    let mut vm = AnmVm::with_script(anm_key, script_id);
+    vm.visible = false;
+    if let Some(mgr) = mgr {
+        vm.tick(mgr);
+    }
+    vm
 }
 
 impl Player {
@@ -126,6 +142,17 @@ impl Player {
         let respawn_timer = sht_header.as_ref().map_or(15, |h| h.initial_respawn_timer);
         let x = PLAYFIELD_X + PLAYFIELD_W * 0.5;
         let y = PLAYFIELD_Y + PLAYFIELD_H - 64.0;
+        let (player_vm, option_vms) = {
+            let guard = global_anm().lock().ok();
+            let mgr = guard.as_deref();
+            (
+                make_player_vm(&anm_key, 0, mgr),
+                [
+                    make_player_vm(&anm_key, 128, mgr),
+                    make_player_vm(&anm_key, 129, mgr),
+                ],
+            )
+        };
 
         Self {
             x,
@@ -143,9 +170,10 @@ impl Player {
             respawn_timer,
             border_invulnerability_time: 0,
             bullet_grace_period: 0,
-            sprite_scale: [3.0, 3.0],
-            sprite_color: 0xffff_ffff,
-            sprite_blend: false,
+            player_vm,
+            option_vms,
+            previous_horizontal_speed: 0.0,
+            previous_vertical_speed: 0.0,
             pending_spawn_items: Vec::new(),
             pending_activate_all_items: false,
             pending_remove_all_items: false,
@@ -174,6 +202,8 @@ impl Player {
             sakuya_target_position: [-999.0, -999.0],
             targeting_enemy: false,
             bomb_damage_regions: [BombDamageRegion::default(); 112],
+            bomb_cancel_regions: [BombCancelRegion::default(); 96],
+            item_type: 6,
             bomb_particle_time: 0,
             next_bullet_uid: 0,
         }
@@ -208,9 +238,17 @@ impl Player {
         self.border_invulnerability_time = 0;
         self.bullet_grace_period = 0;
         self.invuln_timer = 120;
-        self.sprite_scale = [3.0, 3.0];
-        self.sprite_color = 0xffff_ffff;
-        self.sprite_blend = false;
+        self.previous_horizontal_speed = 0.0;
+        self.previous_vertical_speed = 0.0;
+        {
+            let guard = global_anm().lock().ok();
+            let mgr = guard.as_deref();
+            self.player_vm = make_player_vm(&self.anm_key, 0, mgr);
+            self.option_vms = [
+                make_player_vm(&self.anm_key, 128, mgr),
+                make_player_vm(&self.anm_key, 129, mgr),
+            ];
+        }
         self.pending_spawn_items.clear();
         self.pending_activate_all_items = false;
         self.pending_remove_all_items = false;
@@ -221,6 +259,10 @@ impl Player {
         for region in &mut self.bomb_damage_regions {
             *region = BombDamageRegion::default();
         }
+        for region in &mut self.bomb_cancel_regions {
+            *region = BombCancelRegion::default();
+        }
+        self.item_type = 6;
         self.init_shot_state();
     }
 
@@ -242,7 +284,7 @@ impl Player {
     pub fn die(&mut self) {
         self.player_state = PlayerState::Dead;
         self.invuln_timer = 0;
-        self.sprite_color = 0xffff_ffff;
+        self.player_vm.color = 0xffff_ffff;
         self.pending_death_fx = true;
     }
 
@@ -255,6 +297,8 @@ impl Player {
         state.border_timer = 0;
         state.cherry_plus = 0;
         self.pending_break_border = true;
+        // `SpawnCancelRegionCircle(&this->pos, 32.0f, 16.0f, 50, 8)`
+        self.spawn_cancel_region_circle(self.x, self.y, 32.0, 16.0, 50, 8);
         if manual_bomb {
             self.pending_remove_all_items = true;
         }
@@ -390,9 +434,25 @@ impl Player {
             }
         };
         let horizontal_velocity = dx * speed;
+        let vertical_velocity = dy * speed;
 
         self.x = (self.x + dx * speed).clamp(PLAYFIELD_X + 12.0, PLAYFIELD_X + PLAYFIELD_W - 12.0);
         self.y = (self.y + dy * speed).clamp(PLAYFIELD_Y + 18.0, PLAYFIELD_Y + PLAYFIELD_H - 18.0);
+
+        // `HandlePlayerInputs`: directional sprite script transitions
+        // (`ANM_SCRIPT_PLAYER_MOVING/STOPPING_LEFT/RIGHT`).
+        if horizontal_velocity < 0.0 && self.previous_horizontal_speed >= 0.0 {
+            self.set_player_anim_script(1);
+        } else if horizontal_velocity == 0.0 && self.previous_horizontal_speed < 0.0 {
+            self.set_player_anim_script(2);
+        }
+        if horizontal_velocity > 0.0 && self.previous_horizontal_speed <= 0.0 {
+            self.set_player_anim_script(3);
+        } else if horizontal_velocity == 0.0 && self.previous_horizontal_speed > 0.0 {
+            self.set_player_anim_script(4);
+        }
+        self.previous_horizontal_speed = horizontal_velocity;
+        self.previous_vertical_speed = vertical_velocity;
 
         // `HandlePlayerInputs`: option placement state machine.
         self.update_options(state);
@@ -468,17 +528,18 @@ impl Player {
             }
         } else {
             let invuln_scale = self.invuln_timer as f32 / 30.0;
-            self.sprite_scale = [1.0 - invuln_scale, 3.0 * invuln_scale + 1.0];
+            self.player_vm.scale = [1.0 - invuln_scale, 3.0 * invuln_scale + 1.0];
             let alpha = (255.0 - self.invuln_timer as f32 * 255.0 / 30.0).clamp(0.0, 255.0)
                 as u32;
-            self.sprite_color = (alpha << 24) | 0x00ff_ffff;
-            self.sprite_blend = true;
+            self.player_vm.color = (alpha << 24) | 0x00ff_ffff;
+            self.player_vm.additive = true;
+            self.player_vm.blend_mode = 1;
             if self.invuln_timer >= 30 {
                 self.player_state = PlayerState::Spawning;
                 self.x = PLAYFIELD_X + PLAYFIELD_W * 0.5;
                 self.y = PLAYFIELD_Y + PLAYFIELD_H - 64.0;
                 self.invuln_timer = 0;
-                self.sprite_scale = [3.0, 3.0];
+                self.player_vm.scale = [3.0, 3.0];
                 if state.lives <= 0 {
                     self.pending_game_over = true;
                 } else {
@@ -498,16 +559,18 @@ impl Player {
     fn respawn(&mut self) {
         self.bullet_grace_period = 60;
         let invuln_scale = 1.0 - self.invuln_timer as f32 / 30.0;
-        self.sprite_scale = [1.0 - invuln_scale, 2.0 * invuln_scale + 1.0];
-        self.sprite_blend = true;
+        self.player_vm.scale = [1.0 - invuln_scale, 2.0 * invuln_scale + 1.0];
+        self.player_vm.additive = true;
+        self.player_vm.blend_mode = 1;
         let alpha = (self.invuln_timer.max(0) as u32 * 255 / 30).min(255);
-        self.sprite_color = (alpha << 24) | 0x00ff_ffff;
+        self.player_vm.color = (alpha << 24) | 0x00ff_ffff;
         self.respawn_timer = 0;
         if self.invuln_timer >= 30 {
             self.player_state = PlayerState::Invulnerable;
-            self.sprite_scale = [1.0, 1.0];
-            self.sprite_color = 0xffff_ffff;
-            self.sprite_blend = false;
+            self.player_vm.scale = [1.0, 1.0];
+            self.player_vm.color = 0xffff_ffff;
+            self.player_vm.additive = false;
+            self.player_vm.blend_mode = 0;
             self.invuln_timer = 240;
             self.respawn_timer = self
                 .sht_header
@@ -528,29 +591,31 @@ impl Player {
                 if self.invuln_timer <= 0 {
                     self.player_state = PlayerState::Alive;
                     self.invuln_timer = 0;
-                    self.sprite_color = 0xffff_ffff;
-                    self.sprite_scale = [1.0, 1.0];
-                    self.sprite_blend = false;
+                    self.player_vm.color = 0xffff_ffff;
+                    self.player_vm.scale = [1.0, 1.0];
+                    self.player_vm.additive = false;
+                    self.player_vm.blend_mode = 0;
                 } else if self.invuln_timer % 8 < 2 {
-                    self.sprite_color = 0xff40_4040;
+                    self.player_vm.color = 0xff40_4040;
                 } else {
-                    self.sprite_color = 0xffff_ffff;
+                    self.player_vm.color = 0xffff_ffff;
                 }
             }
             PlayerState::Border => {
                 self.invuln_timer = state.border_timer;
                 if state.border_timer % 4 < 2 {
-                    self.sprite_color = 0xffff_0000;
+                    self.player_vm.color = 0xffff_0000;
                 } else {
-                    self.sprite_color = 0xffff_ffff;
+                    self.player_vm.color = 0xffff_ffff;
                 }
             }
             _ => {
                 self.invuln_timer += 1;
                 if self.player_state == PlayerState::Alive {
-                    self.sprite_color = 0xffff_ffff;
-                    self.sprite_scale = [1.0, 1.0];
-                    self.sprite_blend = false;
+                    self.player_vm.color = 0xffff_ffff;
+                    self.player_vm.scale = [1.0, 1.0];
+                    self.player_vm.additive = false;
+                    self.player_vm.blend_mode = 0;
                 }
             }
         }
@@ -579,6 +644,15 @@ impl Player {
             PlayerState::Dead | PlayerState::Spawning
         ) {
             self.handle_player_inputs(input, state);
+        }
+
+        // `ExecuteScript(&playerSprite)` + options VMs.
+        if let Ok(anm) = global_anm().lock() {
+            self.player_vm.tick(&anm);
+            if self.option_state != OptionState::Hidden {
+                self.option_vms[0].tick(&anm);
+                self.option_vms[1].tick(&anm);
+            }
         }
 
         // `UpdateShots` then `UpdateFireBulletTimer`, matching `Player::OnUpdate`.
@@ -623,6 +697,12 @@ impl Player {
                 }
             }
         }
+    }
+
+    fn set_player_anim_script(&mut self, script_id: u32) {
+        let guard = global_anm().lock().ok();
+        let mgr = guard.as_deref();
+        self.player_vm = make_player_vm(&self.anm_key, script_id, mgr);
     }
 
     /// `Player::HandlePlayerInputs` option-position/state block
@@ -888,33 +968,15 @@ impl Player {
             }
         }
 
-        // Player sprite from `player00/01/02.anm` (0..3 idle, 4..7 left, 11..14 right),
-        // using the `playerSprite` scale/color/blend updated by
-        // `UpdateDeath`/`Respawn`/`UpdateState`.
+        // Player sprite VM (`playerSprite` scripts 0..4).
         {
-            let anim_frame = (self.anim_tick / 5) % 4;
-            let sprite_id = match self.move_dir {
-                -1 => 4 + anim_frame,
-                1 => 11 + anim_frame,
-                _ => anim_frame,
-            };
             let drew_player = anm_guard.as_ref().is_some_and(|anm| {
-                anm.draw_sprite(
-                    &self.anm_key,
-                    sprite_id,
-                    self.x,
-                    self.y,
-                    self.sprite_scale[0],
-                    self.sprite_scale[1],
-                    0.0,
-                    self.sprite_color,
-                    self.sprite_blend,
-                )
+                anm.draw_vm_screen_at(&self.player_vm, self.x, self.y)
             });
             if !drew_player
-                && (self.sprite_color >> 24) > 0
-                && self.sprite_scale[0].abs() > 0.05
-                && self.sprite_scale[1].abs() > 0.05
+                && (self.player_vm.color >> 24) > 0
+                && self.player_vm.scale[0].abs() > 0.05
+                && self.player_vm.scale[1].abs() > 0.05
             {
                 let body_col = match state.shot_type {
                     ShotType::ReimuA | ShotType::ReimuB => 0xffee_3344,
@@ -937,9 +999,8 @@ impl Player {
             for (i, pos) in self.options_position.iter().enumerate() {
                 let ox = pos[0].clamp(PLAYFIELD_X + 6.0, PLAYFIELD_X + PLAYFIELD_W - 6.0);
                 let oy = pos[1].clamp(PLAYFIELD_Y + 6.0, PLAYFIELD_Y + PLAYFIELD_H - 6.0);
-                let sp = if i == 0 { 128 } else { 129 };
                 let drew = anm_guard.as_ref().is_some_and(|anm| {
-                    anm.draw_sprite(&self.anm_key, sp, ox, oy, 1.0, 1.0, opt_rot, 0xffff_ffff, false)
+                    anm.draw_vm_screen_at(&self.option_vms[i], ox, oy)
                 });
                 if !drew {
                     let _ = anm_guard.as_ref().is_some_and(|anm| {
@@ -1206,6 +1267,27 @@ mod tests {
     }
 
     #[test]
+    fn movement_selects_player_sprite_scripts_and_option_vms() {
+        let mut p = player_with_sht();
+        let mut st = GameState::default();
+        p.player_state = PlayerState::Alive;
+        p.invuln_timer = 0;
+        p.respawn_timer = 15;
+        assert_eq!(p.player_vm.script_id, 0);
+        assert_eq!(p.option_vms[0].script_id, 128);
+        assert_eq!(p.option_vms[1].script_id, 129);
+
+        p.update(button::TH_BUTTON_RIGHT, 0, &mut st);
+        assert_eq!(p.player_vm.script_id, 3, "moving right script");
+        p.update(0, 0, &mut st);
+        assert_eq!(p.player_vm.script_id, 4, "stopping right script");
+        p.update(button::TH_BUTTON_LEFT, 0, &mut st);
+        assert_eq!(p.player_vm.script_id, 1, "moving left script");
+        p.update(0, 0, &mut st);
+        assert_eq!(p.player_vm.script_id, 2, "stopping left script");
+    }
+
+    #[test]
     fn player_death_and_respawn_timers_match_cpp() {
         let mut p = player_with_sht();
         let mut st = GameState {
@@ -1296,6 +1378,10 @@ mod tests {
         p.player_state = PlayerState::Border;
         p.border_state = BorderState::Active;
         p.break_border(&mut st, true);
+        assert_eq!(p.bomb_cancel_regions[0].radius, 32.0);
+        assert_eq!(p.bomb_cancel_regions[0].radius_growth, 16.0);
+        assert_eq!(p.bomb_cancel_regions[0].lifetime, 50);
+        assert_eq!(p.bomb_cancel_regions[0].item_type, 8);
         assert_eq!(p.border_state, BorderState::None);
         assert_eq!(p.player_state, PlayerState::Invulnerable);
         assert_eq!(p.invuln_timer, 40);
@@ -1304,6 +1390,35 @@ mod tests {
         assert_eq!(st.cherry_plus, 0);
         assert!(p.pending_break_border);
         assert!(p.pending_remove_all_items);
+    }
+
+    #[test]
+    fn bomb_cancel_regions_grow_expire_and_collide() {
+        let mut p = player_with_sht();
+        let idx = p.spawn_cancel_region_circle(100.0, 100.0, 32.0, 16.0, 2, 8);
+        assert_eq!(idx, 0);
+        // First update: lifetime 2 -> 1, radius 32 -> 48.
+        p.clear_bomb_damage_regions();
+        assert_eq!(p.bomb_cancel_regions[0].lifetime, 1);
+        assert_eq!(p.bomb_cancel_regions[0].radius, 48.0);
+        assert_eq!(p.calc_bomb_collision([110.0, 100.0], [10.0, 10.0]), 2);
+        assert_eq!(p.item_type, 8);
+        assert_eq!(p.calc_bomb_collision([160.0, 100.0], [10.0, 10.0]), 0);
+        // Second update: lifetime 1 -> 0, radius 48 -> 64 (still active).
+        p.clear_bomb_damage_regions();
+        assert_eq!(p.bomb_cancel_regions[0].lifetime, 0);
+        assert_eq!(p.bomb_cancel_regions[0].radius, 64.0);
+        assert_eq!(p.calc_bomb_collision([130.0, 100.0], [10.0, 10.0]), 2);
+        // Third update clears the expired region.
+        p.clear_bomb_damage_regions();
+        assert_eq!(p.bomb_cancel_regions[0].radius, 0.0);
+        assert_eq!(p.calc_bomb_collision([110.0, 100.0], [10.0, 10.0]), 0);
+
+        let rect = p.spawn_cancel_region_rect(192.0, 224.0, 62.0, 448.0, 6);
+        assert_eq!(rect, 0);
+        assert_eq!(p.calc_bomb_collision([192.0, 224.0], [10.0, 10.0]), 2);
+        assert_eq!(p.item_type, 6);
+        assert_eq!(p.calc_bomb_collision([240.0, 224.0], [10.0, 10.0]), 0);
     }
 
     #[test]

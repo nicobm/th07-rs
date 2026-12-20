@@ -60,6 +60,17 @@ pub struct BombDamageRegion {
     pub damage: i32,
 }
 
+/// `struct BombCancelRegion` (`Player.hpp:61-69`); `bombCancelRegions[96]`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BombCancelRegion {
+    pub pos: [f32; 2],
+    pub size: [f32; 2],
+    pub radius: f32,
+    pub radius_growth: f32,
+    pub lifetime: i32,
+    pub item_type: i32,
+}
+
 /// Port of `struct PlayerBullet` (`Player.hpp:102-121`), using screen-space
 /// `(x, y)` (the original stores arcade-region-local coordinates; every
 /// position here is that plus `(PLAYFIELD_X, PLAYFIELD_Y)`).
@@ -980,10 +991,105 @@ impl Player {
         damage
     }
 
-    /// `Player::UpdateBombProjectiles`'s damage-region reset (`Player.cpp:1650-1665`).
+    /// `Player::SpawnCancelRegionRect` (`Player.cpp:2027-2050`).
+    pub fn spawn_cancel_region_rect(
+        &mut self,
+        center_x: f32,
+        center_y: f32,
+        size_x: f32,
+        size_y: f32,
+        item_type: i32,
+    ) -> usize {
+        let len = self.bomb_cancel_regions.len();
+        let idx = self
+            .bomb_cancel_regions
+            .iter()
+            .take(len.saturating_sub(1))
+            .position(|region| region.size[0] == 0.0 && region.radius == 0.0)
+            .unwrap_or(len.saturating_sub(1));
+        self.bomb_cancel_regions[idx] = BombCancelRegion {
+            pos: [center_x, center_y],
+            size: [size_x, size_y],
+            radius: 0.0,
+            radius_growth: 0.0,
+            lifetime: 0,
+            item_type,
+        };
+        idx
+    }
+
+    /// `Player::SpawnCancelRegionCircle` (`Player.cpp:2052-2076`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_cancel_region_circle(
+        &mut self,
+        x: f32,
+        y: f32,
+        radius: f32,
+        radius_growth: f32,
+        lifetime: i32,
+        item_type: i32,
+    ) -> usize {
+        let len = self.bomb_cancel_regions.len();
+        let idx = self
+            .bomb_cancel_regions
+            .iter()
+            .take(len.saturating_sub(1))
+            .position(|region| region.size[0] == 0.0 && region.radius == 0.0)
+            .unwrap_or(len.saturating_sub(1));
+        self.bomb_cancel_regions[idx] = BombCancelRegion {
+            pos: [x, y],
+            size: [0.0, 0.0],
+            radius,
+            radius_growth,
+            lifetime,
+            item_type,
+        };
+        idx
+    }
+
+    /// `Player::CalcBombCollision` (`Player.cpp:940-992`). Returns `2` on
+    /// collision and stores the item type in `self.item_type`.
+    pub fn calc_bomb_collision(&mut self, center: [f32; 2], size: [f32; 2]) -> i32 {
+        let left = center[0] - size[0] / 2.0;
+        let right = center[0] + size[0] / 2.0;
+        let top = center[1] - size[1] / 2.0;
+        let bottom = center[1] + size[1] / 2.0;
+        for region in &self.bomb_cancel_regions {
+            if region.size[0] != 0.0 {
+                let r_left = region.pos[0] - region.size[0] / 2.0;
+                let r_right = region.pos[0] + region.size[0] / 2.0;
+                let r_top = region.pos[1] - region.size[1] / 2.0;
+                let r_bottom = region.pos[1] + region.size[1] / 2.0;
+                if !(r_left > right || r_right < left || r_top > bottom || r_bottom < top) {
+                    self.item_type = region.item_type;
+                    return 2;
+                }
+            } else if region.radius != 0.0 {
+                let dx = center[0] - region.pos[0];
+                let dy = center[1] - region.pos[1];
+                if dx * dx + dy * dy < region.radius * region.radius {
+                    self.item_type = region.item_type;
+                    return 2;
+                }
+            }
+        }
+        0
+    }
+
+    /// `Player::UpdateBombProjectiles` (`Player.cpp:1650-1665`): clears bomb
+    /// damage-region widths and advances the cancel regions.
     pub(crate) fn clear_bomb_damage_regions(&mut self) {
         for region in &mut self.bomb_damage_regions {
             region.size[0] = 0.0;
+        }
+        for region in &mut self.bomb_cancel_regions {
+            if region.lifetime <= 0 {
+                region.radius = 0.0;
+                region.size[0] = 0.0;
+            } else {
+                region.lifetime -= 1;
+                region.radius += region.radius_growth;
+            }
         }
     }
 }

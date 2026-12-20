@@ -1266,7 +1266,6 @@ impl CombatWorld {
         ];
         if player.pending_break_border {
             player.pending_break_border = false;
-            self.cancel_all_bullets_as(ItemKind::CherrySmall, state);
             if let Ok(mut fx) = crate::effect::global_effects().lock() {
                 fx.spawn_special_effect(28, pos, 4, 0xffff_ffff, &ctx, mgr);
             }
@@ -5829,6 +5828,18 @@ impl CombatWorld {
                 b.active = false;
                 continue;
             }
+            // `Player::CalcBombCollision` inside `CheckGraze`: cancelled
+            // bullets become the region's item type (bomb-resistant bullets
+            // with `moreFlags & 0x1000` survive).
+            let size = [b.radius * 2.0, b.radius * 2.0];
+            if player.calc_bomb_collision([b.x, b.y], size) != 0
+                && b.more_flags & 0x1000 == 0
+            {
+                b.active = false;
+                let kind = ItemKind::from_id(player.item_type);
+                self.items.push(Self::make_auto_item(kind, b.x, b.y));
+                continue;
+            }
             let dx = b.x - player.x;
             let dy = b.y - player.y;
             let dist_sq = dx * dx + dy * dy;
@@ -8378,6 +8389,46 @@ mod tests {
         world.update(&mut player, &mut state, false, false);
         assert_eq!(state.cherry, 100);
         assert_eq!(state.cherry_plus, 30);
+    }
+
+    #[test]
+    fn bomb_cancel_region_converts_bullets_to_items() {
+        let mut world = world_with_sub(vec![]);
+        let mut player = Player::new(ShotType::ReimuA);
+        player.player_state = PlayerState::Alive;
+        player.x = PLAYFIELD_X + 192.0;
+        player.y = PLAYFIELD_Y + 300.0;
+        player.spawn_cancel_region_circle(player.x, player.y, 64.0, 0.0, 5, 8);
+        world.bullets.push(make_test_bullet(
+            0,
+            0,
+            player.x + 50.0,
+            player.y,
+            0.0,
+            0.0,
+        ));
+
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+        assert!(world.bullets.is_empty());
+        assert!(world
+            .items
+            .iter()
+            .any(|i| i.kind == ItemKind::CherrySmall && i.state == ItemState::AutoCollect));
+
+        // `moreFlags & 0x1000` bullets survive bomb cancellation.
+        let mut world = world_with_sub(vec![]);
+        let mut player = Player::new(ShotType::ReimuA);
+        player.player_state = PlayerState::Alive;
+        player.x = PLAYFIELD_X + 192.0;
+        player.y = PLAYFIELD_Y + 300.0;
+        player.spawn_cancel_region_circle(player.x, player.y, 64.0, 0.0, 5, 6);
+        let mut bullet = make_test_bullet(0, 0, player.x, player.y - 100.0, 0.0, 0.0);
+        bullet.more_flags = 0x1000;
+        world.bullets.push(bullet);
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(world.bullets.len(), 1, "bomb-resistant bullet survives");
     }
 
     #[test]
