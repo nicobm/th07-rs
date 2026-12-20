@@ -120,6 +120,8 @@ pub enum BulletSpawnState {
     SpawningNormal,
     /// `flags & 8`: `BULLET_SPAWNING_SLOW` (`vel / 3.0`).
     SpawningSlow,
+    /// `BULLET_DESPAWN`: donut spawn-effect VM plays while moving at `vel / 2`.
+    Despawn,
 }
 
 use crate::effect::screen_effect::{ScreenEffect, ScreenEffectKind};
@@ -209,6 +211,9 @@ pub struct EnemyBullet {
     /// Active fast/normal/slow spawn-effect VM (`spriteSpawnEffect*`) while
     /// `spawn_state` is spawning.
     pub spawn_vm: Option<AnmVm>,
+    /// `Bullet::sprites.spriteSpawnEffectDonut`: copied from the template at
+    /// spawn and played when the bullet enters `BULLET_DESPAWN`.
+    pub despawn_vm: Option<AnmVm>,
     /// `Bullet::state2`: per-bullet gate reused by the EX instructions
     /// (Alice's curve bullets, Youmu's redirects, and the laser reflections).
     pub state2: i32,
@@ -1509,13 +1514,15 @@ impl CombatWorld {
     /// 32 px along the beam.
     pub fn cancel_all_bullets_as(&mut self, kind: ItemKind, _state: &mut GameState) {
         let mut spawned = Vec::new();
-        for b in &self.bullets {
-            if b.active {
-                spawned.push(Self::make_auto_item(kind, b.x, b.y));
+        for b in &mut self.bullets {
+            if !b.active || b.spawn_state == BulletSpawnState::Despawn {
+                continue;
             }
+            spawned.push(Self::make_auto_item(kind, b.x, b.y));
+            Self::enter_bullet_despawn(b, None);
         }
-        for l in &self.lasers {
-            if !l.active || l.state == LaserState::Despawning {
+        for l in &mut self.lasers {
+            if !l.active {
                 continue;
             }
             // `BulletManager::RemoveAllBullets` (`BulletManager.cpp:491`):
@@ -1523,20 +1530,56 @@ impl CombatWorld {
             if l.flags & 4 != 0 {
                 continue;
             }
-            let (sine, cosine) = l.angle.sin_cos();
-            let mut offset = l.start_offset;
-            while l.end_offset > offset {
-                spawned.push(Self::make_auto_item(
-                    kind,
-                    l.x + cosine * offset,
-                    l.y + sine * offset,
-                ));
-                offset += 32.0;
+            if l.state != LaserState::Despawning {
+                l.state = LaserState::Despawning;
+                l.timer = 0;
+                l.width = l.target_width;
+                let (sine, cosine) = l.angle.sin_cos();
+                let mut offset = l.start_offset;
+                while l.end_offset > offset {
+                    spawned.push(Self::make_auto_item(
+                        kind,
+                        l.x + cosine * offset,
+                        l.y + sine * offset,
+                    ));
+                    offset += 32.0;
+                }
+            }
+            l.hitbox_end_time = 0;
+        }
+        self.lasers.retain(|l| l.active);
+        self.items.extend(spawned);
+        self.screen_clear_time = 10;
+    }
+
+    /// `BulletManager::RemoveAllBullets(ITEM_STATE_DEFAULT / 10)`: moves every
+    /// live bullet/laser into its despawn animation without spawning items.
+    /// `include_flags4` corresponds to the `itemState == 10` timeout-clear path
+    /// that also despawns `flags & 4` lasers.
+    fn remove_all_bullets_default(
+        &mut self,
+        include_flags4: bool,
+        mgr: Option<&AnmManager>,
+    ) {
+        for b in &mut self.bullets {
+            if b.active {
+                Self::enter_bullet_despawn(b, mgr);
             }
         }
-        self.bullets.clear();
-        self.lasers.retain(|l| l.active && l.flags & 4 != 0);
-        self.items.extend(spawned);
+        for l in &mut self.lasers {
+            if !l.active {
+                continue;
+            }
+            if l.flags & 4 != 0 && !include_flags4 {
+                continue;
+            }
+            if l.state != LaserState::Despawning {
+                l.state = LaserState::Despawning;
+                l.timer = 0;
+                l.width = l.target_width;
+            }
+            l.hitbox_end_time = 0;
+        }
         self.screen_clear_time = 10;
     }
 
@@ -1553,46 +1596,55 @@ impl CombatWorld {
         let mut score = 0i32;
         let mut score_bonus = 2000i32;
         let item_kind = self.bullet_item_type;
-        let bullets = std::mem::take(&mut self.bullets);
-        for b in &bullets {
+        let mut spawned_items = Vec::new();
+        let mut popups = Vec::new();
+        for b in &mut self.bullets {
             if !b.active {
                 continue;
             }
-            self.items
-                .push(Self::make_auto_item(item_kind, b.x, b.y));
+            spawned_items.push(Self::make_auto_item(item_kind, b.x, b.y));
             let color = if score_bonus >= max_score {
                 0xffff_ff00
             } else {
                 0xffff_ffff
             };
-            self.push_popup1(b.x, b.y, score_bonus, color);
+            popups.push((b.x, b.y, score_bonus, color));
             score += score_bonus;
             score_bonus += 20;
             if score_bonus > max_score {
                 score_bonus = max_score;
             }
+            Self::enter_bullet_despawn(b, None);
         }
-        let lasers = std::mem::take(&mut self.lasers);
-        self.screen_clear_time = 10;
-        if turn_into_item {
-            for l in &lasers {
-                if !l.active {
-                    continue;
-                }
-                self.items
-                    .push(Self::make_auto_item(item_kind, l.x, l.y));
-                let (sine, cosine) = l.angle.sin_cos();
-                let mut offset = l.start_offset;
-                while l.end_offset > offset {
-                    self.items.push(Self::make_auto_item(
-                        item_kind,
-                        l.x + cosine * offset,
-                        l.y + sine * offset,
-                    ));
-                    offset += 32.0;
+        for l in &mut self.lasers {
+            if !l.active {
+                continue;
+            }
+            if l.state != LaserState::Despawning {
+                l.state = LaserState::Despawning;
+                l.timer = 0;
+                l.width = l.target_width;
+                if turn_into_item {
+                    spawned_items.push(Self::make_auto_item(item_kind, l.x, l.y));
+                    let (sine, cosine) = l.angle.sin_cos();
+                    let mut offset = l.start_offset;
+                    while l.end_offset > offset {
+                        spawned_items.push(Self::make_auto_item(
+                            item_kind,
+                            l.x + cosine * offset,
+                            l.y + sine * offset,
+                        ));
+                        offset += 32.0;
+                    }
                 }
             }
+            l.hitbox_end_time = 0;
         }
+        self.items.extend(spawned_items);
+        for (x, y, value, color) in popups {
+            self.push_popup1(x, y, value, color);
+        }
+        self.screen_clear_time = 10;
         score
     }
 
@@ -1629,9 +1681,7 @@ impl CombatWorld {
         if player.pending_clear_bullets {
             player.pending_clear_bullets = false;
             // `RemoveAllBullets(ITEM_STATE_DEFAULT)` (`Player.cpp:1904`).
-            self.bullets.clear();
-            self.lasers.retain(|l| l.active && l.flags & 4 != 0);
-            self.screen_clear_time = 10;
+            self.remove_all_bullets_default(false, mgr);
         }
         if player.pending_spellcard_fail {
             player.pending_spellcard_fail = false;
@@ -2609,8 +2659,16 @@ impl CombatWorld {
                 BulletSpawnState::SpawningNormal => 16,
                 BulletSpawnState::SpawningSlow => 32,
                 BulletSpawnState::Normal => 0,
+                BulletSpawnState::Despawn => 0,
             },
         }
+    }
+
+    /// Script duration (in frames) of the despawn donut VM (entry 0 scripts
+    /// 15/16/17 exit at t=12; the 64px bubble donut script exits at t=16).
+    #[must_use]
+    fn bullet_despawn_duration(bullet_type: i32) -> i32 {
+        if bullet_type == 10 { 16 } else { 12 }
     }
 
     /// `SetSpawnEffect` / `CopyBulletSpriteData` offset selection for bullet
@@ -2649,8 +2707,32 @@ impl CombatWorld {
         if let Some(mgr) = mgr {
             vm.tick(mgr);
         }
-        vm.active_sprite_id += Self::bullet_effect_sprite_offset(mgr, props);
+        if vm.active_sprite_id >= 0 {
+            vm.active_sprite_id += Self::bullet_effect_sprite_offset(mgr, props);
+        }
         vm
+    }
+
+    /// Switches a bullet to `BULLET_DESPAWN` (donut animation) and lazily
+    /// creates the donut VM for synthetic bullets built without one.
+    fn enter_bullet_despawn(b: &mut EnemyBullet, mgr: Option<&AnmManager>) {
+        if b.spawn_state == BulletSpawnState::Despawn {
+            return;
+        }
+        b.spawn_state = BulletSpawnState::Despawn;
+        b.spawn_timer = 0;
+        b.spawn_vm = None;
+        if b.despawn_vm.is_none() {
+            let (_, _, _, _, donut_script) = Self::bullet_script_ids(b.bullet_type);
+            let props = BulletProps {
+                bullet_type: b.bullet_type,
+                anm_entry: b.anm_entry,
+                sprite_offset: b.sprite_offset,
+                sprite_id: b.base_sprite_id,
+                ..BulletProps::default()
+            };
+            b.despawn_vm = Some(Self::make_bullet_effect_vm(mgr, &props, donut_script));
+        }
     }
 
     /// `SpawnBulletPattern` + `SpawnSingleBullet`: emits the bullets of an
@@ -2790,8 +2872,13 @@ impl CombatWorld {
                     (BulletSpawnState::Normal, origin_x, origin_y)
                 };
 
-                let (normal_script, fast_script, normal_spawn_script, slow_script, _) =
-                    Self::bullet_script_ids(props.bullet_type);
+                let (
+                    normal_script,
+                    fast_script,
+                    normal_spawn_script,
+                    slow_script,
+                    donut_script,
+                ) = Self::bullet_script_ids(props.bullet_type);
                 let mut vm = AnmVm::with_script("etama.anm", normal_script);
                 vm.z_write_disable = true;
                 if let Some(mgr) = mgr {
@@ -2801,11 +2888,12 @@ impl CombatWorld {
                     BulletSpawnState::SpawningFast => Some(fast_script),
                     BulletSpawnState::SpawningNormal => Some(normal_spawn_script),
                     BulletSpawnState::SpawningSlow => Some(slow_script),
-                    BulletSpawnState::Normal => None,
+                    BulletSpawnState::Normal | BulletSpawnState::Despawn => None,
                 };
                 let spawn_vm = spawn_script.map(|script| {
                     Self::make_bullet_effect_vm(mgr, props, script)
                 });
+                let despawn_vm = Some(Self::make_bullet_effect_vm(mgr, props, donut_script));
                 let mut bullet = EnemyBullet {
                     x,
                     y,
@@ -2833,6 +2921,7 @@ impl CombatWorld {
                     spawn_timer: 0,
                     vm,
                     spawn_vm,
+                    despawn_vm,
                     state2: 0,
                     out_of_bounds_time: 0,
                 };
@@ -3276,7 +3365,10 @@ impl CombatWorld {
         let accel = if lunatic { 1.0 / 190.0 } else { 1.0 / 60.0 };
         let rng = &mut self.rng;
         for b in &mut self.bullets {
-            if !b.active || b.state2 != 0 {
+            if !b.active
+                || b.spawn_state == BulletSpawnState::Despawn
+                || b.state2 != 0
+            {
                 continue;
             }
             let offset = b.sprite_offset;
@@ -3335,7 +3427,10 @@ impl CombatWorld {
         let mul = self.effective_framerate_multiplier;
         let mut spawned = Vec::new();
         for b in &mut self.bullets {
-            if !b.active || b.sprite_offset != 2 {
+            if !b.active
+                || b.spawn_state == BulletSpawnState::Despawn
+                || b.sprite_offset != 2
+            {
                 continue;
             }
             let dist = ((ex - b.x).powi(2) + (ey - b.y).powi(2)).sqrt();
@@ -3388,7 +3483,7 @@ impl CombatWorld {
         self.enemies[enemy_idx].vars_f[0] = -999.0;
         let mut saved = None;
         for b in &mut self.bullets {
-            if !b.active {
+            if !b.active || b.spawn_state == BulletSpawnState::Despawn {
                 continue;
             }
             let tall = Self::bullet_height_px(mgr, b.bullet_type, b.anm_entry, b.sprite_id) >= 60.0;
@@ -3428,7 +3523,7 @@ impl CombatWorld {
         let mul = self.effective_framerate_multiplier;
         let mut spawned = Vec::new();
         for b in &mut self.bullets {
-            if !b.active {
+            if !b.active || b.spawn_state == BulletSpawnState::Despawn {
                 continue;
             }
             let matched = (mode == 0 && b.sprite_offset == 6)
@@ -3548,7 +3643,7 @@ impl CombatWorld {
             ];
             let (sine, cosine) = laser.angle.sin_cos();
             for b in &mut self.bullets {
-                if !b.active {
+                if !b.active || b.spawn_state == BulletSpawnState::Despawn {
                     continue;
                 }
                 if !is_point_in_rotated_rect(
@@ -3613,7 +3708,11 @@ impl CombatWorld {
             let dir_x = -sine;
             let dir_y = cosine;
             for b in &mut self.bullets {
-                if !b.active || b.state2 == (i as i32) + 1 || b.state2 < 0 {
+                if !b.active
+                    || b.spawn_state == BulletSpawnState::Despawn
+                    || b.state2 == (i as i32) + 1
+                    || b.state2 < 0
+                {
                     continue;
                 }
                 if !is_point_in_rotated_rect(
@@ -6328,13 +6427,7 @@ impl CombatWorld {
                 self.cancel_all_bullets(state);
             } else {
                 // `RemoveAllBullets(ITEM_STATE_DEFAULT)` or `(10)` (`BulletManager.cpp:479-524`).
-                self.bullets.clear();
-                if out.clear_all_lasers {
-                    self.lasers.clear();
-                } else {
-                    self.lasers.retain(|l| l.active && l.flags & 4 != 0);
-                }
-                self.screen_clear_time = 10;
+                self.remove_all_bullets_default(out.clear_all_lasers, mgr);
             }
         }
         // `ECL_REMOVE_BULLETS_RADIUS` (143): each cleared bullet becomes an
@@ -6343,7 +6436,10 @@ impl CombatWorld {
             let r2 = radius * radius;
             let mut cleared = Vec::new();
             self.bullets.retain(|b| {
-                if (b.x - cx) * (b.x - cx) + (b.y - cy) * (b.y - cy) <= r2 {
+                if b.active
+                    && b.spawn_state != BulletSpawnState::Despawn
+                    && (b.x - cx) * (b.x - cx) + (b.y - cy) * (b.y - cy) <= r2
+                {
                     cleared.push((b.x, b.y));
                     false
                 } else {
@@ -6399,19 +6495,19 @@ impl CombatWorld {
         }
         // `SpawnSingleBullet` (`BulletManager.cpp:335-338`): bullets spawned
         // while `screenClearTime != 0` are immediately put into despawn unless
-        // they carry `moreFlags & 0x1000`. The port drops them instead of
-        // keeping the donut animation.
-        if self.screen_clear_time != 0 {
-            out.new_bullets.clear();
-        } else {
-            // `MAX_BULLETS` guard: the original refuses to spawn past its array
-            // capacity, so cap before appending this frame's new bullets.
-            let budget = MAX_BULLETS.saturating_sub(self.bullets.len());
-            if out.new_bullets.len() > budget {
-                out.new_bullets.truncate(budget);
-            }
-            self.bullets.extend(out.new_bullets);
+        // they carry `moreFlags & 0x1000`.
+        let budget = MAX_BULLETS.saturating_sub(self.bullets.len());
+        if out.new_bullets.len() > budget {
+            out.new_bullets.truncate(budget);
         }
+        if self.screen_clear_time != 0 {
+            for b in &mut out.new_bullets {
+                if b.more_flags & 0x1000 == 0 {
+                    Self::enter_bullet_despawn(b, mgr);
+                }
+            }
+        }
+        self.bullets.extend(out.new_bullets);
         Self::apply_laser_ops(
             &mut self.lasers,
             out.laser_ops,
@@ -6829,6 +6925,33 @@ impl CombatWorld {
                             spawn_done = false;
                         }
                     }
+                    BulletSpawnState::Despawn => {
+                        b.x += b.vx / 2.0;
+                        b.y += b.vy / 2.0;
+                        b.spawn_timer += 1;
+                        let finished = if let Some(vm) = b.despawn_vm.as_mut() {
+                            let has_script = mgr.is_some_and(|m| {
+                                m.get(&vm.anm_key)
+                                    .is_some_and(|anm| anm.scripts.contains_key(&vm.script_id))
+                            });
+                            if let Some(mgr) = mgr {
+                                vm.tick(mgr);
+                            }
+                            if has_script {
+                                vm.finished
+                            } else {
+                                b.spawn_timer >= Self::bullet_despawn_duration(b.bullet_type)
+                            }
+                        } else {
+                            b.spawn_timer >= Self::bullet_despawn_duration(b.bullet_type)
+                        };
+                        if finished {
+                            b.active = false;
+                            continue;
+                        }
+                        b.timer2 += 1;
+                        continue;
+                    }
                     BulletSpawnState::Normal => {}
                 }
                 if !spawn_done {
@@ -6925,7 +7048,7 @@ impl CombatWorld {
                         let kind = ItemKind::from_id(player.item_type);
                         items.push(Self::make_auto_item(kind, b.x, b.y));
                     }
-                    b.active = false;
+                    Self::enter_bullet_despawn(b, mgr);
                 }
                 b.timer2 += 1;
             }
@@ -7759,8 +7882,14 @@ impl CombatWorld {
                 }
                 BulletSpawnState::SpawningFast
                 | BulletSpawnState::SpawningNormal
-                | BulletSpawnState::SpawningSlow => {
-                    let Some(vm) = b.spawn_vm.as_ref() else { continue };
+                | BulletSpawnState::SpawningSlow
+                | BulletSpawnState::Despawn => {
+                    let vm = if b.spawn_state == BulletSpawnState::Despawn {
+                        b.despawn_vm.as_ref()
+                    } else {
+                        b.spawn_vm.as_ref()
+                    };
+                    let Some(vm) = vm else { continue };
                     let color = (vm.color & 0xff00_0000) | 0x00ff_ffff;
                     let drew = anm_guard.as_ref().is_some_and(|anm| {
                         anm.draw_vm_screen_transformed(
@@ -8566,6 +8695,7 @@ mod tests {
             spawn_timer: 0,
             vm: AnmVm::default(),
             spawn_vm: None,
+            despawn_vm: None,
             state2: 0,
             out_of_bounds_time: 0,
         });
@@ -9845,7 +9975,8 @@ mod tests {
                 .any(|i| i.kind == ItemKind::Cherry),
             "remaining power items become cherries"
         );
-        assert!(world.bullets.is_empty());
+        assert_eq!(world.bullets.len(), 1);
+        assert_eq!(world.bullets[0].spawn_state, BulletSpawnState::Despawn);
         assert!(world
             .items
             .iter()
@@ -10126,7 +10257,8 @@ mod tests {
         // RemoveAllEnemies(8000,2000) + capture score 2,000,000.
         world.update(&mut player, &mut state, false, false);
         assert!(!world.ecl_globals.lock().expect("globals").spellcard_active);
-        assert_eq!(world.bullets.len(), 0);
+        assert_eq!(world.bullets.len(), 1);
+        assert_eq!(world.bullets[0].spawn_state, BulletSpawnState::Despawn);
         assert_eq!(state.spell_cards_captured, 1);
         assert_eq!(state.score, 2_002_000);
         assert_eq!(world.items.len(), 1);
@@ -10200,7 +10332,8 @@ mod tests {
         assert!(!g.spellcard_capturing);
         assert_eq!(g.spellcard_capture_score, 0);
         assert_eq!(state.cherry, 750); // 1000 - 250
-        assert!(world.bullets.is_empty());
+        assert_eq!(world.bullets.len(), 1);
+        assert_eq!(world.bullets[0].spawn_state, BulletSpawnState::Despawn);
     }
 
     #[test]
@@ -10246,8 +10379,16 @@ mod tests {
         });
         let score = world.despawn_bullets(8000, true);
         assert_eq!(score, 2000 + 2020 + 2040);
-        assert!(world.bullets.is_empty());
-        assert!(world.lasers.is_empty());
+        assert_eq!(world.bullets.len(), 3);
+        assert!(world
+            .bullets
+            .iter()
+            .all(|b| b.spawn_state == BulletSpawnState::Despawn));
+        assert_eq!(world.lasers.len(), 1);
+        assert_eq!(world.lasers[0].state, LaserState::Despawning);
+        assert_eq!(world.lasers[0].timer, 0);
+        assert_eq!(world.lasers[0].width, 16.0);
+        assert_eq!(world.lasers[0].hitbox_end_time, 0);
         // 3 bullets + laser origin + offsets 0/32/64/96 (duplicating origin
         // at startOffset 0, as in the C++) = 8 items.
         assert_eq!(world.items.len(), 8);
@@ -10307,7 +10448,8 @@ mod tests {
         let mut state = GameState::default();
         world.update(&mut player, &mut state, false, false);
         assert_eq!(state.score, 2000);
-        assert!(world.bullets.is_empty());
+        assert_eq!(world.bullets.len(), 1);
+        assert_eq!(world.bullets[0].spawn_state, BulletSpawnState::Despawn);
         assert_eq!(world.items.len(), 1);
     }
 
@@ -10362,7 +10504,8 @@ mod tests {
 
         let mut state = GameState::default();
         world.update(&mut player, &mut state, false, false);
-        assert!(world.bullets.is_empty());
+        assert_eq!(world.bullets.len(), 1);
+        assert_eq!(world.bullets[0].spawn_state, BulletSpawnState::Despawn);
         assert!(world
             .items
             .iter()
@@ -10575,6 +10718,7 @@ mod tests {
             spawn_timer: 0,
             vm: AnmVm::default(),
             spawn_vm: None,
+            despawn_vm: None,
             state2: 0,
             out_of_bounds_time: 0,
         }
@@ -11367,6 +11511,9 @@ mod tests {
         // Pellet fast spawn: sprite 141, waits until t=10 then exit-hide.
         anm.scripts
             .insert(18, vec![instr(3, 0, &[141]), instr(1, 10, &[])]);
+        // Pellet donut: sprite 136, waits until t=12 then exit-hide.
+        anm.scripts
+            .insert(15, vec![instr(3, 0, &[136]), instr(1, 12, &[])]);
         // Rice normal: sprite 32, autoRotate = 1.
         anm.scripts.insert(
             2,
@@ -11397,6 +11544,13 @@ mod tests {
             "sprite 141 + g_BulletSpriteOffset16Px[2]"
         );
         assert!(!spawn.finished);
+        let donut = out[0].despawn_vm.as_ref().expect("donut VM copied at spawn");
+        assert_eq!(donut.script_id, 15);
+        assert_eq!(
+            donut.active_sprite_id, 137,
+            "sprite 136 + g_BulletSpriteOffset16Px[2]"
+        );
+        assert!(!donut.finished);
 
         props.bullet_type = 2;
         props.sprite_offset = 0;
@@ -11456,6 +11610,31 @@ mod tests {
     }
 
     #[test]
+    fn bullet_despawn_plays_donut_twelve_frames_and_moves_at_half_speed() {
+        let mut world = world_with_sub(vec![]);
+        let x0 = PLAYFIELD_X + 100.0;
+        world
+            .bullets
+            .push(make_test_bullet(0, 0, x0, PLAYFIELD_Y + 100.0, 0.0, 2.0));
+        let mut state = GameState::default();
+        world.despawn_bullets(8000, true);
+        assert_eq!(world.bullets[0].spawn_state, BulletSpawnState::Despawn);
+        assert_eq!(world.bullets[0].x, x0);
+        let mut player = Player::new(ShotType::ReimuA);
+        player.player_state = PlayerState::Alive;
+        player.x = 1000.0;
+        player.y = 1000.0;
+        for frame in 1..=11 {
+            world.update(&mut player, &mut state, false, false);
+            assert_eq!(world.bullets.len(), 1, "still despawning at frame {frame}");
+            assert_eq!(world.bullets[0].spawn_state, BulletSpawnState::Despawn);
+            assert!((world.bullets[0].x - (x0 + frame as f32)).abs() < 1e-4);
+        }
+        world.update(&mut player, &mut state, false, false);
+        assert!(world.bullets.is_empty(), "12-frame donut ends and retires slot");
+    }
+
+    #[test]
     fn screen_clear_time_suppresses_new_bullets_and_non_immune_lasers() {
         use crate::combat::ecl_parser::EclInstr;
 
@@ -11474,15 +11653,22 @@ mod tests {
         player.y = 1000.0;
         let mut state = GameState::default();
         world.update(&mut player, &mut state, false, false);
-        assert!(world.bullets.is_empty(), "bullets suppressed during clear");
+        assert_eq!(world.bullets.len(), 1);
+        assert_eq!(
+            world.bullets[0].spawn_state,
+            BulletSpawnState::Despawn,
+            "new bullets enter despawn while screenClearTime is active"
+        );
         assert_eq!(world.screen_clear_time, 4, "decremented once per frame");
 
         // After the clear expires the pattern spawns normally.
+        world.bullets.clear();
         world.screen_clear_time = 0;
         world.enemies[0].pc = 0;
         world.enemies[0].ecl_time = 0;
         world.update(&mut player, &mut state, false, false);
         assert_eq!(world.bullets.len(), 1);
+        assert_eq!(world.bullets[0].spawn_state, BulletSpawnState::Normal);
 
         // lasers with flags & 4 survive RemoveAllBullets, others are cleared.
         let mut world = world_with_sub(vec![]);
@@ -11517,8 +11703,13 @@ mod tests {
         laser.flags = 0;
         world.lasers.push(laser);
         world.cancel_all_bullets(&mut state);
-        assert_eq!(world.lasers.len(), 1);
+        assert_eq!(world.lasers.len(), 2);
         assert_eq!(world.lasers[0].id, 1);
+        assert_eq!(world.lasers[0].state, LaserState::Active);
+        assert_eq!(world.lasers[1].id, 2);
+        assert_eq!(world.lasers[1].state, LaserState::Despawning);
+        assert_eq!(world.lasers[1].width, 16.0);
+        assert_eq!(world.lasers[1].hitbox_end_time, 0);
         assert_eq!(world.screen_clear_time, 10);
 
         // An ECL laser spawn is skipped while screenClearTime is active.
@@ -11571,7 +11762,8 @@ mod tests {
         e.y = PLAYFIELD_Y + 120.0;
         world.enemies.push(e);
         world.clear_for_msg(&mut state);
-        assert!(world.bullets.is_empty());
+        assert_eq!(world.bullets.len(), 1);
+        assert_eq!(world.bullets[0].spawn_state, BulletSpawnState::Despawn);
         assert_eq!(world.screen_clear_time, 10);
         assert!(world.items.iter().all(|i| i.state == ItemState::AutoCollect));
         assert!(world
