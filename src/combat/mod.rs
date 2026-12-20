@@ -909,6 +909,23 @@ impl CombatWorld {
         }
     }
 
+    /// `GuiImpl::MsgRead` side effects: remove all bullets/lasers, mark all
+    /// active non-boss enemies for removal and make existing items collect.
+    pub fn clear_for_msg(&mut self) {
+        self.bullets.clear();
+        self.lasers.clear();
+        for e in &mut self.enemies {
+            if e.active && !e.is_boss {
+                e.hp = 0;
+            }
+        }
+        for item in &mut self.items {
+            if item.active {
+                item.auto_collect = true;
+            }
+        }
+    }
+
     /// Cancels all enemy bullets into auto-collecting Star / Cherry items.
     pub fn cancel_all_bullets(&mut self, state: &mut GameState) {
         for b in &mut self.bullets {
@@ -929,10 +946,12 @@ impl CombatWorld {
         self.lasers.clear();
     }
 
-    fn step_ecl_timeline(&mut self, dialogue_active: bool, mgr: Option<&AnmManager>) {
-        if dialogue_active {
-            return;
-        }
+    fn step_ecl_timeline(
+        &mut self,
+        msg_wait: bool,
+        shot_type: crate::game::ShotType,
+        mgr: Option<&AnmManager>,
+    ) {
         // Borrow the timelines out of `self.ecl` instead of deep-cloning the
         // whole `.ecl` file every frame (that clone dominated the update cost).
         let Some(ecl) = self.ecl.as_ref() else {
@@ -946,6 +965,12 @@ impl CombatWorld {
             self.timeline_indices.resize(tl_count, 0);
             self.timeline_times.resize(tl_count, 0);
         }
+        let boss_present = self.enemies.iter().any(|e| e.active && e.is_boss);
+        let character = match shot_type {
+            crate::game::ShotType::ReimuA | crate::game::ShotType::ReimuB => 0,
+            crate::game::ShotType::MarisaA | crate::game::ShotType::MarisaB => 1,
+            crate::game::ShotType::SakuyaA | crate::game::ShotType::SakuyaB => 2,
+        };
 
         // Exact port of `EnemyManager.cpp:640-647`: run every timeline in
         // parallel with its own instruction cursor and frame timer.
@@ -962,6 +987,12 @@ impl CombatWorld {
                 }
                 match ins.opcode {
                     0..=7 => {
+                        // `EnemyManager.cpp`: every timeline spawn is skipped
+                        // while a boss is present.
+                        if boss_present {
+                            idx += 1;
+                            continue;
+                        }
                         let sub_id = ins.arg0.max(0) as usize;
                         let mut ex = ins.arg_f32(0);
                         let mut ey = ins.arg_f32(1);
@@ -971,14 +1002,19 @@ impl CombatWorld {
                         if ey <= -990.0 {
                             ey = 16.0 + self.rng.get_random_f32_in_range(120.0);
                         }
+                        // `EnemyManager::SpawnEnemy`: negative life/score keep
+                        // the template defaults (`life=1`, `score=100`), while
+                        // `itemDrop` is always truncated to i8.
                         let (life, item_drop, score) = if ins.opcode % 2 == 0 {
+                            let life_arg = ins.arg_i32(3);
+                            let score_arg = ins.arg_i32(5);
                             (
-                                ins.arg_i32(3).max(15),
-                                ins.arg_i32(4),
-                                ins.arg_i32(5).max(500) as u64,
+                                if life_arg >= 0 { life_arg } else { 1 },
+                                ins.arg_i32(4) as i8 as i32,
+                                if score_arg >= 0 { score_arg as u64 } else { 100 },
                             )
                         } else {
-                            (60, 0, 1000)
+                            (1, -1, 100)
                         };
                         let mut enemy = Self::make_enemy(
                             &self.enm_anm,
@@ -996,11 +1032,12 @@ impl CombatWorld {
                     }
                     8 => {
                         // `EnemyManager.cpp`: MsgRead(arg0 + character * 10)
-                        self.pending_msg = Some(i32::from(ins.arg0));
+                        self.pending_msg = Some(i32::from(ins.arg0) + character * 10);
                     }
                     9 => {
-                        // `EnemyManager.cpp`: MsgWait() — hold timeline until dialogue ends.
-                        if dialogue_active || self.pending_msg.is_some() {
+                        // `EnemyManager.cpp`: MsgWait() — hold timeline until
+                        // the current message finishes (or its ignore window).
+                        if msg_wait || self.pending_msg.is_some() {
                             held = true;
                             break;
                         }
@@ -4124,6 +4161,7 @@ impl CombatWorld {
                 }
                 99 => {
                     let boss_id = resolve_i(e, 0, rng);
+                    let was_boss = e.is_boss;
                     e.is_boss = boss_id >= 0;
                     e.boss_id = if e.is_boss { boss_id } else { -1 };
                     if e.is_boss {
@@ -4133,6 +4171,10 @@ impl CombatWorld {
                         if let Ok(mut snd) = global_sound().lock() {
                             snd.play_bgm_by_name(bgm);
                         }
+                    } else if was_boss {
+                        // `EclManager.cpp:1521-1531`: ECL_SET_BOSS(-1) removes
+                        // the boss from its slot and drops its owned effects.
+                        Self::reset_enemy_effects(e);
                     }
                 }
                 100 => {
@@ -4392,7 +4434,7 @@ impl CombatWorld {
         player: &mut Player,
         state: &mut GameState,
         bomb_activated: bool,
-        dialogue_active: bool,
+        msg_wait: bool,
     ) -> bool {
         state.stage_frame += 1;
 
@@ -4437,14 +4479,14 @@ impl CombatWorld {
 
         // Exact port of `EnemyManager.cpp:625-633`: periodic rank increase
         // while no dialogue script is active.
-        if !dialogue_active {
+        if !msg_wait {
             let timer_limit = (2400 - state.lives.max(0) * 240).max(1);
             if self.timeline_time > 0 && self.timeline_time % timer_limit == 0 {
                 state.increase_subrank(100);
             }
         }
 
-        self.step_ecl_timeline(dialogue_active, mgr);
+        self.step_ecl_timeline(msg_wait, state.shot_type, mgr);
 
         // Contact damage (`CheckBulletPlayerCollision` with the enemy hitbox)
         // is collected while the enemies are updated and folded into the
@@ -4894,37 +4936,54 @@ impl CombatWorld {
             }
         }
 
-        // Defeated enemies & item drops
-        let mut boss_defeated = false;
+        // Defeated enemies, death callbacks & item drops
+        // (`EnemyManager.cpp:943-1040`).
+        let mut pending_death_effects: Vec<(i32, [f32; 3], i32)> = Vec::new();
         for e in &mut self.enemies {
-            if e.active && e.hp <= 0 {
-                if let Some(cb) = e.death_cb_sub.take() {
+            if !e.active || e.hp > 0 || !e.can_die {
+                continue;
+            }
+            e.life_cb_thresholds.fill(-1);
+            e.timer_cb_threshold = -1;
+            e.timer_cb_sub = None;
+            e.periodic_sub = None;
+            let death_type = e.death_type;
+            let pos = [e.x - PLAYFIELD_X, e.y - PLAYFIELD_Y, 0.0];
+            match death_type {
+                3 => {
+                    // ENEMY_DEATH_BOSS: consume the killing blow, keep the
+                    // dying boss alive for its death callback (sub 51 for
+                    // Letty), spawn the death effects and hide the HP bar.
                     e.hp = 1;
-                    e.sub_id = Some(cb);
-                    e.pc = 0;
-                    e.ecl_time = 0;
-                    continue;
+                    e.can_be_damaged = false;
+                    e.death_type = 0;
+                    if e.death_anm[0] >= 0 {
+                        pending_death_effects.push((e.death_anm[0], pos, 1));
+                        pending_death_effects.push((e.death_anm[0], pos, 1));
+                        pending_death_effects.push((e.death_anm[0], pos, 1));
+                    }
                 }
-                e.active = false;
-                if e.is_boss {
-                    boss_defeated = true;
-                    state.add_score(250_000);
-                    for i in 0..10 {
-                        let ox = (i as f32 - 4.5) * 14.0;
-                        self.items.push(Item {
-                            kind: if i % 2 == 0 { ItemKind::Point } else { ItemKind::Cherry },
-                            x: e.x + ox,
-                            y: e.y,
-                            vy: -2.5,
-                            auto_collect: true,
-                            active: true,
-                        });
-                    }
-                    if let Ok(snd) = global_sound().lock() {
-                        snd.play_sfx(sfx::ENEMY_SPELLCARD_END);
-                    }
-                } else {
+                1 => {
+                    // ENEMY_DEATH_SCORE_ONLY (midbosses): score, stop dying,
+                    // then fall through to the item-drop branch below.
                     state.add_score(e.score_value);
+                    e.can_die = false;
+                    if e.is_boss {
+                        Self::reset_enemy_effects(e);
+                    }
+                }
+                0 => {
+                    // ENEMY_DEATH_DESPAWN
+                    state.add_score(e.score_value);
+                    e.active = false;
+                    if e.is_boss {
+                        Self::reset_enemy_effects(e);
+                    }
+                }
+                _ => {}
+            }
+            if death_type != 3 {
+                if e.item_drop >= 0 {
                     let kind = match e.item_drop {
                         0 => ItemKind::Power,
                         1 => ItemKind::Point,
@@ -4934,16 +4993,7 @@ impl CombatWorld {
                         5 => ItemKind::Life,
                         6 | 9 => ItemKind::Star,
                         7 | 8 => ItemKind::Cherry,
-                        _ => {
-                            let idx = (self.rng.get_random_u16() as usize)
-                                % item_manager::ITEM_DROP_TABLE.len();
-                            match item_manager::ITEM_DROP_TABLE[idx] {
-                                0 => ItemKind::Power,
-                                1 => ItemKind::Point,
-                                2 => ItemKind::BigPower,
-                                _ => ItemKind::Cherry,
-                            }
-                        }
+                        _ => ItemKind::Cherry,
                     };
                     self.items.push(Item {
                         kind,
@@ -4953,9 +5003,52 @@ impl CombatWorld {
                         auto_collect: false,
                         active: true,
                     });
-                    if let Ok(snd) = global_sound().lock() {
-                        snd.play_sfx(sfx::ENEMY_DAMAGED);
-                    }
+                } else if e.item_drop == -1 {
+                    let idx = (self.rng.get_random_u16() as usize)
+                        % item_manager::ITEM_DROP_TABLE.len();
+                    let kind = match item_manager::ITEM_DROP_TABLE[idx] {
+                        0 => ItemKind::Power,
+                        1 => ItemKind::Point,
+                        2 => ItemKind::BigPower,
+                        _ => ItemKind::Cherry,
+                    };
+                    self.items.push(Item {
+                        kind,
+                        x: e.x,
+                        y: e.y,
+                        vy: -2.0,
+                        auto_collect: false,
+                        active: true,
+                    });
+                }
+                e.hp = 0;
+            }
+            if e.death_anm[0] >= 0 {
+                pending_death_effects.push((e.death_anm[0], pos, 1));
+                pending_death_effects.push((e.death_anm[1] + 4, pos, 4));
+            }
+            if let Ok(snd) = global_sound().lock() {
+                snd.play_sfx(sfx::ENEMY_DAMAGED);
+            }
+            if let Some(cb) = e.death_cb_sub.take() {
+                e.life_cb_thresholds.fill(-1);
+                e.timer_cb_threshold = -1;
+                e.timer_cb_sub = None;
+                e.periodic_sub = None;
+                e.bullet_props = None;
+                e.shoot_interval = 0;
+                e.call_stack.clear();
+                e.wait_timer = 0;
+                e.sub_id = Some(cb);
+                e.pc = 0;
+                e.ecl_time = 0;
+            }
+        }
+        if !pending_death_effects.is_empty() {
+            let ctx = Self::effect_ctx(player.x, player.y, state);
+            if let Ok(mut fx) = crate::effect::global_effects().lock() {
+                for (id, pos, count) in pending_death_effects {
+                    fx.spawn_effect(id, pos, count, 0xffff_ffff, &ctx, None);
                 }
             }
         }
@@ -4967,11 +5060,6 @@ impl CombatWorld {
                 false
             }
         });
-        if boss_defeated {
-            self.cancel_all_bullets(state);
-            self.stage_cleared = true;
-            self.clear_timer = 150;
-        }
 
         // Update bullets, lasers, graze, and player hit detection
         let mut hit_player = contact_hit;
@@ -5318,7 +5406,7 @@ impl CombatWorld {
         }
         self.items.retain(|i| i.active);
 
-        if !self.stage_cleared && !dialogue_active && self.pending_msg.is_none() {
+        if !self.stage_cleared && !msg_wait && self.pending_msg.is_none() {
             let timeline_done = self.ecl.as_ref().is_some_and(|ecl| {
                 !ecl.timelines.is_empty()
                     && ecl.timelines.iter().any(|tl| !tl.is_empty())
@@ -7359,18 +7447,93 @@ mod tests {
         world.enemies.push(boss);
 
         // Opcode 10 must NOT set pending_msg.
-        world.step_ecl_timeline(false, None);
+        world.step_ecl_timeline(false, ShotType::ReimuA, None);
         assert!(world.pending_msg.is_none());
         assert_eq!(world.enemies[0].run_interrupt, 2);
 
         // Opcode 12 holds the timeline while boss 0 is active.
-        world.step_ecl_timeline(false, None);
+        world.step_ecl_timeline(false, ShotType::ReimuA, None);
         assert_eq!(world.timeline_idx, 1);
 
         // Once boss 0 is gone, opcode 12 advances past it.
         world.enemies[0].active = false;
-        world.step_ecl_timeline(false, None);
+        world.step_ecl_timeline(false, ShotType::ReimuA, None);
         assert_eq!(world.timeline_idx, 2);
+    }
+
+    #[test]
+    fn timeline_msgread_adds_character_dialogue_offset() {
+        use crate::combat::ecl_parser::EclTimelineInstr;
+        use crate::game::ShotType;
+
+        for (shot, expected) in [
+            (ShotType::ReimuA, 0),
+            (ShotType::MarisaB, 10),
+            (ShotType::SakuyaA, 20),
+        ] {
+            let mut world = world_with_sub(vec![]);
+            if let Some(ecl) = world.ecl.as_mut() {
+                ecl.timelines.push(vec![EclTimelineInstr {
+                    time: 0,
+                    arg0: 0,
+                    opcode: 8,
+                    size: 8,
+                    args: vec![],
+                }]);
+            }
+            world.step_ecl_timeline(false, shot, None);
+            assert_eq!(world.pending_msg, Some(expected));
+        }
+    }
+
+    #[test]
+    fn boss_death_type_consumes_kill_and_runs_death_callback() {
+        let mut world = world_with_subs(vec![vec![], vec![]]);
+        let mut boss = enemy_running(0);
+        boss.is_boss = true;
+        boss.boss_id = 0;
+        boss.hp = 0;
+        boss.can_die = true;
+        boss.can_be_damaged = true;
+        boss.death_type = 3; // ENEMY_DEATH_BOSS
+        boss.death_cb_sub = Some(1);
+        boss.death_anm = [0, 3, 0];
+        world.enemies.push(boss);
+
+        let mut player = Player::new(ShotType::ReimuA);
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+        let boss = &world.enemies[0];
+        assert!(boss.active, "dying boss stays alive for its death callback");
+        assert_eq!(boss.hp, 1);
+        assert!(!boss.can_be_damaged);
+        assert_eq!(boss.death_type, 0);
+        assert_eq!(boss.sub_id, Some(1));
+        assert_eq!(boss.death_cb_sub, None);
+    }
+
+    #[test]
+    fn midboss_score_only_death_runs_callback_and_does_not_die_again() {
+        let mut world = world_with_subs(vec![vec![], vec![]]);
+        let mut boss = enemy_running(0);
+        boss.is_boss = true;
+        boss.boss_id = 0;
+        boss.hp = 0;
+        boss.can_die = true;
+        boss.death_type = 1; // ENEMY_DEATH_SCORE_ONLY
+        boss.death_cb_sub = Some(1);
+        boss.score_value = 100_000;
+        world.enemies.push(boss);
+
+        let mut player = Player::new(ShotType::ReimuA);
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+        let boss = &world.enemies[0];
+        assert_eq!(state.score, 100_000);
+        assert!(!boss.can_die);
+        assert_eq!(boss.hp, 0);
+        assert_eq!(boss.sub_id, Some(1));
+        assert_eq!(boss.death_cb_sub, None);
     }
 
     #[test]

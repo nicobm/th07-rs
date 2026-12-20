@@ -238,6 +238,7 @@ impl Supervisor {
         }
         self.game.stage = next;
         self.game.stage_frame = 0;
+        self.prev_game_input = 0;
         self.player.bullets.clear();
         self.player.active_bomb = None;
         self.player.bomb_timer = 0;
@@ -303,13 +304,25 @@ impl Supervisor {
                         self.replay.record_frame(self.game.stage_frame, input, self.fps);
                         input
                     };
+                    let mut next_level = false;
+                    if let Some(dlg) = &mut self.dialogue {
+                        dlg.update(game_input, self.prev_game_input);
+                        next_level = dlg.next_level;
+                    }
+                    if next_level {
+                        self.prev_game_input = game_input;
+                        self.advance_next_stage();
+                        self.prev_input = input;
+                        return;
+                    }
                     let dialogue_active = self
                         .dialogue
                         .as_ref()
                         .is_some_and(|d| d.is_active());
-                    if let Some(dlg) = &mut self.dialogue {
-                        dlg.update(game_input, self.prev_game_input);
-                    }
+                    let msg_wait = self
+                        .dialogue
+                        .as_ref()
+                        .is_some_and(|d| d.msg_wait());
                     let bomb = if dialogue_active {
                         false
                     } else {
@@ -343,8 +356,11 @@ impl Supervisor {
                     let mut stage_done = false;
                     let score_before = self.game.score;
                     if let Some(combat) = &mut self.combat {
-                        game_over = combat.update(&mut self.player, &mut self.game, bomb, dialogue_active);
+                        game_over = combat.update(&mut self.player, &mut self.game, bomb, msg_wait);
                         if let Some(msg_id) = combat.pending_msg.take() {
+                            // `GuiImpl::MsgRead`: clear bullets, non-boss
+                            // enemies and collect items when a dialogue starts.
+                            combat.clear_for_msg();
                             if let Some(dlg) = &mut self.dialogue {
                                 dlg.start(msg_id);
                             }
@@ -720,6 +736,32 @@ pub fn run_game_loop() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn supervisor_advances_stage_when_dialogue_reaches_next_level() {
+        use crate::ui::msg_parser::{MsgFile, MsgInstr};
+
+        let mut sup = Supervisor::new();
+        sup.state = SupervisorState::InGame;
+        sup.game = GameState::new(Difficulty::Normal, ShotType::ReimuA, 1, false);
+        sup.player = Player::new(ShotType::ReimuA);
+        sup.stage = Some(Stage::load(1));
+        sup.combat = Some(CombatWorld::new(1));
+        let mut dlg = DialogueVm::load(1, ShotType::ReimuA);
+        dlg.msg_file = Some(MsgFile {
+            scripts: vec![vec![MsgInstr {
+                time: 0,
+                opcode: 11, // MSG_NEXT_LEVEL
+                args: vec![],
+            }]],
+        });
+        dlg.start(0);
+        sup.dialogue = Some(dlg);
+
+        sup.tick(0);
+        assert_eq!(sup.state, SupervisorState::InGame);
+        assert_eq!(sup.game.stage, 2);
+    }
 
     #[test]
     fn supervisor_records_and_replays_player_movement_deterministically() {
