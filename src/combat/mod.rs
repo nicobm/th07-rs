@@ -4181,6 +4181,7 @@ impl CombatWorld {
                             3 => ItemKind::Bomb,
                             4 => ItemKind::FullPower,
                             5 => ItemKind::Life,
+                            6 | 9 => ItemKind::Star,
                             _ => ItemKind::Cherry,
                         }
                     } else if state.power < 128 {
@@ -4800,12 +4801,18 @@ impl CombatWorld {
                         3 => ItemKind::Bomb,
                         4 => ItemKind::FullPower,
                         5 => ItemKind::Life,
-                        6 => ItemKind::Cherry,
-                        _ => match self.rng.get_random_u16() % 3 {
-                            0 => ItemKind::Power,
-                            1 => ItemKind::Point,
-                            _ => ItemKind::Cherry,
-                        },
+                        6 | 9 => ItemKind::Star,
+                        7 | 8 => ItemKind::Cherry,
+                        _ => {
+                            let idx = (self.rng.get_random_u16() as usize)
+                                % item_manager::ITEM_DROP_TABLE.len();
+                            match item_manager::ITEM_DROP_TABLE[idx] {
+                                0 => ItemKind::Power,
+                                1 => ItemKind::Point,
+                                2 => ItemKind::BigPower,
+                                _ => ItemKind::Cherry,
+                            }
+                        }
                     };
                     self.items.push(Item {
                         kind,

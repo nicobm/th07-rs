@@ -24,7 +24,7 @@ pub const ITEM_DROP_TABLE: [u8; 32] = [
     0, 0, 1, 0, 1, 0, 0, 7, 1, 1, 0, 0, 7, 1, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 7, 1, 1, 1, 0, 2,
 ];
 
-/// Item type IDs matching `ItemManager.hpp`.
+/// Item type IDs matching `ItemManager.hpp:7-20`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum ManagedItemType {
@@ -36,6 +36,8 @@ pub enum ManagedItemType {
     Extend = 5,
     PointBullet = 6,
     Cherry = 7,
+    CherrySmall = 8,
+    Star = 9,
 }
 
 impl ManagedItemType {
@@ -50,7 +52,9 @@ impl ManagedItemType {
             4 => Self::FullPower,
             5 => Self::Extend,
             6 => Self::PointBullet,
-            _ => Self::Cherry,
+            7 => Self::Cherry,
+            8 => Self::CherrySmall,
+            _ => Self::Star,
         }
     }
 }
