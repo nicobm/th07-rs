@@ -1,4 +1,4 @@
-//! Real-time stereo audio output via pure-Rust [`oxisound`] (`oxisound-pulse`).
+//! Real-time stereo audio output via pure-Rust [`oxisound_pulse`] + [`oxisound_core`].
 //!
 //! 100% safe, pure Rust with **zero** C audio libraries (`no alsa-lib`,
 //! `no libpulse`, `no cpal`, `no pkg-config`): `oxisound-pulse` speaks the
@@ -13,13 +13,21 @@
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use oxisound::{OxiSoundError, StreamConfig};
+use oxisound_core::{AudioDevice, OutputStream, OxiSoundError, StreamConfig};
 
 const MAX_SFX_SLOTS: usize = 38;
 const MAX_ACTIVE_SFX_VOICES: usize = 32;
 const MIXER_SAMPLE_RATE: u32 = 44_100;
 const CHUNK_FRAMES: usize = 512;
 const STREAM_BUFFER_SECS: f32 = 0.08;
+
+/// Opens a PulseAudio/PipeWire output stream using the pure-Rust
+/// `oxisound-pulse` native-protocol backend directly (no `oxisound` facade /
+/// `cpal`/`alsa`/`libpulse` path can ever be pulled in).
+fn pulse_output(config: StreamConfig) -> Result<Box<dyn OutputStream>, OxiSoundError> {
+    let device = <oxisound_pulse::PulseDevice as AudioDevice>::default_output()?;
+    device.open_output(config)
+}
 
 /// Plays interleaved 16-bit PCM via pure-Rust `oxisound-pulse` and waits for
 /// playback to finish.
@@ -33,7 +41,7 @@ pub fn play_pcm_i16(samples: &[i16], sample_rate: u32, channels: u16) -> Result<
         .buffer_capacity_secs(0.5)
         .build();
     let mut stream =
-        oxisound::pulse_output(config).map_err(|e| format!("oxisound-pulse open failed: {e}"))?;
+        pulse_output(config).map_err(|e| format!("oxisound-pulse open failed: {e}"))?;
     let floats: Vec<f32> = samples.iter().map(|&s| f32::from(s) / 32768.0).collect();
     let chunk_samples = CHUNK_FRAMES * usize::from(channels);
     for chunk in floats.chunks(chunk_samples) {
@@ -288,7 +296,7 @@ fn start_audio_thread(mixer: Arc<Mutex<MixerState>>) {
         .buffer_size(CHUNK_FRAMES as u32)
         .buffer_capacity_secs(STREAM_BUFFER_SECS)
         .build();
-    let Ok(mut stream) = oxisound::pulse_output(config) else {
+    let Ok(mut stream) = pulse_output(config) else {
         return;
     };
     let _ = std::thread::Builder::new()
