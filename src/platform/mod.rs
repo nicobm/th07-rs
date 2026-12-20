@@ -180,7 +180,7 @@ enum PlatformEvent {
 }
 
 static EVENT_PROXY: OnceLock<EventLoopProxy<PlatformEvent>> = OnceLock::new();
-static IS_FULLSCREEN: AtomicBool = AtomicBool::new(false);
+static IS_FULLSCREEN: AtomicBool = AtomicBool::new(true);
 static REBIND_CAPTURE: AtomicBool = AtomicBool::new(false);
 
 const DEFAULT_PRIMARY_KEYS: [KeyCode; 9] = [
@@ -922,7 +922,9 @@ fn fs_textured(input: VertexOutput) -> @location(0) vec4f {
 
                         let mut attrs = WindowAttributes::default()
                             .with_title(&owned_title)
-                            .with_inner_size(winit::dpi::PhysicalSize::new(width, height));
+                            .with_inner_size(winit::dpi::PhysicalSize::new(width, height))
+                            .with_resizable(false)
+                            .with_fullscreen(Some(Fullscreen::Borderless(None)));
                         if std::env::var_os("TH07_ALWAYS_ON_TOP").is_some() {
                             attrs = attrs.with_window_level(WindowLevel::AlwaysOnTop);
                         }

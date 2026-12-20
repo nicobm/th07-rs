@@ -631,7 +631,7 @@ impl Supervisor {
 /// Runs the native Wayland + Vulkan/GL 60 FPS game loop.
 #[cfg(feature = "vulkan")]
 pub fn run_game_loop() -> Result<(), String> {
-    crate::platform::init(800, 600, WINDOW_TITLE)?;
+    crate::platform::init(1024, 768, WINDOW_TITLE)?;
     let mut supervisor = Supervisor::new();
     supervisor.init();
 
