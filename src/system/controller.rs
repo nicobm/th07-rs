@@ -48,7 +48,8 @@ const BTN_A: u16 = 0x130; // BTN_SOUTH — Xbox A / PS Cross
 const BTN_B: u16 = 0x131; // BTN_EAST — Xbox B / PS Circle
 const BTN_X: u16 = 0x133; // BTN_NORTH — Xbox X / PS Square
 const BTN_TR: u16 = 0x137; // Xbox RB / PS R1
-const BTN_SELECT: u16 = 0x13a; // Xbox View / Back
+#[cfg(test)]
+const BTN_SELECT: u16 = 0x13a; // Xbox View / Back (intentionally unmapped)
 const BTN_START: u16 = 0x13b; // Xbox Menu (≡) / Start
 const BTN_THUMBR: u16 = 0x13e;
 const BTN_TOOL_PEN: u16 = 0x140;
@@ -480,7 +481,8 @@ impl DeviceState {
                     BTN_TR => bits |= button::TH_BUTTON_FOCUS,
                     BTN_X => bits |= button::TH_BUTTON_SKIP,
                     BTN_START => bits |= button::TH_BUTTON_ENTER,
-                    BTN_SELECT => bits |= button::TH_BUTTON_MENU,
+                    // `BTN_SELECT` (Back/View) is intentionally unmapped:
+                    // TH07's pause/menu button is not Select.
                     BTN_DPAD_UP => bits |= button::TH_BUTTON_UP,
                     BTN_DPAD_DOWN => bits |= button::TH_BUTTON_DOWN,
                     BTN_DPAD_LEFT => bits |= button::TH_BUTTON_LEFT,
@@ -523,9 +525,6 @@ impl DeviceState {
             }
             if is_raw_pressed(mapping.skip_button) {
                 bits |= button::TH_BUTTON_SKIP;
-            }
-            if is_raw_pressed(6) {
-                bits |= button::TH_BUTTON_MENU;
             }
             if is_raw_pressed(7) || is_raw_pressed(9) {
                 bits |= button::TH_BUTTON_ENTER;
@@ -920,6 +919,14 @@ mod tests {
 
         dev.apply_js_event(JsEvent { time: 7, value: 1, event_type: JS_EVENT_BUTTON, number: 7 });
         assert_eq!(dev.to_input_bits(map, 600, 600), button::TH_BUTTON_ENTER);
+        dev.apply_js_event(JsEvent { time: 8, value: 0, event_type: JS_EVENT_BUTTON, number: 7 });
+
+        // SELECT / Back must not trigger pause (`TH_BUTTON_MENU`) or confirm.
+        dev.apply_js_event(JsEvent { time: 9, value: 1, event_type: JS_EVENT_BUTTON, number: 6 });
+        assert_eq!(
+            dev.to_input_bits(map, 600, 600) & (button::TH_BUTTON_MENU | button::TH_BUTTON_ENTER),
+            0
+        );
     }
 
     #[test]
