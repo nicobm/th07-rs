@@ -3434,6 +3434,7 @@ impl CombatWorld {
     fn ex_youmu_set_game_speed(&mut self, divisor: i32) {
         let denom = divisor.max(1) as f32;
         self.effective_framerate_multiplier = 1.0 / denom;
+        crate::player::stage::set_spellcard_vm_interrupts(2);
         let mul = self.effective_framerate_multiplier;
         for b in &mut self.bullets {
             if !b.active {
@@ -3463,6 +3464,7 @@ impl CombatWorld {
             }
         }
         self.effective_framerate_multiplier = 1.0;
+        crate::player::stage::set_spellcard_vm_interrupts(1);
     }
 
     /// `ExInsBurstLargeBullets` (EX 12): shatters large bullets near the enemy's
@@ -4483,8 +4485,9 @@ impl CombatWorld {
                 126 => {
                     // ECL_SET_NUM_BOSS_LIFE_MARKERS: the marker count the boss
                     // gauge draws (`g_Gui.bossLifeMarkers`). The original also
-                    // adds 1800 to `totalPlayTime` here.
+                    // adds 1800 to `totalPlayTime` here (`EclManager.cpp:1827-1829`).
                     state.boss_life_markers = resolve_i(e, 0, rng);
+                    state.total_play_time = state.total_play_time.saturating_add(1800);
                 }
                 125 => {
                     // ECL_SET_SCRIPT_WAIT_TIME: `g_Stage.scriptWaitTime`.
@@ -11233,5 +11236,34 @@ mod tests {
             crate::player::PlayerState::Alive,
             "hidden boss has no contact damage"
         );
+    }
+
+    #[test]
+    fn boss_life_marker_opcode_126_adds_1800_total_play_time() {
+        let ecl = EclFile {
+            sub_count: 1,
+            timeline_count: 0,
+            timelines: Vec::new(),
+            subs: vec![vec![ins(126, 0, 0, &[5])]],
+        };
+        let mut e = enemy_running(0);
+        let mut state = GameState::default();
+        let mut rng = Rng::new(1);
+        let mut out = EclStepOutputs::default();
+        CombatWorld::run_enemy_ecl(
+            &mut e,
+            &ecl,
+            "stg1enm.anm",
+            None,
+            0.0,
+            0.0,
+            &mut state,
+            &mut rng,
+            &mut out,
+            &[],
+            false,
+        );
+        assert_eq!(state.boss_life_markers, 5);
+        assert_eq!(state.total_play_time, 1800);
     }
 }

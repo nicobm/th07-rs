@@ -236,6 +236,17 @@ pub fn begin_spellcard(mgr: Option<&AnmManager>) {
     }
 }
 
+/// `ExInsYoumuSetGameSpeed` / `ExInsYoumuRestoreGameSpeed`
+/// (`EnemyEclInstr.cpp:562-563, 615-616`): arm interrupts on the active
+/// spellcard-background VMs.
+pub fn set_spellcard_vm_interrupts(interrupt: i32) {
+    if let Ok(mut rt) = spellcard_slot().lock() {
+        for sv in &mut rt.vms {
+            sv.vm.pending_interrupt = interrupt;
+        }
+    }
+}
+
 /// `EclManager::EndSpellcard`: return the stage to `SPELLCARD_STATE_INACTIVE`.
 pub fn end_spellcard() {
     if let Ok(mut rt) = spellcard_slot().lock() {
@@ -1422,5 +1433,20 @@ mod tests {
         let vm = stage.vm1.as_ref().expect("vm1 stays allocated");
         assert_eq!(vm.active_sprite_id, -1, "negative arg clears the VM sprite");
         assert!(vm.finished);
+    }
+
+    #[test]
+    fn spellcard_vm_interrupts_apply_to_active_background_vms() {
+        reset_spellcard_runtime(1);
+        begin_spellcard(None);
+        set_spellcard_vm_interrupts(2);
+        {
+            let rt = spellcard_slot().lock().expect("spellcard runtime");
+            assert_eq!(rt.vms.len(), 1);
+            assert_eq!(rt.vms[0].vm.pending_interrupt, 2);
+        }
+        set_spellcard_vm_interrupts(1);
+        let rt = spellcard_slot().lock().expect("spellcard runtime");
+        assert_eq!(rt.vms[0].vm.pending_interrupt, 1);
     }
 }

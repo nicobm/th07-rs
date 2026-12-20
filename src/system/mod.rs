@@ -471,7 +471,16 @@ impl Supervisor {
                         snd.play_sfx(sfx::PAUSED);
                     }
                 } else {
-                    self.game.total_play_time = self.game.total_play_time.saturating_add(1);
+                    // `EnemyManager::OnUpdate` (`EnemyManager.cpp:625-635`):
+                    // totalPlayTime only advances when no dialogue message is
+                    // currently active.
+                    let msg_before_update = self
+                        .dialogue
+                        .as_ref()
+                        .is_some_and(|d| d.is_active());
+                    if !msg_before_update {
+                        self.game.total_play_time = self.game.total_play_time.saturating_add(1);
+                    }
                     self.game.update_gui_score();
                     if let Ok(anm) = crate::anm::global_anm().lock() {
                         self.gui.tick_ascii_vms(&anm);
@@ -1268,6 +1277,10 @@ mod tests {
         assert_eq!(
             sup.combat.as_ref().expect("combat").items[0].state,
             ItemState::AutoCollect
+        );
+        assert_eq!(
+            sup.game.total_play_time, 0,
+            "totalPlayTime pauses while dialogue is active"
         );
     }
 
