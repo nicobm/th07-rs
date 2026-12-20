@@ -94,6 +94,9 @@ pub struct GuiHud {
     pub boss_health_eased: [f32; 8],
     /// `Gui::bossColor[8]`.
     pub boss_color: [u32; 8],
+    /// `Gui::spellcardSecondsRemaining` / `lastSpellcardSecondsRemaining`.
+    pub spellcard_seconds_remaining: i32,
+    pub last_spellcard_seconds_remaining: i32,
     /// `GuiImpl::bonusScore`.
     pub bonus_score: GuiFormattedText,
     /// `GuiImpl::statusPopup`.
@@ -161,6 +164,8 @@ impl GuiHud {
             boss_health: [0.0; 8],
             boss_health_eased: [0.0; 8],
             boss_color: [0; 8],
+            spellcard_seconds_remaining: 0,
+            last_spellcard_seconds_remaining: 0,
             bonus_score: GuiFormattedText::default(),
             status_popup: GuiFormattedText::default(),
             spell_card_bonus: GuiFormattedText::default(),
@@ -545,6 +550,26 @@ impl GuiHud {
         if let Some(tint) = self.boss_damage_tint.get_mut(idx) {
             *tint = damage_tint;
         }
+    }
+
+    /// `Gui::SetSpellcardSecondsRemaining` (`Gui.hpp:214-217`).
+    pub fn set_spellcard_seconds_remaining(&mut self, seconds: i32) {
+        self.spellcard_seconds_remaining = seconds;
+    }
+
+    /// `Gui::DrawStageElements` low-time warning (`Gui.cpp:1888-1913`):
+    /// called while the boss bar is drawn outside dialogue. Plays
+    /// `SOUND_LOW_SPELL_TIME_WARNING` whenever the displayed second changes
+    /// below 10 and then records the raw timer value.
+    pub fn check_low_spell_time_warning(&mut self) {
+        let raw = self.spellcard_seconds_remaining;
+        let seconds_remaining = if raw > 99 { 99 } else { raw };
+        if seconds_remaining < 10 && self.last_spellcard_seconds_remaining != raw
+            && let Ok(snd) = global_sound().lock()
+        {
+            snd.play_sfx(crate::sound::sfx::LOW_SPELL_TIME);
+        }
+        self.last_spellcard_seconds_remaining = raw;
     }
 
     /// `Gui.cpp:991-1015` (`MSG_STAGERESULTS`): snapshot the stage-clear
@@ -1487,6 +1512,21 @@ mod tests {
         hud.set_boss_marker_interrupt(9, 2);
     }
 
+
+    #[test]
+    fn spellcard_seconds_setter_and_last_tracking_match_gui_cpp() {
+        let mut hud = GuiHud::new();
+        assert_eq!(hud.spellcard_seconds_remaining, 0);
+        hud.set_spellcard_seconds_remaining(12);
+        hud.check_low_spell_time_warning();
+        assert_eq!(hud.last_spellcard_seconds_remaining, 12);
+        hud.set_spellcard_seconds_remaining(9);
+        hud.check_low_spell_time_warning();
+        assert_eq!(hud.last_spellcard_seconds_remaining, 9);
+        hud.set_spellcard_seconds_remaining(99);
+        hud.check_low_spell_time_warning();
+        assert_eq!(hud.last_spellcard_seconds_remaining, 99);
+    }
     #[test]
     fn stage_clear_bonus_and_results_match_gui_cpp() {
         let mut hud = GuiHud::new();

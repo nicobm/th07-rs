@@ -462,13 +462,17 @@ impl GameState {
         self.add_score(pts);
 
         let mut extended = false;
-        while self.point_items >= self.next_extend_points {
-            if self.extend_from_points() {
-                extended = true;
+        // `ItemManager.cpp:284`: once `MSG_STAGERESULTS` on stage 6/Extra/
+        // Phantasm sets `extendsFromPointItems = -1`, point extends are disabled.
+        if self.extends_from_points >= 0 {
+            while self.point_items >= self.next_extend_points {
+                if self.extend_from_points() {
+                    extended = true;
+                }
+                self.extends_from_points += 1;
+                self.next_extend_points =
+                    Self::next_extend_threshold(self.difficulty, self.extends_from_points);
             }
-            self.extends_from_points += 1;
-            self.next_extend_points =
-                Self::next_extend_threshold(self.difficulty, self.extends_from_points);
         }
         extended
     }
@@ -818,5 +822,20 @@ mod tests {
         assert_eq!(st.score, 30);
         assert_eq!(st.gui_score, 3);
         assert_eq!(st.gui_score_difference, 0);
+    }
+
+    #[test]
+    fn negative_extends_from_points_disables_point_item_extends() {
+        let mut st = GameState {
+            point_items: 500,
+            next_extend_points: 50,
+            extends_from_points: -1,
+            lives: 2,
+            ..GameState::default()
+        };
+        assert!(!st.collect_point_item_with_score(50_000));
+        assert_eq!(st.lives, 2);
+        assert_eq!(st.extends_from_points, -1);
+        assert_eq!(st.point_items, 501);
     }
 }

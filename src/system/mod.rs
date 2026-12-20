@@ -507,6 +507,11 @@ impl Supervisor {
                         );
                     }
                     if stage_results {
+                        // `MSG_STAGERESULTS` (`Gui.cpp:999-1014`): stage 6 and
+                        // Extra/Phantasm disable further point-item extends.
+                        if self.game.stage >= 6 {
+                            self.game.extends_from_points = -1;
+                        }
                         self.gui.begin_stage_results(&self.game);
                     }
                     if next_level {
@@ -581,8 +586,10 @@ impl Supervisor {
                     let mut pending_spellcard_begin = None;
                     let mut pending_spellcard_capture = None;
                     let mut pending_end_spellcard_banner = false;
+                    let mut spellcard_seconds = None;
                     if let Some(combat) = &mut self.combat {
                         game_over = combat.update(&mut self.player, &mut self.game, bomb, msg_wait);
+                        spellcard_seconds = combat.spellcard_seconds_remaining;
                         popup_requests = std::mem::take(&mut combat.pending_popups);
                         pending_spellcard_begin = combat.pending_spellcard_begin.take();
                         pending_spellcard_capture = combat.pending_spellcard_capture.take();
@@ -700,6 +707,9 @@ impl Supervisor {
                         .map(|b| b.hp as f32 / b.max_hp.max(1) as f32);
                     let life_count = self.config.life_count;
                     let is_replay = self.replay.is_playing();
+                    if let Some(secs) = spellcard_seconds {
+                        self.gui.set_spellcard_seconds_remaining(secs);
+                    }
                     self.gui.advance(
                         &mut self.game,
                         boss_present,
@@ -707,6 +717,13 @@ impl Supervisor {
                         life_count,
                         is_replay,
                     );
+                    let msg_active = self
+                        .dialogue
+                        .as_ref()
+                        .is_some_and(|d| d.is_active());
+                    if !msg_active && (boss_present || self.gui.boss_bar_state > 0) {
+                        self.gui.check_low_spell_time_warning();
+                    }
                     if let Ok(anm) = crate::anm::global_anm().lock() {
                         self.gui.tick_vms(&anm);
                     }
@@ -888,7 +905,7 @@ impl Supervisor {
                     .combat
                     .as_ref()
                     .is_some_and(|c| c.spellcard_active());
-                let (b_name, b_hp, sc_name, sc_secs) = match self
+                let (b_name, b_hp, sc_name) = match self
                     .combat
                     .as_ref()
                     .and_then(|c| c.active_boss())
@@ -897,10 +914,8 @@ impl Supervisor {
                         Some(boss.name),
                         Some(boss.hp as f32 / boss.max_hp.max(1) as f32),
                         boss.spellcard.as_deref().filter(|_| spellcard_active),
-                        spellcard_active
-                            .then_some(((boss.max_timer - boss.timer).max(0)) / 60),
                     ),
-                    None => (None, None, None, None),
+                    None => (None, None, None),
                 };
                 let boss_present = self
                     .combat
@@ -932,7 +947,7 @@ impl Supervisor {
                     b_name,
                     b_hp,
                     sc_name,
-                    sc_secs,
+                    Some(self.gui.spellcard_seconds_remaining),
                     self.player.x,
                     self.player.border_state,
                     self.config.life_count,
@@ -1151,6 +1166,33 @@ mod tests {
         sup.tick(0);
         assert_eq!(sup.state, SupervisorState::InGame);
         assert_eq!(sup.game.stage, 2);
+    }
+
+    #[test]
+    fn supervisor_stage_results_disables_point_extends_on_stage_six() {
+        use crate::ui::msg_parser::{MsgFile, MsgInstr};
+
+        let mut sup = Supervisor::new();
+        sup.state = SupervisorState::InGame;
+        sup.game = GameState::new(Difficulty::Normal, ShotType::ReimuA, 6, false);
+        sup.player = Player::new(ShotType::ReimuA);
+        sup.stage = Some(Stage::load(6));
+        sup.combat = Some(CombatWorld::new(6));
+        let mut dlg = DialogueVm::load(6, ShotType::ReimuA);
+        dlg.msg_file = Some(MsgFile {
+            scripts: vec![vec![MsgInstr {
+                time: 0,
+                opcode: 9, // MSG_STAGERESULTS
+                args: vec![],
+            }]],
+        });
+        dlg.start(0);
+        sup.dialogue = Some(dlg);
+
+        sup.tick(0);
+        assert_eq!(sup.game.extends_from_points, -1);
+        assert_eq!(sup.gui.clear_cherry_max, 200_000);
+        assert_eq!(sup.gui.finished_stage, 2);
     }
 
     #[test]

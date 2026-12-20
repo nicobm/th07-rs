@@ -861,6 +861,10 @@ pub struct CombatWorld {
     /// Current per-frame screen shake pixel offset `[x, y]`.
     pub shake_offset: [f32; 2],
     pub boss_spawned: bool,
+    /// `g_Gui.SetSpellcardSecondsRemaining((timerCallbackThreshold - timer) /
+    /// 60)` for boss 0 (`EnemyManager.cpp:440-444`), updated before a timer
+    /// callback fires. `None` on frames where boss 0 has no timer threshold.
+    pub spellcard_seconds_remaining: Option<i32>,
     pub stage_cleared: bool,
     pub clear_timer: i32,
     /// Deferred `AsciiManager::CreatePopup1`/`CreatePopup2` calls produced by
@@ -914,6 +918,7 @@ struct SpellcardEndInfo {
 
 #[derive(Default)]
 struct EclStepOutputs {
+    spellcard_seconds_remaining: Option<i32>,
     spellcard_begin: Option<(usize, i32, String, Vec<u8>)>,
     spellcard_end: Option<SpellcardEndInfo>,
     boss_present: Option<bool>,
@@ -1043,6 +1048,7 @@ impl CombatWorld {
             screen_shakes: Vec::new(),
             shake_offset: [0.0, 0.0],
             boss_spawned: false,
+            spellcard_seconds_remaining: None,
             stage_cleared: false,
             clear_timer: 0,
             pending_popups: Vec::new(),
@@ -4100,6 +4106,13 @@ impl CombatWorld {
                 break;
             }
         }
+        // `EnemyManager.cpp:734-735` calls `HandleTimerCallback` whenever the
+        // threshold is set. Before checking expiry it updates the GUI boss
+        // timer for boss 0 (`EnemyManager.cpp:440-444`).
+        if e.timer_cb_threshold >= 0 && e.is_boss && e.boss_id == 0 {
+            out.spellcard_seconds_remaining =
+                Some((e.timer_cb_threshold - e.timer) / 60);
+        }
         // `Enemy::HandleTimerCallback` (`EnemyManager.cpp:429-519`).
         if e.timer_cb_threshold >= 0 && e.timer >= e.timer_cb_threshold {
             let mut max = 0i32;
@@ -5938,6 +5951,8 @@ impl CombatWorld {
 
             }
         }
+
+        self.spellcard_seconds_remaining = out.spellcard_seconds_remaining;
 
         // `Enemy::HandleLifeCallback` / `HandleTimerCallback` wipe every
         // non-boss enemy; non-dying enemies run their death callback
@@ -11027,5 +11042,27 @@ mod tests {
         assert_eq!(world.enemies[1].death_cb_sub, None);
         assert_eq!(world.enemies[1].sub_id, Some(2));
         assert_eq!(world.enemies[1].pc, 0);
+    }
+
+    #[test]
+    fn boss_zero_timer_reports_gui_spellcard_seconds() {
+        let mut world = world_with_subs(vec![vec![]]);
+        let mut boss = enemy_running(0);
+        boss.is_boss = true;
+        boss.boss_id = 0;
+        boss.timer = 99;
+        boss.timer_cb_threshold = 600;
+        world.enemies.push(boss);
+        let mut player = Player::new(ShotType::ReimuA);
+        player.player_state = PlayerState::Alive;
+        player.x = 1000.0;
+        player.y = 1000.0;
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+        // timer increments to 100 before HandleTimerCallback -> (600-100)/60 = 8.
+        assert_eq!(world.spellcard_seconds_remaining, Some(8));
+        world.enemies[0].timer_cb_threshold = -1;
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(world.spellcard_seconds_remaining, None);
     }
 }
