@@ -3027,6 +3027,26 @@ impl CombatWorld {
             out.ex_requests.push((e.uid, index, args));
         }
 
+        // Exact port of `EclManager.cpp:905-908` & `1682-1695`: dispatch any
+        // pending interrupt armed by timeline opcode 10 or
+        // `ECL_SET_BOSS_RUN_INTERRUPT` (145) before periodic/wait checks.
+        if e.run_interrupt >= 0 {
+            let slot = (e.run_interrupt as usize).min(e.interrupts.len() - 1);
+            let target = e.interrupts[slot];
+            e.run_interrupt = -1;
+            if target >= 0 && (target as usize) < ecl.subs.len() {
+                if !e.no_stack_ret && e.call_stack.len() < 8 {
+                    if let Some(cur_sub) = e.sub_id {
+                        e.call_stack.push((cur_sub, e.pc, e.ecl_time));
+                    }
+                }
+                e.sub_id = Some(target as usize);
+                e.pc = 0;
+                e.ecl_time = 0;
+                e.wait_timer = 0;
+            }
+        }
+
         // `ECL_SET_PERIODIC_CALLBACK` (144): every `periodic_timer` frames the
         // configured sub runs in place of the main script for one frame
         // (`EnemyManager.cpp` calls it from the `restart` label, so it fires
@@ -6935,6 +6955,31 @@ mod tests {
         world.update(&mut player, &mut state, false, false);
         assert!(world.stage_cleared);
         assert_eq!(world.clear_timer, 149);
+    }
+
+    #[test]
+    fn pending_run_interrupt_dispatches_boss_sub() {
+        // Sub 0 installs interrupt slot 2 -> sub 1 and waits; sub 1 sets var 0 = 42.
+        let mut world = world_with_subs(vec![
+            vec![ins(108, 0, 0, &[1, 2]), ins(45, 0, 0, &[999])],
+            vec![ins(4, 0, 0, &[10000, 42])],
+        ]);
+        let mut boss = enemy_running(0);
+        boss.is_boss = true;
+        boss.boss_id = 0;
+        world.enemies.push(boss);
+
+        let mut player = Player::new(ShotType::ReimuA);
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(world.enemies[0].vars_i[0], 0);
+        assert_eq!(world.enemies[0].wait_timer, 999);
+
+        // Armed externally (e.g. timeline opcode 10 or ECL_SET_BOSS_RUN_INTERRUPT 145).
+        world.enemies[0].run_interrupt = 2;
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(world.enemies[0].run_interrupt, -1);
+        assert_eq!(world.enemies[0].vars_i[0], 42);
     }
 
     fn make_test_bullet(
