@@ -3897,12 +3897,21 @@ impl CombatWorld {
                     }
                 }
                 90 => {
-                    // ECL_BEGIN_SPELLCARD
+                    // ECL_BEGIN_SPELLCARD (`EclManager.cpp:661-675`):
+                    // name starts at `&instr->args[1]` (byte offset 4), up to 48
+                    // bytes, XOR-obfuscated with `0xaa` and encoded in Shift-JIS.
                     let (_, default_spell, _) = Self::stage_boss_info(state.stage);
-                    let name = if ins.args.len() > 16 {
-                        let raw = &ins.args[16..];
-                        let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
-                        let decoded = crate::compat::shift_jis::decode_shift_jis(&raw[..end]);
+                    let name = if ins.args.len() > 4 {
+                        let max_end = ins.args.len().min(4 + 48);
+                        let mut decoded_bytes = Vec::with_capacity(max_end - 4);
+                        for &b in &ins.args[4..max_end] {
+                            let c = b ^ 0xaa;
+                            if c == 0 {
+                                break;
+                            }
+                            decoded_bytes.push(c);
+                        }
+                        let decoded = crate::compat::shift_jis::decode_shift_jis(&decoded_bytes);
                         if decoded.is_empty() {
                             default_spell.to_owned()
                         } else {

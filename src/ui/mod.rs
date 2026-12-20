@@ -256,7 +256,11 @@ pub fn draw_hud(
             draw_text_shadow(&format!("{secs:02}"), bx + bw - 26.0, by + 10.0, 1.6, col);
         }
         if let Some(sc) = spellcard_name {
-            draw_text_shadow(sc, bx, by + 26.0, 1.2, 0xffff_ccff);
+            if sc.is_ascii() {
+                draw_text_shadow(sc, bx, by + 26.0, 1.2, 0xffff_ccff);
+            } else {
+                draw_spellcard_banner(sc, bx, by + 24.0);
+            }
         }
     }
 
@@ -265,6 +269,48 @@ pub fn draw_hud(
         let clamped = bx.clamp(PLAYFIELD_X + 8.0, PLAYFIELD_X + PLAYFIELD_W - 8.0);
         draw_solid_rect(clamped - 14.0, PLAYFIELD_Y + PLAYFIELD_H + 3.0, 28.0, 8.0, 0xffff_66aa, false);
         draw_text_centered("ENEMY", clamped, PLAYFIELD_Y + PLAYFIELD_H + 4.0, 0.9, 0xffff_ffff);
+    }
+}
+
+/// Rasterizes and caches a UTF-8 (Japanese) spellcard name for the playfield
+/// top banner so `ab_glyph` only runs when the active spellcard changes.
+fn draw_spellcard_banner(text: &str, x: f32, y: f32) {
+    use std::sync::{Mutex, OnceLock};
+
+    #[derive(Default)]
+    struct Cache {
+        text: String,
+        w: u32,
+        h: u32,
+    }
+    static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(Cache::default()));
+    let Ok(mut guard) = cache.lock() else {
+        return;
+    };
+    if guard.text != text {
+        if let Some((w, h, rgba)) = dialogue::rasterize_line_rgba(text, 13.0, 0xffff_ccff, 340) {
+            if let Ok(mut anm) = global_anm().lock() {
+                anm.upload_dynamic_rgba("__spellcard_name", w, h, rgba);
+            }
+            guard.text.clear();
+            guard.text.push_str(text);
+            guard.w = w;
+            guard.h = h;
+        }
+    }
+    if guard.w > 0 && guard.h > 0 {
+        if let Ok(anm) = global_anm().lock() {
+            let _ = anm.draw_texture_rect(
+                "__spellcard_name",
+                0,
+                x,
+                y,
+                guard.w as f32,
+                guard.h as f32,
+                0xffff_ffff,
+            );
+        }
     }
 }
 
