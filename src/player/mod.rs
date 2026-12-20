@@ -157,6 +157,7 @@ impl Player {
             (input & button::TH_BUTTON_BOMB) != 0 && (prev_input & button::TH_BUTTON_BOMB) == 0;
         if bomb_pressed && self.bomb_timer == 0 && state.bombs > 0 {
             state.bombs -= 1;
+            state.decrease_subrank(200);
             let bomb = ActiveBombState::start(
                 state.shot_type,
                 self.focused,

@@ -4893,11 +4893,18 @@ impl CombatWorld {
             if !b.grazed && dist_sq < 24.0 * 24.0 {
                 b.grazed = true;
                 state.graze += 1;
-                state.add_score(500);
-                state.add_cherry(150);
-                if state.add_cherry_plus(250) {
-                    if let Ok(snd) = global_sound().lock() {
-                        snd.play_sfx(sfx::BORDER_ACTIVATE);
+                state.increase_subrank(6);
+                state.add_score(2_000);
+                if state.border_timer > 0 {
+                    let bonus = if player.focused { 30 } else { 80 };
+                    state.increase_cherry_max(bonus);
+                    state.add_cherry(bonus);
+                } else {
+                    state.add_cherry(150);
+                    if state.add_cherry_plus(250) {
+                        if let Ok(snd) = global_sound().lock() {
+                            snd.play_sfx(sfx::BORDER_ACTIVATE);
+                        }
                     }
                 }
                 if let Ok(snd) = global_sound().lock() {
@@ -4987,6 +4994,7 @@ impl CombatWorld {
             } else {
                 state.lives -= 1;
                 state.bombs = state.shot_type.initial_bombs();
+                state.power = (state.power - 16).max(0);
                 let cherry_mult = player
                     .sht_header
                     .as_ref()
@@ -4995,9 +5003,11 @@ impl CombatWorld {
                     crate::game::ShotType::SakuyaA | crate::game::ShotType::SakuyaB => 60_000.0,
                     _ => 100_000.0,
                 };
-                let penalty = ((state.cherry as f32) * cherry_mult).min(max_penalty) as i32;
+                let mut penalty = ((state.cherry as f32) * cherry_mult).min(max_penalty) as i32;
+                penalty -= penalty % 10;
                 state.cherry = (state.cherry - penalty).max(0);
                 state.cherry_plus = 0;
+                state.decrease_subrank(1600);
                 player.invuln_timer = 180;
                 self.cancel_all_bullets(state);
                 if let Ok(snd) = global_sound().lock() {
