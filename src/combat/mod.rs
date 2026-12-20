@@ -696,6 +696,9 @@ pub struct Enemy {
     pub is_survival_spellcard: bool,
     /// `Enemy::disableOOBDespawn` (`ECL_SET_DESPAWN_ON_OOB`, 137).
     pub disable_oob_despawn: bool,
+    /// `Enemy::isInBounds`: set once the enemy has entered the playfield;
+    /// OOB despawn only applies after that point.
+    pub is_in_bounds: bool,
     /// `Enemy::freezeEclDuringBombs` (`ECL_FREEZE_ECL_DURING_BOMB`, 161).
     pub freeze_ecl_during_bombs: bool,
     /// `Enemy::noStackRet` (`ECL_SET_NO_STACK_RET`, 130): sub calls do not push
@@ -1159,6 +1162,7 @@ impl CombatWorld {
             is_projectile: false,
             is_survival_spellcard: false,
             disable_oob_despawn: false,
+            is_in_bounds: false,
             freeze_ecl_during_bombs: false,
             no_stack_ret: false,
             laser_not_in_use: false,
@@ -5626,6 +5630,7 @@ impl CombatWorld {
             slots
         };
 
+        let enemy_framerate_mul = self.effective_framerate_multiplier;
         {
             // Borrow the ECL script without deep-cloning it every frame.
             let Self {
@@ -5687,16 +5692,26 @@ impl CombatWorld {
                 match e.move_mode {
                     MoveMode::Axis => {}
                     MoveMode::Polar => {
-                        e.angle =
-                            crate::core::zun_math::reduce_angle(e.angle + e.angular_vel);
-                        e.speed += e.accel;
+                        // `EclManager.cpp:2022-2038`.
+                        e.angle = crate::core::zun_math::reduce_angle(
+                            e.angle + enemy_framerate_mul * e.angular_vel,
+                        );
+                        e.speed += enemy_framerate_mul * e.accel;
                         e.vx = e.angle.cos() * e.speed;
                         e.vy = e.angle.sin() * e.speed;
+                        if e.move_interp_start_time > 0 {
+                            e.move_interp_timer -= 1;
+                            if e.move_interp_timer <= 0 {
+                                e.move_mode = MoveMode::Axis;
+                            }
+                        }
                     }
                     MoveMode::Orbit => {
-                        e.orbit_angle =
-                            crate::core::zun_math::reduce_angle(e.orbit_angle + e.orbit_angle_vel);
-                        e.orbit_radius += e.orbit_radial_vel;
+                        // `EclManager.cpp:2000-2020`.
+                        e.orbit_angle = crate::core::zun_math::reduce_angle(
+                            e.orbit_angle + enemy_framerate_mul * e.orbit_angle_vel,
+                        );
+                        e.orbit_radius += enemy_framerate_mul * e.orbit_radial_vel;
                         let tx = e.move_interp_start_pos[0]
                             + e.orbit_angle.cos() * e.orbit_radius;
                         let ty = e.move_interp_start_pos[1]
@@ -5739,12 +5754,14 @@ impl CombatWorld {
                 Self::update_enemy_effects(e);
                 let prev_x = e.x;
                 let prev_y = e.y;
+                // `Enemy::Move()` (`EnemyManager.hpp:75-93`) scales all enemy
+                // motion by `g_Supervisor.effectiveFramerateMultiplier`.
                 if e.mirror && e.move_mode != MoveMode::Interp {
-                    e.x -= e.vx;
+                    e.x -= e.vx * enemy_framerate_mul;
                 } else {
-                    e.x += e.vx;
+                    e.x += e.vx * enemy_framerate_mul;
                 }
-                e.y += e.vy;
+                e.y += e.vy * enemy_framerate_mul;
                 Self::clamp_pos(e);
                 e.delta_pos = [e.x - prev_x, e.y - prev_y, 0.0];
                 if e.trail_flags != 0 && e.trail_count > 0 {
@@ -5815,6 +5832,61 @@ impl CombatWorld {
                     }
                 }
 
+                // `EnemyManager.cpp:697-729`: sprite-size `IsInBounds` and OOB
+                // despawn. Enemies only despawn after they have entered the
+                // playfield at least once (`isInBounds`).
+                let sprite = mgr.and_then(|m| {
+                    let key = e
+                        .vm
+                        .sprite_anm_key
+                        .as_deref()
+                        .unwrap_or(e.vm.anm_key.as_str());
+                    m.get_sprite(key, e.vm.active_sprite_id)
+                });
+                let (sw, sh) = match sprite {
+                    Some(sp) => (sp.width, sp.height),
+                    None => {
+                        if mgr.is_some_and(|m| m.get(&e.vm.anm_key).is_some()) {
+                            e.has_no_collision = true;
+                        }
+                        (e.hitbox[0].max(1.0), e.hitbox[1].max(1.0))
+                    }
+                };
+                let head_in = crate::game::is_in_bounds(
+                    e.x - PLAYFIELD_X,
+                    e.y - PLAYFIELD_Y,
+                    sw,
+                    sh,
+                );
+                if !e.has_no_collision && !e.is_in_bounds && head_in {
+                    e.is_in_bounds = true;
+                }
+                let should_oob_despawn = if e.is_in_bounds && !e.disable_oob_despawn {
+                    if e.trail_flags == 0 {
+                        !head_in
+                    } else if !head_in {
+                        let count = e.trail_count.max(0) as usize;
+                        let tail_idx = count
+                            .saturating_sub(1)
+                            .min(e.enemy_history.len() - 1);
+                        let tail = e.enemy_history[tail_idx].pos;
+                        !crate::game::is_in_bounds(tail[0], tail[1], sw, sh)
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if should_oob_despawn {
+                    e.active = false;
+                    state.replay_event_flags |= crate::replay::replay_event::ENEMY_KILLED;
+                    if e.is_boss {
+                        out.boss_present = Some(false);
+                    }
+                    Self::reset_enemy_effects(e);
+                    continue;
+                }
+
                 // Enemy body contact damage (`Enemy::CheckBulletPlayerCollision`,
                 // `EnemyManager.cpp:576-595`). The hitbox is passed as full
                 // size; projectiles use size/0.7 for CheckGraze and size/1.5
@@ -5873,26 +5945,6 @@ impl CombatWorld {
                     }
                 }
 
-                let head_out = e.y > PLAYFIELD_Y + PLAYFIELD_H + 40.0
-                    || e.y < PLAYFIELD_Y - 80.0
-                    || e.x < PLAYFIELD_X - 64.0
-                    || e.x > PLAYFIELD_X + PLAYFIELD_W + 64.0;
-                let tail_out = if e.trail_flags != 0 && e.trail_count > 0 {
-                    let tail = e.enemy_history
-                        [(e.trail_count as usize - 1).min(e.enemy_history.len() - 1)]
-                    .pos;
-                    let tx = tail[0] + PLAYFIELD_X;
-                    let ty = tail[1] + PLAYFIELD_Y;
-                    ty > PLAYFIELD_Y + PLAYFIELD_H + 40.0
-                        || ty < PLAYFIELD_Y - 80.0
-                        || tx < PLAYFIELD_X - 64.0
-                        || tx > PLAYFIELD_X + PLAYFIELD_W + 64.0
-                } else {
-                    true
-                };
-                if !e.is_boss && !e.disable_oob_despawn && head_out && tail_out {
-                    e.active = false;
-                }
             }
         }
 
@@ -9773,23 +9825,34 @@ mod tests {
         let mut world = world_with_subs(vec![vec![]]);
         let mut stays = enemy_running(0);
         stays.disable_oob_despawn = true;
+        stays.is_in_bounds = true;
         stays.y = PLAYFIELD_Y + PLAYFIELD_H + 500.0;
         let mut dies = enemy_running(0);
+        dies.is_in_bounds = true;
         dies.y = PLAYFIELD_Y + PLAYFIELD_H + 500.0;
+        // An enemy that has never entered the playfield is not despawned.
+        let mut offscreen_spawn = enemy_running(0);
+        offscreen_spawn.y = PLAYFIELD_Y + PLAYFIELD_H + 500.0;
         world.enemies.push(stays);
         world.enemies.push(dies);
+        world.enemies.push(offscreen_spawn);
 
         let mut player = Player::new(ShotType::ReimuA);
         let mut state = GameState::default();
         world.update(&mut player, &mut state, false, false);
         assert_eq!(
             world.enemies.len(),
-            1,
-            "the default enemy despawns out of bounds and is removed"
+            2,
+            "the in-bounds enemy despawns out of bounds"
         );
         assert!(
             world.enemies[0].disable_oob_despawn && world.enemies[0].active,
             "ECL_SET_DESPAWN_ON_OOB(1) keeps the enemy alive"
+        );
+        assert!(!world.enemies[1].is_in_bounds);
+        assert_eq!(
+            state.replay_event_flags & crate::replay::replay_event::ENEMY_KILLED,
+            crate::replay::replay_event::ENEMY_KILLED
         );
     }
 
@@ -10869,5 +10932,42 @@ mod tests {
         assert_eq!(score, 2000);
         assert_eq!(world.items.len(), 1);
         assert_eq!(world.items[0].kind, ItemKind::Star);
+    }
+
+    #[test]
+    fn enemy_movement_scales_with_effective_framerate_multiplier() {
+        let mut world = world_with_subs(vec![vec![]]);
+        let mut e = enemy_running(0);
+        e.x = PLAYFIELD_X + 100.0;
+        e.y = PLAYFIELD_Y + 100.0;
+        e.move_mode = MoveMode::Axis;
+        e.vx = 2.0;
+        e.vy = -1.0;
+        world.enemies.push(e);
+        world.effective_framerate_multiplier = 2.0;
+        let mut player = Player::new(ShotType::ReimuA);
+        player.player_state = PlayerState::Alive;
+        player.x = 1000.0;
+        player.y = 1000.0;
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+        assert!((world.enemies[0].x - (PLAYFIELD_X + 104.0)).abs() < 1e-3);
+        assert!((world.enemies[0].y - (PLAYFIELD_Y + 98.0)).abs() < 1e-3);
+
+        // Polar angle/accel updates also scale (`EclManager.cpp:2022`).
+        let mut world = world_with_subs(vec![vec![]]);
+        let mut e = enemy_running(0);
+        e.x = PLAYFIELD_X + 100.0;
+        e.y = PLAYFIELD_Y + 100.0;
+        e.move_mode = MoveMode::Polar;
+        e.angle = 0.0;
+        e.speed = 1.0;
+        e.angular_vel = 0.5;
+        e.accel = 0.25;
+        world.enemies.push(e);
+        world.effective_framerate_multiplier = 2.0;
+        world.update(&mut player, &mut state, false, false);
+        assert!((world.enemies[0].angle - 1.0).abs() < 1e-4);
+        assert!((world.enemies[0].speed - 1.5).abs() < 1e-4);
     }
 }
