@@ -193,6 +193,8 @@ pub struct EnemyBullet {
     pub commands: [BulletCommand; 6],
     pub cmd_states: [BulletCmdState; 5],
     pub cur_cmd: usize,
+    /// `Bullet::soundIdx` (copied from `bulletProps.soundOverride`).
+    pub sound_idx: i32,
     /// `Bullet::exFlags` — currently active command bits.
     pub ex_flags: u32,
     /// `Bullet::moreFlags` — the pattern's `flags` argument.
@@ -601,7 +603,7 @@ pub enum LaserOp {
 /// Evaluated `EnemyBulletShooter` (`bulletProps` in the original): the
 /// parameters of the last bullet pattern, kept on the enemy so that
 /// `ECL_SET_SHOOT_INTERVAL` can re-fire it every N frames.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct BulletProps {
     pub bullet_type: i32,
     pub anm_entry: usize,
@@ -624,6 +626,32 @@ pub struct BulletProps {
     pub sound_override: i32,
     /// `EnemyBulletShooter::commands`, filled by `ECL_INIT_BULLET_CMD` (79).
     pub commands: [BulletCommand; 6],
+}
+
+impl Default for BulletProps {
+    fn default() -> Self {
+        Self {
+            bullet_type: 0,
+            anm_entry: 0,
+            sprite_offset: 0,
+            sprite_id: 0,
+            radius: 0.0,
+            color: 0,
+            count1: 0,
+            count2: 0,
+            speed1: 0.0,
+            speed2: 0.0,
+            angle1: 0.0,
+            angle2: 0.0,
+            aim_mode: 0,
+            flags: 0,
+            sound_idx: 0,
+            // `EnemyBulletShooter::EnemyBulletShooter()` sets only
+            // `soundOverride = -1` after zeroing the struct.
+            sound_override: -1,
+            commands: [BulletCommand::default(); 6],
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2323,7 +2351,7 @@ impl CombatWorld {
             // (and the sound set by `ECL_SET_BULLET_SOUND`) survive until the
             // enemy is re-initialised.
             sound_idx: prev_props.map_or(0, |p| p.sound_idx),
-            sound_override: prev_props.map_or(0, |p| p.sound_override),
+            sound_override: prev_props.map_or(-1, |p| p.sound_override),
             commands: prev_props.map_or([BulletCommand::default(); 6], |p| p.commands),
         };
         // The original keeps the evaluated props on the enemy so that
@@ -2342,9 +2370,17 @@ impl CombatWorld {
         );
     }
 
-    /// `Bullet::RunCommands`: activates at most one pending command (the
-    /// original `goto next` is only used for type `0x2000`).
-    fn run_bullet_commands(b: &mut EnemyBullet) {
+    fn play_bullet_sound(idx: i32) {
+        if idx >= 0
+            && let Ok(snd) = global_sound().lock()
+        {
+            snd.play_sfx(idx as usize);
+        }
+    }
+
+    /// `Bullet::RunCommands`: activates pending commands (`0x2000` continues
+    /// through `goto next` like the original).
+    fn run_bullet_commands(b: &mut EnemyBullet, framerate_mul: f32) {
         loop {
             if b.cur_cmd >= b.commands.len() {
                 return;
@@ -2368,13 +2404,17 @@ impl CombatWorld {
                 0x10 => {
                     b.ex_flags |= 0x10;
                     let angle = if cmd.angle > -990.0 { cmd.angle } else { b.angle };
+                    let mag = cmd.speed * framerate_mul;
                     b.cmd_states[1] = BulletCmdState {
                         speed: cmd.speed,
                         angle,
-                        vec: [angle.cos() * cmd.speed, angle.sin() * cmd.speed],
+                        vec: [angle.cos() * mag, angle.sin() * mag],
                         duration: cmd.duration,
                         ..Default::default()
                     };
+                    if b.cur_cmd != 0 && b.sound_idx >= 0 {
+                        Self::play_bullet_sound(b.sound_idx);
+                    }
                 }
                 0x20 => {
                     b.ex_flags |= 0x20;
@@ -2384,6 +2424,9 @@ impl CombatWorld {
                         duration: cmd.duration,
                         ..Default::default()
                     };
+                    if b.cur_cmd != 0 && b.sound_idx >= 0 {
+                        Self::play_bullet_sound(b.sound_idx);
+                    }
                 }
                 0x40 | 0x80 | 0x100 => {
                     b.ex_flags |= cmd.kind;
@@ -2404,6 +2447,8 @@ impl CombatWorld {
                 }
                 0x2000 => {
                     b.spawn_delay = cmd.duration;
+                    b.cur_cmd += 1;
+                    continue;
                 }
                 0x400 | 0x800 => {
                     b.ex_flags |= cmd.kind;
@@ -2426,15 +2471,22 @@ impl CombatWorld {
         }
     }
 
-    /// Per-frame command handlers from `BulletManager.cpp`.
-    fn update_bullet_commands(b: &mut EnemyBullet, player_x: f32, player_y: f32) {
+    /// Per-frame command handlers from `BulletManager.cpp` (`725-910`),
+    /// including the `effectiveFramerateMultiplier` scaling and loop sounds.
+    fn update_bullet_commands(
+        b: &mut EnemyBullet,
+        player_x: f32,
+        player_y: f32,
+        framerate_mul: f32,
+        mgr: Option<&AnmManager>,
+    ) {
         // 1: burst speed (the spawn "pop").
         if b.ex_flags & 1 != 0 {
             if b.cmd_states[0].timer <= 16 {
                 let boost = 5.0 - b.cmd_states[0].timer as f32 * 5.0 / 16.0;
-                let speed = b.speed + boost;
-                b.vx = b.angle.cos() * speed;
-                b.vy = b.angle.sin() * speed;
+                let mag = (boost + b.speed) * framerate_mul;
+                b.vx = b.angle.cos() * mag;
+                b.vy = b.angle.sin() * mag;
             } else {
                 b.ex_flags ^= 1;
             }
@@ -2446,8 +2498,8 @@ impl CombatWorld {
             if b.cmd_states[1].timer >= b.cmd_states[1].duration {
                 b.ex_flags &= !0x10;
             } else {
-                b.vx += b.cmd_states[1].vec[0];
-                b.vy += b.cmd_states[1].vec[1];
+                b.vx += b.cmd_states[1].vec[0] * framerate_mul;
+                b.vy += b.cmd_states[1].vec[1] * framerate_mul;
                 if b.vx.abs() > 0.0001 || b.vy.abs() > 0.0001 {
                     b.angle = b.vy.atan2(b.vx);
                 }
@@ -2460,10 +2512,13 @@ impl CombatWorld {
             if b.cmd_states[2].timer >= b.cmd_states[2].duration {
                 b.ex_flags &= !0x20;
             } else {
-                b.angle = crate::core::zun_math::reduce_angle(b.angle + b.cmd_states[2].angle);
-                b.speed += b.cmd_states[2].speed;
-                b.vx = b.angle.cos() * b.speed;
-                b.vy = b.angle.sin() * b.speed;
+                b.angle = crate::core::zun_math::reduce_angle(
+                    b.angle + b.cmd_states[2].angle * framerate_mul,
+                );
+                b.speed += b.cmd_states[2].speed * framerate_mul;
+                let mag = b.speed * framerate_mul;
+                b.vx = b.angle.cos() * mag;
+                b.vy = b.angle.sin() * mag;
             }
             b.cmd_states[2].timer += 1;
         }
@@ -2477,16 +2532,24 @@ impl CombatWorld {
             let duration = b.cmd_states[3].duration.max(1);
             let step_speed;
             if b.cmd_states[3].timer >= b.cmd_states[3].duration {
+                Self::play_bullet_sound(b.sound_idx);
                 b.cmd_states[3].min_times += 1;
                 if b.cmd_states[3].min_times >= b.cmd_states[3].max_times {
                     b.ex_flags &= !flag;
                 }
                 b.angle = match mode {
-                    0 => crate::core::zun_math::reduce_angle(b.angle + b.cmd_states[3].angle),
+                    0 => b.angle + b.cmd_states[3].angle,
                     1 => b.cmd_states[3].angle,
-                    _ => crate::core::zun_math::reduce_angle(
-                        (player_y - b.y).atan2(player_x - b.x) + b.cmd_states[3].angle,
-                    ),
+                    _ => {
+                        let dx = player_x - b.x;
+                        let dy = player_y - b.y;
+                        let aim = if dx == 0.0 && dy == 0.0 {
+                            std::f32::consts::FRAC_PI_2
+                        } else {
+                            dy.atan2(dx)
+                        };
+                        crate::core::zun_math::reduce_angle(aim + b.cmd_states[3].angle)
+                    }
                 };
                 b.speed = b.cmd_states[3].speed;
                 step_speed = b.speed;
@@ -2495,14 +2558,15 @@ impl CombatWorld {
                 step_speed =
                     b.speed - b.cmd_states[3].timer as f32 * b.speed / duration as f32;
             }
-            b.vx = b.angle.cos() * step_speed;
-            b.vy = b.angle.sin() * step_speed;
+            let mag = step_speed * framerate_mul;
+            b.vx = b.angle.cos() * mag;
+            b.vy = b.angle.sin() * mag;
             b.cmd_states[3].timer += 1;
         }
 
         // 0x400 / 0x800: bounce off the playfield walls.
         if b.ex_flags & 0xc00 != 0 {
-            Self::update_bullet_bounce(b);
+            Self::update_bullet_bounce(b, framerate_mul, mgr);
         }
     }
 
@@ -2605,18 +2669,28 @@ impl CombatWorld {
 
     /// `Bullet::UpdateBulletBounce`: reflects the angle when the bullet leaves
     /// the playfield, at most `maxTimes` times (`0x800` only bounces on x).
-    fn update_bullet_bounce(b: &mut EnemyBullet) {
-        // `GameManager::IsInBounds` is in playfield-local coordinates.
+    fn update_bullet_bounce(
+        b: &mut EnemyBullet,
+        framerate_mul: f32,
+        mgr: Option<&AnmManager>,
+    ) {
+        // `GameManager::IsInBounds` uses the active bullet sprite dimensions
+        // in playfield-local coordinates.
+        let (bw, bh) = mgr
+            .and_then(|m| m.get_entry_sprite("etama.anm", b.anm_entry, b.sprite_id))
+            .map_or((16.0, bullet_type_layout(b.bullet_type).2), |sp| {
+                (sp.width, sp.height)
+            });
         let x = b.x - PLAYFIELD_X;
         let y = b.y - PLAYFIELD_Y;
-        let half = b.radius.max(2.0);
-        let in_bounds = x - half >= 0.0
-            && x + half <= PLAYFIELD_W
-            && y - half >= 0.0
-            && y + half <= PLAYFIELD_H;
+        let in_bounds = bw / 2.0 + x >= 0.0
+            && x - bw / 2.0 <= PLAYFIELD_W
+            && bh / 2.0 + y >= 0.0
+            && y - bh / 2.0 <= PLAYFIELD_H;
         if in_bounds {
             return;
         }
+        Self::play_bullet_sound(b.sound_idx);
         if x < 0.0 || x >= PLAYFIELD_W {
             b.angle = crate::core::zun_math::reduce_angle(-b.angle - std::f32::consts::PI);
         }
@@ -2624,8 +2698,9 @@ impl CombatWorld {
             b.angle = -b.angle;
         }
         b.speed = b.cmd_states[4].speed;
-        b.vx = b.angle.cos() * b.speed;
-        b.vy = b.angle.sin() * b.speed;
+        let mag = b.speed * framerate_mul;
+        b.vx = b.angle.cos() * mag;
+        b.vy = b.angle.sin() * mag;
         b.cmd_states[4].duration += 1;
         if b.cmd_states[4].duration >= b.cmd_states[4].max_times {
             b.ex_flags &= !0xc00;
@@ -2724,11 +2799,12 @@ impl CombatWorld {
         b.spawn_vm = None;
         if b.despawn_vm.is_none() {
             let (_, _, _, _, donut_script) = Self::bullet_script_ids(b.bullet_type);
+            let base = bullet_type_layout(b.bullet_type).1;
             let props = BulletProps {
                 bullet_type: b.bullet_type,
                 anm_entry: b.anm_entry,
                 sprite_offset: b.sprite_offset,
-                sprite_id: b.base_sprite_id,
+                sprite_id: (base + b.sprite_offset).max(0),
                 ..BulletProps::default()
             };
             b.despawn_vm = Some(Self::make_bullet_effect_vm(mgr, &props, donut_script));
@@ -2906,13 +2982,14 @@ impl CombatWorld {
                     anm_entry: props.anm_entry,
                     sprite_offset: props.sprite_offset,
                     sprite_id: props.sprite_id,
-                    base_sprite_id: props.sprite_id,
+                    base_sprite_id: bullet_type_layout(props.bullet_type).1,
                     color: props.color,
                     grazed: false,
                     active: true,
                     commands: props.commands,
                     cmd_states: [BulletCmdState::default(); 5],
                     cur_cmd: 0,
+                    sound_idx: props.sound_override,
                     ex_flags: 0,
                     more_flags: props.flags,
                     timer2: 0,
@@ -2927,9 +3004,12 @@ impl CombatWorld {
                 };
                 // `SpawnSingleBullet` runs the command list right after the
                 // bullet is initialised.
-                Self::run_bullet_commands(&mut bullet);
+                Self::run_bullet_commands(&mut bullet, framerate_mul);
                 dest.push(bullet);
             }
+        }
+        if props.flags & 0x200 != 0 {
+            Self::play_bullet_sound(props.sound_idx);
         }
     }
 
@@ -3246,7 +3326,7 @@ impl CombatWorld {
             aim_mode,
             flags,
             sound_idx: 0,
-            sound_override: 0,
+            sound_override: -1,
             commands: [BulletCommand::default(); 6],
         }
     }
@@ -3676,7 +3756,7 @@ impl CombatWorld {
                     b.bullet_type = 5;
                     b.anm_entry = shard_entry;
                     b.sprite_id = (shard_base + b.sprite_offset).max(0);
-                    b.base_sprite_id = b.sprite_id;
+                    b.base_sprite_id = shard_base;
                 }
             }
         }
@@ -3742,7 +3822,7 @@ impl CombatWorld {
                 b.bullet_type = 5;
                 b.anm_entry = shard_entry;
                 b.sprite_id = (shard_base + b.sprite_offset).max(0);
-                b.base_sprite_id = b.sprite_id;
+                b.base_sprite_id = shard_base;
                 b.state2 = if hard_plus { (i as i32) + 1 } else { -1 };
             }
         }
@@ -6868,6 +6948,7 @@ impl CombatWorld {
         }
 
         // Update bullets, lasers, graze, and player hit detection
+        let bullet_framerate_mul = self.effective_framerate_multiplier;
         {
             let Self {
                 bullets,
@@ -6963,50 +7044,56 @@ impl CombatWorld {
                 }
                 // Per-bullet commands (`ECL_INIT_BULLET_CMD`): activate the next
                 // pending command, then run whichever handlers are active.
-                Self::run_bullet_commands(b);
-                Self::update_bullet_commands(b, player.x, player.y);
-                if b.spawn_delay > 0 {
+                Self::run_bullet_commands(b, bullet_framerate_mul);
+                Self::update_bullet_commands(
+                    b,
+                    player.x,
+                    player.y,
+                    bullet_framerate_mul,
+                    mgr,
+                );
+                if b.spawn_delay != 0 {
                     b.spawn_delay -= 1;
                 }
                 b.x += b.vx;
                 b.y += b.vy;
-                if b.spawn_delay > 0 {
-                    // `spawnDelay` bullets are inert: no bounds cull, no collision.
-                    b.timer2 += 1;
-                    continue;
-                }
-                // `GameManager::IsInBounds` (`GameManager.cpp:40-63`) uses the
-                // active bullet sprite's width/height in playfield-local
-                // coordinates. Normal bullets die as soon as they leave the
-                // bounds; bullets with active command bits (`exFlags & 0xdc0`)
-                // survive up to 128 OOB frames, and still run collisions while
-                // outside.
-                let (bw, bh) = mgr
-                    .and_then(|m| m.get_entry_sprite("etama.anm", b.anm_entry, b.sprite_id))
-                    .map_or((16.0, bullet_type_layout(b.bullet_type).2), |sp| {
-                        (sp.width, sp.height)
-                    });
-                let lx = b.x - PLAYFIELD_X;
-                let ly = b.y - PLAYFIELD_Y;
-                let in_bounds = !(bw / 2.0 + lx < 0.0
-                    || lx - bw / 2.0 > PLAYFIELD_W
-                    || bh / 2.0 + ly < 0.0
-                    || ly - bh / 2.0 > PLAYFIELD_H);
-                if !in_bounds {
-                    if b.ex_flags & 0xdc0 != 0 {
-                        b.out_of_bounds_time += 1;
-                        if b.out_of_bounds_time >= 128 {
+                // C++ (`BulletManager.cpp:996-1025`) only gates the bounds
+                // check on `spawnDelay`; graze/killbox still run while the
+                // delay is active.
+                if b.spawn_delay == 0 {
+                    // `GameManager::IsInBounds` (`GameManager.cpp:40-63`) uses
+                    // the active bullet sprite's width/height in playfield-local
+                    // coordinates. Normal bullets die as soon as they leave the
+                    // bounds; bullets with active command bits (`exFlags & 0xdc0`)
+                    // survive up to 128 OOB frames, and still run collisions while
+                    // outside.
+                    let (bw, bh) = mgr
+                        .and_then(|m| m.get_entry_sprite("etama.anm", b.anm_entry, b.sprite_id))
+                        .map_or((16.0, bullet_type_layout(b.bullet_type).2), |sp| {
+                            (sp.width, sp.height)
+                        });
+                    let lx = b.x - PLAYFIELD_X;
+                    let ly = b.y - PLAYFIELD_Y;
+                    let in_bounds = !(bw / 2.0 + lx < 0.0
+                        || lx - bw / 2.0 > PLAYFIELD_W
+                        || bh / 2.0 + ly < 0.0
+                        || ly - bh / 2.0 > PLAYFIELD_H);
+                    if !in_bounds {
+                        if b.ex_flags & 0xdc0 != 0 {
+                            b.out_of_bounds_time += 1;
+                            if b.out_of_bounds_time >= 128 {
+                                b.active = false;
+                                continue;
+                            }
+                        } else if b.out_of_bounds_time == 0 {
                             b.active = false;
                             continue;
+                        } else {
+                            b.out_of_bounds_time -= 1;
                         }
-                    } else if b.out_of_bounds_time == 0 {
-                        b.active = false;
-                        continue;
                     } else {
-                        b.out_of_bounds_time -= 1;
+                        b.out_of_bounds_time = 0;
                     }
-                } else {
-                    b.out_of_bounds_time = 0;
                 }
                 // `grazeSize` is the full box size (`4x4`, `6x6`, ...), not a
                 // radius: `Player::CheckGraze` / `CalcKillboxCollision` halve it.
@@ -8687,6 +8774,7 @@ mod tests {
             commands: [BulletCommand::default(); 6],
             cmd_states: [BulletCmdState::default(); 5],
             cur_cmd: 0,
+            sound_idx: -1,
             ex_flags: 0,
             more_flags: 0,
             timer2: 0,
@@ -9358,6 +9446,144 @@ mod tests {
     }
 
     #[test]
+    fn bullet_commands_scale_with_framerate_multiplier_and_follow_2000_chain() {
+        // `0x2000` sets spawnDelay and continues to the next command in the
+        // same RunCommands call (`goto next` in BulletManager.cpp:439-442).
+        let mut chained = make_test_bullet(0, 0, PLAYFIELD_X + 100.0, PLAYFIELD_Y + 100.0, 0.0, 1.0);
+        chained.more_flags = 0x2000 | 0x20;
+        chained.commands[0] = BulletCommand {
+            duration: 5,
+            kind: 0x2000,
+            ..Default::default()
+        };
+        chained.commands[1] = BulletCommand {
+            speed: 0.1,
+            angle: 0.2,
+            duration: 10,
+            kind: 0x20,
+            ..Default::default()
+        };
+        CombatWorld::run_bullet_commands(&mut chained, 1.0);
+        assert_eq!(chained.spawn_delay, 5);
+        assert_eq!(chained.cur_cmd, 2);
+        assert_ne!(chained.ex_flags & 0x20, 0, "0x20 activated after 0x2000");
+
+        // Burst speed 1: velocity is formed with `(boost + speed) * mul`.
+        let mut burst = make_test_bullet(0, 0, PLAYFIELD_X + 100.0, PLAYFIELD_Y + 100.0, 0.0, 2.0);
+        burst.ex_flags = 1;
+        burst.cmd_states[0].timer = 0;
+        CombatWorld::update_bullet_commands(&mut burst, 0.0, 0.0, 2.0, None);
+        assert!((burst.vx - 14.0).abs() < 1e-4);
+        assert_eq!(burst.cmd_states[0].timer, 1);
+
+        // Target velocity 0x10: `velocity += vec3 * mul`.
+        let mut target = make_test_bullet(0, 0, PLAYFIELD_X + 100.0, PLAYFIELD_Y + 100.0, 0.0, 1.0);
+        target.ex_flags = 0x10;
+        target.cmd_states[1] = BulletCmdState {
+            vec: [1.0, 0.0],
+            duration: 5,
+            ..Default::default()
+        };
+        CombatWorld::update_bullet_commands(&mut target, 0.0, 0.0, 2.0, None);
+        assert!((target.vx - 3.0).abs() < 1e-4, "1.0 initial + 1.0 * 2.0 accel");
+
+        // Target angle 0x20: angle/speed/velocity all scale by mul.
+        let mut angle = make_test_bullet(0, 0, PLAYFIELD_X + 100.0, PLAYFIELD_Y + 100.0, 0.0, 1.0);
+        angle.angle = 0.0;
+        angle.speed = 1.0;
+        angle.ex_flags = 0x20;
+        angle.cmd_states[2] = BulletCmdState {
+            speed: 0.25,
+            angle: 0.5,
+            duration: 5,
+            ..Default::default()
+        };
+        CombatWorld::update_bullet_commands(&mut angle, 0.0, 0.0, 2.0, None);
+        assert!((angle.angle - 1.0).abs() < 1e-5);
+        assert!((angle.speed - 1.5).abs() < 1e-5);
+        let expected_mag = 1.5 * 2.0;
+        assert!((angle.vx - 1.0f32.cos() * expected_mag).abs() < 1e-4);
+
+        // Relative direction change 0x40 with loop boundary & resume speed.
+        let mut turn = make_test_bullet(0, 0, PLAYFIELD_X + 100.0, PLAYFIELD_Y + 100.0, 0.0, 1.0);
+        turn.angle = 0.0;
+        turn.ex_flags = 0x40;
+        turn.cmd_states[3] = BulletCmdState {
+            angle: 0.5,
+            speed: 3.0,
+            duration: 4,
+            max_times: 1,
+            timer: 4,
+            ..Default::default()
+        };
+        CombatWorld::update_bullet_commands(&mut turn, 0.0, 0.0, 2.0, None);
+        assert_eq!(turn.angle, 0.5);
+        assert!((turn.vx - 0.5f32.cos() * 6.0).abs() < 1e-4);
+        assert_eq!(turn.ex_flags & 0x40, 0);
+        assert_eq!(turn.cmd_states[3].timer, 1);
+
+        // Bounce 0x800 uses sprite bounds and mul for reflected velocity.
+        let mut bounce = make_test_bullet(0, 0, PLAYFIELD_X + 395.0, PLAYFIELD_Y + 100.0, 0.0, 1.0);
+        bounce.angle = 0.0;
+        bounce.ex_flags = 0x800;
+        bounce.cmd_states[4] = BulletCmdState {
+            speed: 5.0,
+            max_times: 5,
+            ..Default::default()
+        };
+        CombatWorld::update_bullet_commands(&mut bounce, 0.0, 0.0, 2.0, None);
+        assert!((bounce.vx + 10.0).abs() < 1e-3);
+        assert_eq!(bounce.cmd_states[4].duration, 1);
+    }
+
+    #[test]
+    fn spawn_delay_gates_bounds_check_but_not_player_collision() {
+        let mut world = world_with_sub(vec![]);
+        let mut player = Player::new(ShotType::ReimuA);
+        player.player_state = PlayerState::Alive;
+        player.x = PLAYFIELD_X + 100.0;
+        player.y = PLAYFIELD_Y + 100.0;
+        let mut b = make_test_bullet(0, 0, player.x, player.y, 0.0, 0.0);
+        b.spawn_delay = 5;
+        b.timer2 = 18;
+        world.bullets.push(b);
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(world.bullets.len(), 1);
+        assert_eq!(
+            world.bullets[0].spawn_state,
+            BulletSpawnState::Despawn,
+            "killbox collision still runs while spawnDelay skips bounds culling"
+        );
+    }
+
+    #[test]
+    fn stop_bullet_movement_zeroes_velocity_and_uses_template_base_sprite() {
+        let mut world = world_with_sub(vec![]);
+        let b = make_test_bullet(
+            0,
+            2,
+            PLAYFIELD_X + 100.0,
+            PLAYFIELD_Y + 100.0,
+            0.0,
+            3.0,
+        );
+        assert_eq!(b.sprite_id, 2);
+        assert_eq!(b.base_sprite_id, 0);
+        world.bullets.push(b);
+        let mut player = Player::new(ShotType::ReimuA);
+        player.pending_stop_bullet_movement = true;
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+        let b = &world.bullets[0];
+        assert_eq!(b.vx, 0.0);
+        assert_eq!(b.vy, 0.0);
+        assert_eq!(b.speed, 0.0);
+        assert_eq!(b.sprite_offset, 0);
+        assert_eq!(b.sprite_id, 0, "StopBulletMovement uses baseSpriteIdx + 0");
+    }
+
+    #[test]
     fn bounce_command_reflects_the_bullet_off_the_wall() {
         // Command slot 0: type 0x800 (bounce on x), 5 bounces, resume speed 5.
         let init_cmd = ins(
@@ -9377,7 +9603,7 @@ mod tests {
 
         let mut player = Player::new(ShotType::ReimuA);
         let mut state = GameState::default();
-        for _ in 0..5 {
+        for _ in 0..8 {
             world.update(&mut player, &mut state, false, false);
         }
 
@@ -10703,13 +10929,14 @@ mod tests {
             anm_entry,
             sprite_offset,
             sprite_id,
-            base_sprite_id: sprite_id,
+            base_sprite_id: base,
             color: 0xffff_ffff,
             grazed: false,
             active: true,
             commands: [BulletCommand::default(); 6],
             cmd_states: [BulletCmdState::default(); 5],
             cur_cmd: 0,
+            sound_idx: -1,
             ex_flags: 0,
             more_flags: 0,
             timer2: 0,
