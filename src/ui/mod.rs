@@ -80,6 +80,12 @@ pub struct GuiHud {
     pub boss_bar_alpha: u32,
     pub boss_bar: f32,
     pub boss_bar_eased: f32,
+    /// `Gui::bossHealth[8]` (`ECL_SET_BOSS_HEALTH` segments).
+    pub boss_health: [f32; 8],
+    /// `Gui::bossHealthEased[8]`.
+    pub boss_health_eased: [f32; 8],
+    /// `Gui::bossColor[8]`.
+    pub boss_color: [u32; 8],
     /// `GuiImpl::bonusScore`.
     pub bonus_score: GuiFormattedText,
     /// `GuiImpl::statusPopup`.
@@ -122,6 +128,9 @@ impl GuiHud {
             boss_bar_alpha: 0,
             boss_bar: 0.0,
             boss_bar_eased: 0.0,
+            boss_health: [0.0; 8],
+            boss_health_eased: [0.0; 8],
+            boss_color: [0; 8],
             bonus_score: GuiFormattedText::default(),
             status_popup: GuiFormattedText::default(),
             spell_card_bonus: GuiFormattedText::default(),
@@ -167,6 +176,22 @@ impl GuiHud {
             display_arg: 1,
             timer: 0,
         };
+    }
+
+    /// `Gui::SetBossHealth` (`Gui.hpp:219-223`) plus `bossColor[idx]`.
+    pub fn set_boss_health(&mut self, idx: usize, eased: f32, health: f32, color: u32) {
+        if idx < 8 {
+            self.boss_health_eased[idx] = eased;
+            self.boss_health[idx] = health;
+            self.boss_color[idx] = color;
+        }
+    }
+
+    /// `EclManager.cpp:1700-1704`: `ECL_SET_LIFE` on boss 0 clears all
+    /// segmented health-bar entries.
+    pub fn clear_boss_health(&mut self) {
+        self.boss_health_eased = [0.0; 8];
+        self.boss_health = [0.0; 8];
     }
 
     /// `Gui::ActualAddedCallback`: initializes the 14 front UI VMs on a fresh
@@ -648,6 +673,22 @@ pub fn draw_hud(
             let c1 = (alpha << 24) | 0x00ff_ffff;
             let c2 = (alpha << 24) | 0x0020_2060;
             draw_colored_quad(64.0, 19.0, right, 23.0, c1, c1, c2, c2);
+        }
+        // `Gui.cpp:1845-1867`: per-phase health segments from
+        // `ECL_SET_BOSS_HEALTH` (139), drawn over the base bar.
+        for j in 0..8usize {
+            if hud.boss_health[j] == 0.0 {
+                continue;
+            }
+            if hud.boss_health_eased[j] >= hud.boss_bar_eased {
+                continue;
+            }
+            let segment_end = hud.boss_health[j].min(hud.boss_bar_eased);
+            let left = hud.boss_health_eased[j] * 320.0 + 64.0;
+            let seg_right = segment_end * 320.0 + 64.0;
+            let c1 = (alpha << 24) | (hud.boss_color[j] & 0x00ff_ffff);
+            let c2 = (alpha << 24) | (((hud.boss_color[j] as i32) >> 2 & 0x3f3f3f) as u32);
+            draw_colored_quad(left, 19.0, seg_right, 23.0, c1, c1, c2, c2);
         }
         let markers = state.boss_life_markers.max(0);
         if markers > 0 {
@@ -1185,5 +1226,21 @@ mod tests {
         assert_eq!(boss_name_sprite_id("Ran Yakumo"), Some(13));
         assert_eq!(boss_name_sprite_id("Yukari Yakumo"), Some(15));
         assert_eq!(boss_name_sprite_id("Unknown"), None);
+    }
+
+    #[test]
+    fn boss_health_segments_store_set_and_clear_like_gui_cpp() {
+        let mut hud = GuiHud::new();
+        hud.set_boss_health(0, 0.25, 0.5, 0x1122_3344);
+        hud.set_boss_health(7, 0.6, 0.8, 0xaabb_ccdd);
+        assert_eq!(hud.boss_health[0], 0.5);
+        assert_eq!(hud.boss_health_eased[0], 0.25);
+        assert_eq!(hud.boss_color[0], 0x1122_3344);
+        assert_eq!(hud.boss_health[7], 0.8);
+        // Out-of-range index is ignored instead of panicking.
+        hud.set_boss_health(8, 1.0, 1.0, 0);
+        hud.clear_boss_health();
+        assert_eq!(hud.boss_health, [0.0; 8]);
+        assert_eq!(hud.boss_health_eased, [0.0; 8]);
     }
 }

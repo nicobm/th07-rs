@@ -582,6 +582,24 @@ impl Supervisor {
                     {
                         self.gui.show_spellcard_bonus(score);
                     }
+                    if let Some(combat) = self.combat.as_mut() {
+                        let ops = std::mem::take(&mut combat.pending_boss_health_ops);
+                        for op in ops {
+                            match op {
+                                crate::combat::BossHealthOp::ClearSegments => {
+                                    self.gui.clear_boss_health();
+                                }
+                                crate::combat::BossHealthOp::Set {
+                                    idx,
+                                    eased,
+                                    health,
+                                    color,
+                                } => {
+                                    self.gui.set_boss_health(idx, eased, health, color);
+                                }
+                            }
+                        }
+                    }
                     let boss_present = self
                         .combat
                         .as_ref()

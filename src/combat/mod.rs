@@ -861,6 +861,23 @@ pub struct CombatWorld {
     pub pending_spellcard_begin: Option<(usize, String, Vec<u8>)>,
     /// Deferred `EclManager::EndSpellcard` CATK capture: `(idx, bonus score)`.
     pub pending_spellcard_capture: Option<(usize, i32)>,
+    /// Deferred `Gui::SetBossHealth` segment updates for the HUD.
+    pub pending_boss_health_ops: Vec<BossHealthOp>,
+}
+
+/// Deferred `Gui` boss-bar segment event produced by `ECL_SET_BOSS_HEALTH`
+/// (139) and the boss-id-0 reset in `ECL_SET_LIFE` (110).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BossHealthOp {
+    /// `ECL_SET_LIFE` on boss 0 clears `bossHealth`/`bossHealthEased[0..8]`.
+    ClearSegments,
+    /// `Gui::SetBossHealth(idx, eased, health)` plus `bossColor[idx]`.
+    Set {
+        idx: usize,
+        eased: f32,
+        health: f32,
+        color: u32,
+    },
 }
 
 /// Deferred `ECL_SPAWN_ENEMY_*` (92/93) spawn: sub id, screen position,
@@ -901,6 +918,8 @@ struct EclStepOutputs {
     /// `ECL_RUN_EX_INS` (121) / `ECL_SET_EX_INS` (122): deferred EX instruction
     /// calls `(enemy_id, table_index, args)`.
     ex_requests: Vec<(u32, u8, [i32; 8])>,
+    /// `ECL_SET_BOSS_HEALTH` (139) / boss-0 `ECL_SET_LIFE` (110) GUI updates.
+    boss_health_ops: Vec<BossHealthOp>,
 }
 
 /// Monotonic id source for `Enemy`, so deferred EX instruction calls can
@@ -992,6 +1011,7 @@ impl CombatWorld {
             pending_boss_marker_interrupt: None,
             pending_spellcard_begin: None,
             pending_spellcard_capture: None,
+            pending_boss_health_ops: Vec::new(),
         }
     }
 
@@ -1516,7 +1536,7 @@ impl CombatWorld {
     fn step_ecl_timeline(
         &mut self,
         msg_wait: bool,
-        shot_type: crate::game::ShotType,
+        state: &mut GameState,
         mgr: Option<&AnmManager>,
     ) {
         // Borrow the timelines out of `self.ecl` instead of deep-cloning the
@@ -1533,7 +1553,7 @@ impl CombatWorld {
             self.timeline_times.resize(tl_count, 0);
         }
         let boss_present = self.enemies.iter().any(|e| e.active && e.is_boss);
-        let character = match shot_type {
+        let character = match state.shot_type {
             crate::game::ShotType::ReimuA | crate::game::ShotType::ReimuB => 0,
             crate::game::ShotType::MarisaA | crate::game::ShotType::MarisaB => 1,
             crate::game::ShotType::SakuyaA | crate::game::ShotType::SakuyaB => 2,
@@ -1549,13 +1569,20 @@ impl CombatWorld {
 
             while idx < tl.len() {
                 let ins = &tl[idx];
-                if i32::from(ins.time) > time {
+                let ins_time = i32::from(ins.time);
+                if ins_time > time {
                     break;
+                }
+                if ins_time < time {
+                    // `EnemyManager.cpp:357-360`: later-than-current entries
+                    // wait; entries already in the past are skipped.
+                    idx += 1;
+                    continue;
                 }
                 match ins.opcode {
                     0..=7 => {
                         // `EnemyManager.cpp`: every timeline spawn is skipped
-                        // while a boss is present.
+                        // while a boss is present (`g_Gui.BossPresent()`).
                         if boss_present {
                             idx += 1;
                             continue;
@@ -1563,11 +1590,20 @@ impl CombatWorld {
                         let sub_id = ins.arg0.max(0) as usize;
                         let mut ex = ins.arg_f32(0);
                         let mut ey = ins.arg_f32(1);
-                        if ex <= -990.0 {
-                            ex = 32.0 + self.rng.get_random_f32_in_range(PLAYFIELD_W - 64.0);
-                        }
-                        if ey <= -990.0 {
-                            ey = 16.0 + self.rng.get_random_f32_in_range(120.0);
+                        // Opcodes 4..7 randomize off-screen sentinel coordinates
+                        // within `playerMovementAreaSize` (368x416) in local
+                        // playfield space; z is randomized too (consuming RNG)
+                        // even though this port does not store enemy z.
+                        if ins.opcode >= 4 {
+                            if ex <= -990.0 {
+                                ex = self.rng.get_random_f32_in_range(368.0);
+                            }
+                            if ey <= -990.0 {
+                                ey = self.rng.get_random_f32_in_range(416.0);
+                            }
+                            if ins.arg_f32(2) <= -990.0 {
+                                let _z = self.rng.get_random_f32_in_range(800.0);
+                            }
                         }
                         // `EnemyManager::SpawnEnemy`: negative life/score keep
                         // the template defaults (`life=1`, `score=100`), while
@@ -1620,6 +1656,10 @@ impl CombatWorld {
                         {
                             boss.run_interrupt = interrupt;
                         }
+                    }
+                    11 => {
+                        // `EnemyManager.cpp:345-347`: SetPower(arg0).
+                        state.power = i32::from(ins.arg0);
                     }
                     12 => {
                         // `EnemyManager.cpp`: hold timeline while bosses[arg0] is active.
@@ -5235,16 +5275,33 @@ impl CombatWorld {
                     e.death_cb_sub = Some((ins.arg_i32(0) & 0xff) as usize);
                 }
                 110 => {
-                    // `EclManager.cpp::ECL_SET_LIFE`: sets both `life` and `maxLife`.
+                    // `EclManager.cpp:1696-1706`: sets both `life` and
+                    // `maxLife`; boss 0 also clears the segmented health bar.
                     let life = resolve_i(e, 0, rng).max(1);
                     e.hp = life;
                     e.max_hp = life;
+                    if e.is_boss && e.boss_id == 0 {
+                        out.boss_health_ops.push(BossHealthOp::ClearSegments);
+                    }
                 }
                 139 => {
-                    // `EclManager.cpp::ECL_SET_BOSS_HEALTH`: sets GUI boss health
-                    // bar ratios (`bossIdx`, `val1 / maxLife`, `val2 / maxLife`)
-                    // without overwriting `enemy->life` / `enemy->maxLife`.
-                    let _boss_idx = resolve_i(e, 0, rng);
+                    // `EclManager.cpp:1707-1715`: `SetBossHealth(bossIdx,
+                    // arg1 / maxLife, arg2 / maxLife)` plus `bossColor[bossIdx]`
+                    // resolved through `GetFourthIntValue`.
+                    let boss_idx = resolve_i(e, 0, rng);
+                    let eased = resolve_i(e, 1, rng) as f32 / e.max_hp.max(1) as f32;
+                    let health = resolve_i(e, 2, rng) as f32 / e.max_hp.max(1) as f32;
+                    let color = resolve_i(e, 3, rng) as u32;
+                    if let Ok(idx) = usize::try_from(boss_idx)
+                        && idx < 8
+                    {
+                        out.boss_health_ops.push(BossHealthOp::Set {
+                            idx,
+                            eased,
+                            health,
+                            color,
+                        });
+                    }
                 }
                 112 => e.life_cb_thresholds[0] = resolve_i(e, 0, rng),
                 113 => e.life_cb_subs[0] = resolve_i(e, 0, rng).max(0),
@@ -5487,7 +5544,7 @@ impl CombatWorld {
             }
         }
 
-        self.step_ecl_timeline(msg_wait, state.shot_type, mgr);
+        self.step_ecl_timeline(msg_wait, state, mgr);
 
         // `ECL_GET_BOSS_INT` / `_FLOAT` (43/44) read another enemy's variables;
         // snapshot the bosses once per frame so the VM can consult them.
@@ -5526,7 +5583,10 @@ impl CombatWorld {
                 // `ECL_FREEZE_ECL_DURING_BOMB` (161): while a bomb runs the
                 // original skips this enemy's script, movement and collisions,
                 // undoing the timer increment it just did.
-                if e.freeze_ecl_during_bombs && player.bomb_timer > 0 {
+                if e.freeze_ecl_during_bombs
+                    && (player.bomb_timer > 0
+                        || player.player_state != crate::player::PlayerState::Alive)
+                {
                     e.timer -= 1;
                     continue;
                 }
@@ -5845,6 +5905,8 @@ impl CombatWorld {
         if let Some(marker_interrupt) = out.boss_marker_interrupt.take() {
             self.pending_boss_marker_interrupt = Some(marker_interrupt);
         }
+        self.pending_boss_health_ops
+            .extend(std::mem::take(&mut out.boss_health_ops));
         if out.remove_non_boss_enemies {
             // `ECL_REMOVE_ALL_ENEMIES` (94) -> `EnemyManager::RemoveAllEnemies`.
             self.remove_all_enemies(8000, 0);
@@ -9966,18 +10028,167 @@ mod tests {
         world.enemies.push(boss);
 
         // Opcode 10 must NOT set pending_msg.
-        world.step_ecl_timeline(false, ShotType::ReimuA, None);
+        let mut state = GameState::default();
+        world.step_ecl_timeline(false, &mut state, None);
         assert!(world.pending_msg.is_none());
         assert_eq!(world.enemies[0].run_interrupt, 2);
 
         // Opcode 12 holds the timeline while boss 0 is active.
-        world.step_ecl_timeline(false, ShotType::ReimuA, None);
+        world.step_ecl_timeline(false, &mut state, None);
         assert_eq!(world.timeline_idx, 1);
 
         // Once boss 0 is gone, opcode 12 advances past it.
         world.enemies[0].active = false;
-        world.step_ecl_timeline(false, ShotType::ReimuA, None);
+        world.step_ecl_timeline(false, &mut state, None);
         assert_eq!(world.timeline_idx, 2);
+    }
+
+    #[test]
+    fn timeline_opcode_11_sets_player_power_from_arg0() {
+        use crate::combat::ecl_parser::EclTimelineInstr;
+        let mut world = world_with_sub(vec![]);
+        if let Some(ecl) = world.ecl.as_mut() {
+            ecl.timelines.push(vec![EclTimelineInstr {
+                time: 0,
+                arg0: 128,
+                opcode: 11,
+                size: 8,
+                args: vec![],
+            }]);
+        }
+        let mut state = GameState::default();
+        assert_eq!(state.power, 0);
+        world.step_ecl_timeline(false, &mut state, None);
+        assert_eq!(state.power, 128);
+    }
+
+    #[test]
+    fn timeline_random_spawns_match_player_movement_area_and_consume_z_rng() {
+        use crate::combat::ecl_parser::EclTimelineInstr;
+        let mut world = world_with_sub(vec![]);
+        if let Some(ecl) = world.ecl.as_mut() {
+            ecl.timelines.push(vec![EclTimelineInstr {
+                time: 0,
+                arg0: 0,
+                opcode: 4,
+                size: 32,
+                args: [
+                    (-990.0f32).to_le_bytes(),
+                    (-990.0f32).to_le_bytes(),
+                    (-990.0f32).to_le_bytes(),
+                    1000i32.to_le_bytes(),
+                    0i32.to_le_bytes(),
+                    500i32.to_le_bytes(),
+                ]
+                .concat(),
+            }]);
+        }
+        let mut expected = world.rng;
+        let ex = expected.get_random_f32_in_range(368.0);
+        let ey = expected.get_random_f32_in_range(416.0);
+        let _ez = expected.get_random_f32_in_range(800.0);
+        let mut state = GameState::default();
+        world.step_ecl_timeline(false, &mut state, None);
+        assert_eq!(world.enemies.len(), 1);
+        let e = &world.enemies[0];
+        assert!((e.x - (PLAYFIELD_X + ex)).abs() < 1e-4);
+        assert!((e.y - (PLAYFIELD_Y + ey)).abs() < 1e-4);
+        assert_eq!(e.hp, 1000);
+        assert_eq!(e.score_value, 500);
+        assert_eq!(world.rng.seed, expected.seed);
+        assert_eq!(world.rng.generation_count, expected.generation_count);
+
+        // Opcodes 0..3 never randomize sentinel positions or consume RNG.
+        let mut fixed = world_with_sub(vec![]);
+        if let Some(ecl) = fixed.ecl.as_mut() {
+            ecl.timelines.push(vec![EclTimelineInstr {
+                time: 0,
+                arg0: 0,
+                opcode: 2,
+                size: 16,
+                args: [
+                    (-990.0f32).to_le_bytes(),
+                    (-990.0f32).to_le_bytes(),
+                ]
+                .concat(),
+            }]);
+        }
+        let before_seed = fixed.rng.seed;
+        let before_gen = fixed.rng.generation_count;
+        fixed.step_ecl_timeline(false, &mut state, None);
+        assert_eq!(fixed.rng.seed, before_seed);
+        assert_eq!(fixed.rng.generation_count, before_gen);
+        assert_eq!(fixed.enemies.len(), 1);
+        assert!(fixed.enemies[0].mirror);
+        assert!(fixed.enemies[0].x < PLAYFIELD_X);
+    }
+
+    #[test]
+    fn ecl_set_boss_health_emits_gui_segment_updates_and_set_life_clears() {
+        let mut boss = CombatWorld::make_enemy("stg1enm.anm", None, 0, 200.0, 100.0, 100, 0, 0);
+        boss.is_boss = true;
+        boss.boss_id = 0;
+        let mut state = GameState::new(Difficulty::Normal, ShotType::ReimuA, 1, false);
+        let mut rng = Rng::new(1);
+        let mut out = EclStepOutputs::default();
+        let ecl = EclFile {
+            sub_count: 1,
+            timeline_count: 0,
+            timelines: Vec::new(),
+            subs: vec![vec![
+                EclInstr {
+                    byte_offset: 0,
+                    time: 0,
+                    id: 110,
+                    size: 16,
+                    difficulty_mask: 0xff,
+                    param_mask: 0,
+                    args: 1000i32.to_le_bytes().to_vec(),
+                },
+                EclInstr {
+                    byte_offset: 16,
+                    time: 0,
+                    id: 139,
+                    size: 28,
+                    difficulty_mask: 0xff,
+                    param_mask: 0,
+                    args: [
+                        1i32.to_le_bytes(),
+                        250i32.to_le_bytes(),
+                        500i32.to_le_bytes(),
+                        0x00ab_cdefi32.to_le_bytes(),
+                    ]
+                    .concat(),
+                },
+            ]],
+        };
+        boss.sub_id = Some(0);
+        CombatWorld::run_enemy_ecl(
+            &mut boss,
+            &ecl,
+            "stg1enm.anm",
+            None,
+            200.0,
+            350.0,
+            &mut state,
+            &mut rng,
+            &mut out,
+            &[],
+        );
+        assert_eq!(boss.hp, 1000);
+        assert_eq!(boss.max_hp, 1000);
+        assert_eq!(
+            out.boss_health_ops,
+            vec![
+                BossHealthOp::ClearSegments,
+                BossHealthOp::Set {
+                    idx: 1,
+                    eased: 0.25,
+                    health: 0.5,
+                    color: 0x00ab_cdef,
+                },
+            ]
+        );
     }
 
     #[test]
@@ -10000,7 +10211,11 @@ mod tests {
                     args: vec![],
                 }]);
             }
-            world.step_ecl_timeline(false, shot, None);
+            let mut state = GameState {
+                shot_type: shot,
+                ..GameState::default()
+            };
+            world.step_ecl_timeline(false, &mut state, None);
             assert_eq!(world.pending_msg, Some(expected));
         }
     }
