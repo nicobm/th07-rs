@@ -1318,6 +1318,12 @@ impl AnmManager {
         self.draw_vm_screen_transformed(vm, x, y, vm.rotation[2], vm.scale, vm.color)
     }
 
+    /// `AnmManager::DrawNoRotation` (`AnmManager.cpp:986-1047`): identical to
+    /// `Draw` but ignores `vm->rotation.z`.
+    pub fn draw_vm_screen_no_rotation(&self, vm: &AnmVm, x: f32, y: f32) -> bool {
+        self.draw_vm_screen_transformed(vm, x, y, 0.0, vm.scale, vm.color)
+    }
+
     /// Draws an `AnmVm` at its current position/scale/rotation/color.
     pub fn draw_vm(&self, vm: &AnmVm) -> bool {
         self.draw_vm_screen_at(vm, vm.pos[0], vm.pos[1])

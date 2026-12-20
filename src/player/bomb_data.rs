@@ -538,7 +538,7 @@ fn bomb_reimu_a_calc(
     if bomb.timer == 0 {
         bomb.duration = 140;
         start_bomb_frame(bomb, player, state, mgr);
-        for projectile in &mut bomb.projectiles {
+        for projectile in bomb.projectiles.iter_mut().take(32) {
             projectile.state = 0;
         }
         let pos = player_local(player);
@@ -548,35 +548,33 @@ fn bomb_reimu_a_calc(
     }
     if (8..80).contains(&bomb.timer) && bomb.timer % 6 == 0 {
         let i = ((bomb.timer - 8) / 6) as usize;
-        if i < 8 {
-            let ppos = player_local(player);
-            let angle = if bomb.start_pos[0] < 192.0 {
-                i as f32 * TAU / 8.0 - FRAC_PI_2
-            } else {
-                -(i as f32) * TAU / 8.0 - FRAC_PI_2
-            };
-            let angle = reduce_angle_add(angle, 0.0);
-            {
-                let projectile = &mut bomb.projectiles[i];
-                projectile.state = 1;
-                projectile.speed = 15.0;
-                projectile.pos = ppos;
-                projectile.angle = angle;
-                projectile.counter = 0;
-                if let Some(region) = player.bomb_damage_regions.get_mut(i) {
-                    region.damage = 0;
-                }
-                for j in 0..4 {
-                    set_vm_script(
-                        &mut projectile.vms[j],
-                        &player.anm_key,
-                        133 + j as u32,
-                        mgr,
-                    );
-                }
+        let ppos = player_local(player);
+        let angle = if bomb.start_pos[0] < 192.0 {
+            i as f32 * TAU / 8.0 - FRAC_PI_2
+        } else {
+            -(i as f32) * TAU / 8.0 - FRAC_PI_2
+        };
+        let angle = reduce_angle_add(angle, 0.0);
+        {
+            let projectile = &mut bomb.projectiles[i];
+            projectile.state = 1;
+            projectile.speed = 15.0;
+            projectile.pos = ppos;
+            projectile.angle = angle;
+            projectile.counter = 0;
+            if let Some(region) = player.bomb_damage_regions.get_mut(i) {
+                region.damage = 0;
             }
-            play_sound(sfx::BOMB_REIMU_A);
+            for j in 0..4 {
+                set_vm_script(
+                    &mut projectile.vms[j],
+                    &player.anm_key,
+                    133 + j as u32,
+                    mgr,
+                );
+            }
         }
+        play_sound(sfx::BOMB_REIMU_A);
     }
     for i in 0..8 {
         let state_p = bomb.projectiles[i].state;
@@ -638,7 +636,7 @@ fn bomb_reimu_a_focus_calc(
     if bomb.timer == 0 {
         bomb.duration = 300;
         start_bomb_frame(bomb, player, state, mgr);
-        for projectile in &mut bomb.projectiles {
+        for projectile in bomb.projectiles.iter_mut().take(8) {
             projectile.state = 0;
         }
         let pos = player_local(player);
@@ -771,7 +769,7 @@ fn bomb_reimu_b_calc(
             set_cancel_rect(player, ppos, 384.0, 62.0, 6),
         ];
         for i in 0..4 {
-            tick_projectile_vms(&mut bomb.projectiles[i].vms, mgr);
+            tick_projectile_vms(&mut bomb.projectiles[i].vms[0..1], mgr);
             if bomb.timer % 2 != 0 {
                 let proj = &bomb.projectiles[i];
                 let vx = proj.vms[0].offset[0];
@@ -895,7 +893,7 @@ fn bomb_marisa_a_focus_calc(
     if bomb.timer == 0 {
         bomb.duration = 260;
         start_bomb_frame(bomb, player, state, mgr);
-        for projectile in &mut bomb.projectiles {
+        for projectile in bomb.projectiles.iter_mut().take(24) {
             projectile.state = 0;
         }
         player.horizontal_movement_speed_multiplier_during_bomb = 0.4;
@@ -918,7 +916,9 @@ fn bomb_marisa_a_focus_calc(
             let a = [angle2.cos() * 0.24, angle2.sin() * 0.24];
             let projectile = &mut bomb.projectiles[i];
             projectile.pos = ppos;
-            projectile.pos_history = [ppos; 32];
+            for slot in projectile.pos_history.iter_mut().take(8) {
+                *slot = ppos;
+            }
             projectile.state = 1;
             projectile.velocity = v;
             projectile.accel = a;
@@ -933,7 +933,7 @@ fn bomb_marisa_a_focus_calc(
         if bomb.projectiles[i].state == 0 {
             continue;
         }
-        for j in (1..32).rev() {
+        for j in (1..8).rev() {
             bomb.projectiles[i].pos_history[j] = bomb.projectiles[i].pos_history[j - 1];
         }
         bomb.projectiles[i].pos_history[0] = bomb.projectiles[i].pos;
@@ -1082,7 +1082,7 @@ fn bomb_sakuya_a_calc(
     if bomb.timer == 0 {
         bomb.duration = 160;
         start_bomb_frame(bomb, player, state, mgr);
-        for projectile in &mut bomb.projectiles {
+        for projectile in bomb.projectiles.iter_mut().take(96) {
             projectile.state = 0;
         }
         let pos = player_local(player);
@@ -1172,7 +1172,7 @@ fn bomb_sakuya_a_focus_calc(
     if bomb.timer == 0 {
         bomb.duration = 250;
         start_bomb_frame(bomb, player, state, mgr);
-        for projectile in &mut bomb.projectiles {
+        for projectile in bomb.projectiles.iter_mut().take(96) {
             projectile.state = 0;
         }
         player.horizontal_movement_speed_multiplier_during_bomb = 0.3;
@@ -1294,7 +1294,7 @@ fn bomb_sakuya_b_calc(
     if bomb.timer == 0 {
         bomb.duration = 160;
         start_bomb_frame(bomb, player, state, mgr);
-        for projectile in &mut bomb.projectiles {
+        for projectile in bomb.projectiles.iter_mut().take(4) {
             projectile.state = 0;
         }
         play_sound(sfx::BOMB_SAKUMARI);
@@ -1432,6 +1432,33 @@ fn draw_vm(
     anm.draw_vm_screen_at(&vm, PLAYFIELD_X + local_x, PLAYFIELD_Y + local_y);
 }
 
+/// `AnmManager::DrawNoRotation` at a playfield-local position.
+fn draw_vm_no_rotation(anm: &AnmManager, vm: &AnmVm, local_x: f32, local_y: f32) {
+    anm.draw_vm_screen_no_rotation(vm, PLAYFIELD_X + local_x, PLAYFIELD_Y + local_y);
+}
+
+/// `AnmVm` draw with an explicit rotation at **screen** coordinates (no
+/// playfield top-left offset). `BombSakuyaADraw` omits the arcade-region
+/// offset in the original, so its projectile VMs are drawn at raw local
+/// positions.
+fn draw_vm_screen_raw(
+    anm: &AnmManager,
+    vm: &AnmVm,
+    x: f32,
+    y: f32,
+    rotation_z: Option<f32>,
+    scale: Option<[f32; 2]>,
+) {
+    let mut vm = vm.clone();
+    if let Some(scale) = scale {
+        vm.scale = scale;
+    }
+    if let Some(rot) = rotation_z {
+        vm.rotation[2] = rot;
+    }
+    anm.draw_vm_screen_at(&vm, x, y);
+}
+
 impl ActiveBombState {
     /// Per-shot `BombData::Bomb*Draw` projectile drawing. Each original draw
     /// function begins with `BombData::DarkenViewport(player)`.
@@ -1445,13 +1472,11 @@ impl ActiveBombState {
                         continue;
                     }
                     for vm in &projectile.vms {
-                        draw_vm(
+                        draw_vm_no_rotation(
                             anm,
                             vm,
                             projectile.pos[0] + vm.offset[0],
                             projectile.pos[1] + vm.offset[1],
-                            None,
-                            None,
                         );
                     }
                 }
@@ -1463,13 +1488,11 @@ impl ActiveBombState {
                         continue;
                     }
                     for vm in &projectile.vms {
-                        draw_vm(
+                        draw_vm_no_rotation(
                             anm,
                             vm,
                             projectile.pos[0] + vm.offset[0],
                             projectile.pos[1] + vm.offset[1],
-                            None,
-                            None,
                         );
                     }
                 }
@@ -1477,16 +1500,15 @@ impl ActiveBombState {
             (ShotType::ReimuB, false) => {
                 for i in 0..4 {
                     let projectile = &self.projectiles[i];
-                    for vm in &projectile.vms {
-                        draw_vm(
-                            anm,
-                            vm,
-                            projectile.pos[0] + vm.offset[0],
-                            projectile.pos[1] + vm.offset[1],
-                            None,
-                            None,
-                        );
-                    }
+                    let vm = &projectile.vms[0];
+                    draw_vm(
+                        anm,
+                        vm,
+                        projectile.pos[0] + vm.offset[0],
+                        projectile.pos[1] + vm.offset[1],
+                        None,
+                        None,
+                    );
                 }
             }
             (ShotType::ReimuB, true) => {
@@ -1601,13 +1623,15 @@ impl ActiveBombState {
                         continue;
                     }
                     let vm = &projectile.vms[0];
-                    draw_vm(
+                    // `BombSakuyaADraw` forgets the arcade top-left offset
+                    // (`BombData.cpp:1324-1326`); preserve that original quirk.
+                    draw_vm_screen_raw(
                         anm,
                         vm,
                         projectile.pos[0],
                         projectile.pos[1],
-                        None,
                         Some(reduce_angle_add(projectile.angle, FRAC_PI_2)),
+                        None,
                     );
                 }
             }
@@ -1838,6 +1862,71 @@ mod tests {
         assert!(
             !player.is_bombing,
             "BombSakuyaBCalcFocus clears Player::isBombing"
+        );
+    }
+
+    #[test]
+    fn reimu_b_nonfocus_only_ticks_vms0_like_cpp() {
+        use crate::anm::LoadedAnm;
+        use std::collections::HashMap;
+        let mut mgr = crate::anm::AnmManager::new();
+        let mut scripts = HashMap::new();
+        for id in [0u32, 137, 138, 139, 140] {
+            scripts.insert(id, Vec::new());
+        }
+        mgr.loaded.insert(
+            "fake.anm".to_owned(),
+            LoadedAnm {
+                name: "fake.anm".to_owned(),
+                sprites: HashMap::new(),
+                scripts,
+                script_sprite_offsets: HashMap::new(),
+                entries: Vec::new(),
+                texture_ids: Vec::new(),
+            },
+        );
+        let (mut player, mut state) = test_player(ShotType::ReimuB);
+        player.anm_key = "fake.anm".to_owned();
+        let mut bomb =
+            ActiveBombState::start(ShotType::ReimuB, false, 0, 0, Difficulty::Normal, 192.0);
+        assert!(bomb.calc(&mut player, &mut state, Some(&mgr)));
+        assert!(bomb.calc(&mut player, &mut state, Some(&mgr)));
+        assert!(bomb.projectiles[0].vms[0].time > 0);
+        assert_eq!(
+            bomb.projectiles[0].vms[1].time, 0,
+            "BombReimuBCalc executes only projectiles[i].vms[0]"
+        );
+    }
+
+    #[test]
+    fn reimu_a_nonfocus_spawns_twelve_orb_slots_like_cpp() {
+        let (mut player, mut state) = test_player(ShotType::ReimuA);
+        let mut bomb =
+            ActiveBombState::start(ShotType::ReimuA, false, 0, 0, Difficulty::Normal, 192.0);
+        while bomb.timer < 79 {
+            assert!(bomb.calc(&mut player, &mut state, None));
+        }
+        // C++ loops 8..80 with %6 == 0 -> timers 12..78 produce 12
+        // iterations (indices 0..=11); only the first 8 slots are
+        // updated/drawn by the follow-up loop.
+        assert_eq!(bomb.projectiles[11].state, 1);
+    }
+
+    #[test]
+    fn marisa_a_focus_updates_only_eight_history_slots() {
+        let (mut player, mut state) = test_player(ShotType::MarisaA);
+        let mut bomb =
+            ActiveBombState::start(ShotType::MarisaA, true, 0, 0, Difficulty::Normal, 192.0);
+        while bomb.timer < 7 {
+            assert!(bomb.calc(&mut player, &mut state, None));
+        }
+        let p = &bomb.projectiles[1];
+        assert_eq!(p.state, 1);
+        assert_ne!(p.pos_history[0], [0.0, 0.0]);
+        assert_ne!(p.pos_history[7], [0.0, 0.0]);
+        assert_eq!(
+            p.pos_history[8], [0.0, 0.0],
+            "BombMarisaACalcFocus only copies/shifts posHistory[0..8]"
         );
     }
 
