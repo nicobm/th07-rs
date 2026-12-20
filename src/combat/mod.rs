@@ -4347,6 +4347,15 @@ impl CombatWorld {
             }
         }
 
+        // Exact port of `EnemyManager.cpp:625-633`: periodic rank increase
+        // while no dialogue script is active.
+        if !dialogue_active {
+            let timer_limit = (2400 - state.lives.max(0) * 240).max(1);
+            if self.timeline_time > 0 && self.timeline_time % timer_limit == 0 {
+                state.increase_subrank(100);
+            }
+        }
+
         self.step_ecl_timeline(dialogue_active, mgr);
 
         // Contact damage (`CheckBulletPlayerCollision` with the enemy hitbox)

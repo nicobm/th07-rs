@@ -4,6 +4,8 @@
 pub const CHERRY_PLUS_MAX: i32 = 50_000;
 /// Supernatural Border duration (`Player.cpp:2103`: `540` frames = 9 seconds).
 pub const BORDER_DURATION_FRAMES: i32 = 540;
+/// Maximum display score (`GameManager.cpp:227-230`: internal cap `999_999_999` × 10).
+pub const MAX_SCORE: u64 = 9_999_999_990;
 
 /// Official `g_RankArray[6][3]` (`GameManager.cpp:20-27`): `[default, min, max]`.
 pub const RANK_ARRAY: [[i32; 3]; 6] = [
@@ -204,7 +206,7 @@ impl GameState {
     }
 
     pub fn add_score(&mut self, pts: u64) {
-        self.score = self.score.saturating_add(pts);
+        self.score = self.score.saturating_add(pts).min(MAX_SCORE);
         if self.score > self.hi_score {
             self.hi_score = self.score;
         }
