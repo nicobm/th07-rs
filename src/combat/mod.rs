@@ -1016,6 +1016,93 @@ fn apply_enemy_damage_feedback(e: &mut Enemy, played_damage_sound: bool) {
     }
 }
 
+/// `EnemyManager.cpp:1042-1061` / `AnmManager::DrawInner`: hit flash replaces
+/// the RGB channels with `ff:80:c0` while preserving the current alpha.
+fn enemy_color2(e: &Enemy, color: u32) -> u32 {
+    if e.use_color2 {
+        (color & 0xff00_0000) | 0x00ff_80c0
+    } else {
+        color
+    }
+}
+
+/// `EnemyManager::ActualOnDraw` primary VM state:
+/// `primaryVm.pos = enemy->pos + primaryVm.offset`, rotation driven by
+/// `primaryVmAutoRotate` or the VM script, color with `useColor2` override.
+fn enemy_primary_draw_state(e: &Enemy) -> (f32, f32, f32, [f32; 2], u32) {
+    let rot = if e.vm_auto_rotate {
+        e.angle
+    } else {
+        e.vm.rotation[2]
+    };
+    (
+        e.x + e.vm.offset[0],
+        e.y + e.vm.offset[1],
+        rot,
+        e.vm.scale,
+        enemy_color2(e, e.vm.color),
+    )
+}
+
+/// `EnemyManager::ActualOnDraw` sub-VM state (`vms[0]`/`vms[1]`): only
+/// `AnmVm.autoRotate` substitutes `+enemy->angle` / `-enemy->angle`;
+/// otherwise the VM's own rotation.z is kept.
+fn enemy_sub_vm_draw_state(
+    e: &Enemy,
+    slot: usize,
+    vm: &AnmVm,
+) -> (f32, f32, f32, [f32; 2], u32) {
+    let rot = if vm.auto_rotate != 0 {
+        if slot == 0 { e.angle } else { -e.angle }
+    } else {
+        vm.rotation[2]
+    };
+    (
+        e.x + vm.offset[0],
+        e.y + vm.offset[1],
+        rot,
+        vm.scale,
+        vm.color,
+    )
+}
+
+/// `EnemyManager::ActualOnDraw` trail ghost scale (`trailFlags & 2` taper) and
+/// alpha fade (`trailFlags & 4`).
+fn enemy_trail_ghost_transform(
+    e: &Enemy,
+    node: usize,
+    count: usize,
+) -> ([f32; 2], u32) {
+    let j = node as f32;
+    let count_f = count.max(1) as f32;
+    let scale_x = if e.trail_flags & 2 != 0 {
+        e.vm.scale[0] - j * e.vm.scale[0] / count_f
+    } else {
+        e.vm.scale[0]
+    };
+    let base_color = e.vm.color;
+    let color = if e.trail_flags & 4 != 0 {
+        let base_alpha = (base_color >> 24) & 0xff;
+        let alpha = base_alpha.saturating_sub((base_alpha * node as u32) / count.max(1) as u32);
+        (base_color & 0x00ff_ffff) | (alpha << 24)
+    } else {
+        base_color
+    };
+    ([scale_x, e.vm.scale[1]], enemy_color2(e, color))
+}
+
+/// Ribbon trail vertex color (`EnemyManager.cpp:1313-1320`): uses
+/// `primaryVm.color` directly (not color2) and fades alpha for `flags & 4`.
+fn enemy_trail_ribbon_color(base_color: u32, fade: bool, node: usize, count: usize) -> u32 {
+    if fade {
+        let base_alpha = (base_color >> 24) & 0xff;
+        let alpha = base_alpha.saturating_sub((base_alpha * node as u32) / count.max(1) as u32);
+        (base_color & 0x00ff_ffff) | (alpha << 24)
+    } else {
+        base_color
+    }
+}
+
 impl CombatWorld {
     pub fn new(stage: i32) -> Self {
         let ecl_name = format!("ecldata{stage}.ecl");
@@ -7179,86 +7266,102 @@ impl CombatWorld {
             } else {
                 0
             };
-            // `trailFlags & 16` hides the head sprite; the trail ribbon is the
-            // visible body (drawn as sprite ghosts below).
-            if e.trail_flags & 16 == 0 && !e.invisible_on_bomb {
+            // `trailFlags & 16` hides the head sprite; the trail remains.
+            if e.trail_flags & 16 == 0 && !e.invisible_on_bomb && e.vm.visible {
+                let (x, y, rot, scale, color) = enemy_primary_draw_state(e);
                 let drew = anm_guard.as_ref().is_some_and(|anm| {
-                    let rot = if e.vm_auto_rotate { e.angle } else { 0.0 };
-                    let color = if e.use_color2 {
-                        (e.vm.color & 0xff00_0000) | 0x00ff_80c0
-                    } else {
-                        e.vm.color
-                    };
-                    anm.draw_sprite(
-                        &self.enm_anm,
-                        sp_id,
-                        e.x,
-                        e.y,
-                        e.vm.scale[0],
-                        e.vm.scale[1],
-                        rot,
-                        color,
-                        false,
-                    )
+                    anm.draw_vm_screen_transformed(&e.vm, x, y, rot, scale, color)
                 });
                 if !drew {
                     if e.is_boss {
-                        draw_solid_rect(e.x - 18.0, e.y - 22.0, 36.0, 44.0, 0xffff_77cc, false);
+                        draw_solid_rect(x - 18.0, y - 22.0, 36.0, 44.0, 0xffff_77cc, false);
                     } else {
-                        draw_solid_rect(e.x - 10.0, e.y - 10.0, 20.0, 20.0, 0xff77_bbff, false);
+                        draw_solid_rect(x - 10.0, y - 10.0, 20.0, 20.0, 0xff77_bbff, false);
                     }
                 }
             }
 
-            // `ECL_SET_TRAIL`: builds a continuous triangle-strip ribbon mesh
-            // from `enemy_history`, tapering toward the tail when `flags & 2`.
-            if e.trail_flags != 0 && e.trail_count > 1
-                && let Some(anm) = anm_guard.as_ref() {
-                    let step = e.trail_node_step.max(1) as usize;
-                    let limit = (e.trail_count as usize).min(e.enemy_history.len());
+            if e.trail_flags != 0 && e.trail_count > 1 {
+                let step = e.trail_node_step.max(1) as usize;
+                let limit = (e.trail_count.max(0) as usize).min(e.enemy_history.len());
+                if e.trail_flags & 8 == 0 {
+                    // `EnemyManager.cpp:1226-1254`: repeated primaryVm sprites
+                    // at each history node, starting at trailNodeStep.
+                    if let Some(anm) = anm_guard.as_ref() {
+                        let mut j = step;
+                        while j < limit {
+                            let p = e.enemy_history[j].pos;
+                            if p[0] >= -990.0 {
+                                let rot = if e.vm_auto_rotate {
+                                    e.enemy_history[j].angle
+                                } else {
+                                    e.vm.rotation[2]
+                                };
+                                let (scale, color) = enemy_trail_ghost_transform(e, j, limit);
+                                let _ = anm.draw_vm_screen_transformed(
+                                    &e.vm,
+                                    p[0] + PLAYFIELD_X + e.vm.offset[0],
+                                    p[1] + PLAYFIELD_Y + e.vm.offset[1],
+                                    rot,
+                                    scale,
+                                    color,
+                                );
+                            }
+                            j += step;
+                        }
+                    }
+                } else if let Some(anm) = anm_guard.as_ref() {
+                    // `EnemyManager.cpp:1255-1344`: continuous triangle-strip
+                    // ribbon mesh from enemy_history.
                     let base_hw = anm
                         .get_sprite(&self.enm_anm, sp_id)
                         .map_or(12.0, |sp| sp.width * 0.5 * e.vm.scale[0].abs());
-                    let mut nodes: Vec<[f32; 2]> = Vec::new();
+                    let mut nodes: Vec<(usize, [f32; 2])> = Vec::new();
                     let mut j = 0usize;
                     while j < limit {
                         let p = e.enemy_history[j].pos;
-                        if p[0] > -990.0 {
-                            nodes.push([p[0] + PLAYFIELD_X, p[1] + PLAYFIELD_Y]);
+                        if p[0] <= -990.0 {
+                            break;
                         }
+                        nodes.push((j, [p[0] + PLAYFIELD_X, p[1] + PLAYFIELD_Y]));
                         j += step;
                     }
                     let segs = nodes.len().saturating_sub(1);
                     if segs > 0 {
                         let taper = (e.trail_flags & 2) != 0;
+                        let fade = (e.trail_flags & 4) != 0;
                         let mut prev_left = [0.0f32; 2];
                         let mut prev_right = [0.0f32; 2];
                         for s in 0..segs {
-                            let a = nodes[s];
-                            let b = nodes[s + 1];
+                            let (n0, a) = nodes[s];
+                            let (_, b) = nodes[s + 1];
                             let dx = b[0] - a[0];
                             let dy = b[1] - a[1];
                             let len = (dx * dx + dy * dy).sqrt().max(1e-4);
                             let nx = -dy / len;
                             let ny = dx / len;
-                            let f0 = s as f32 / segs as f32;
-                            let f1 = (s + 1) as f32 / segs as f32;
+                            let f0 = n0 as f32 / limit.max(1) as f32;
+                            let f1 = nodes[s + 1].0 as f32 / limit.max(1) as f32;
                             let hw0 = if taper { base_hw * (1.0 - f0) } else { base_hw };
                             let hw1 = if taper { base_hw * (1.0 - f1) } else { base_hw };
                             let (l0, r0) = if s == 0 {
-                                ([a[0] - nx * hw0, a[1] - ny * hw0], [a[0] + nx * hw0, a[1] + ny * hw0])
+                                (
+                                    [a[0] - nx * hw0, a[1] - ny * hw0],
+                                    [a[0] + nx * hw0, a[1] + ny * hw0],
+                                )
                             } else {
                                 (prev_left, prev_right)
                             };
                             let l1 = [b[0] - nx * hw1, b[1] - ny * hw1];
                             let r1 = [b[0] + nx * hw1, b[1] + ny * hw1];
+                            let color = enemy_trail_ribbon_color(e.vm.color, fade, n0, limit);
                             let _ = anm.draw_sprite_ribbon_quad(
                                 &self.enm_anm,
                                 sp_id,
                                 [l0, r0, l1, r1],
                                 f0,
                                 f1,
-                                0xffff_ffff,
+                                color,
                                 false,
                             );
                             prev_left = l1;
@@ -7266,30 +7369,21 @@ impl CombatWorld {
                         }
                     }
                 }
+            }
 
-            // `ECL_SET_SUB_ANM` VMs: `vms[0]` rotates with the enemy, `vms[1]`
-            // counter-rotates (it is the mirror half of a two-part enemy).
+            // `ECL_SET_SUB_ANM` VMs: autoRotate mirrors `+enemy.angle` for
+            // slot 0 and `-enemy.angle` for slot 1; otherwise keep VM angle.
             for (slot, vm) in e.sub_vms.iter().enumerate() {
                 let Some(vm) = vm else { continue };
-                if vm.active_sprite_id < 0 {
+                if vm.active_sprite_id < 0 || !vm.visible {
                     continue;
                 }
-                let rot = if slot == 0 { e.angle } else { -e.angle };
+                let (x, y, rot, scale, color) = enemy_sub_vm_draw_state(e, slot, vm);
                 let drew = anm_guard.as_ref().is_some_and(|anm| {
-                    anm.draw_sprite(
-                        &self.enm_anm,
-                        vm.active_sprite_id,
-                        e.x,
-                        e.y,
-                        vm.scale[0],
-                        vm.scale[1],
-                        rot,
-                        vm.color,
-                        false,
-                    )
+                    anm.draw_vm_screen_transformed(vm, x, y, rot, scale, color)
                 });
                 if !drew {
-                    draw_solid_rect(e.x - 6.0, e.y - 6.0, 12.0, 12.0, 0xffff_aa66, true);
+                    draw_solid_rect(x - 6.0, y - 6.0, 12.0, 12.0, 0xffff_aa66, true);
                 }
             }
         }
@@ -11265,5 +11359,44 @@ mod tests {
         );
         assert_eq!(state.boss_life_markers, 5);
         assert_eq!(state.total_play_time, 1800);
+    }
+
+    #[test]
+    fn enemy_vm_and_trail_draw_state_honors_offsets_rotation_and_fade() {
+        let mut e = enemy_running(0);
+        e.x = PLAYFIELD_X + 100.0;
+        e.y = PLAYFIELD_Y + 200.0;
+        e.angle = 0.5;
+        e.vm.offset = [8.0, -4.0, 0.0];
+        e.vm.rotation[2] = 0.25;
+        e.vm.scale = [2.0, 3.0];
+        e.vm.color = 0x80aa_bbcc;
+        assert_eq!(
+            enemy_primary_draw_state(&e),
+            (e.x + 8.0, e.y - 4.0, 0.25, [2.0, 3.0], 0x80aa_bbcc)
+        );
+        e.vm_auto_rotate = true;
+        assert_eq!(enemy_primary_draw_state(&e).2, 0.5);
+        e.use_color2 = true;
+        assert_eq!(enemy_primary_draw_state(&e).4, 0x80ff_80c0);
+
+        // Sub-VM autoRotate uses +angle for slot 0 and -angle for slot 1.
+        let mut vm = AnmVm::with_script("stg1enm.anm", 3);
+        vm.offset = [1.0, 2.0, 0.0];
+        vm.rotation[2] = 0.75;
+        assert_eq!(enemy_sub_vm_draw_state(&e, 0, &vm).2, 0.75);
+        vm.auto_rotate = 1;
+        assert_eq!(enemy_sub_vm_draw_state(&e, 0, &vm).2, 0.5);
+        assert_eq!(enemy_sub_vm_draw_state(&e, 1, &vm).2, -0.5);
+        assert_eq!(enemy_sub_vm_draw_state(&e, 0, &vm).0, e.x + 1.0);
+
+        // Trail ghost taper/alpha and ribbon alpha math.
+        e.vm.color = 0x80ff_ffff;
+        e.trail_flags = 2 | 4;
+        let (scale, color) = enemy_trail_ghost_transform(&e, 8, 16);
+        assert_eq!(scale[0], 1.0);
+        assert_eq!((color >> 24) & 0xff, 0x40);
+        assert_eq!(enemy_trail_ribbon_color(0x80ff_ffff, true, 8, 16), 0x40ff_ffff);
+        assert_eq!(enemy_trail_ribbon_color(0x80ff_ffff, false, 8, 16), 0x80ff_ffff);
     }
 }

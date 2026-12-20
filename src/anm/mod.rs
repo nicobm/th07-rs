@@ -1201,26 +1201,35 @@ impl AnmManager {
         true
     }
 
-    /// Draws an `AnmVm` at `(x, y)` matching `AnmManager::Draw` /
-    /// `AnmManager::DrawNoRotation`: honours anchor bits, rotated corners and
-    /// `uvScrollPos`.
-    pub fn draw_vm_screen_at(&self, vm: &AnmVm, x: f32, y: f32) -> bool {
-        if !vm.visible || vm.active_sprite_id < 0 || (vm.color >> 24) == 0 {
+    /// Draws an `AnmVm` at `(x, y)` with explicit rotation/scale/color overrides
+    /// while preserving anchor bits, sprite selection, UV scroll, and additive
+    /// state (`AnmManager::Draw` / `DrawNoRotation`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_vm_screen_transformed(
+        &self,
+        vm: &AnmVm,
+        x: f32,
+        y: f32,
+        rot_z: f32,
+        scale: [f32; 2],
+        color: u32,
+    ) -> bool {
+        if !vm.visible || vm.active_sprite_id < 0 || (color >> 24) == 0 {
             return false;
         }
         let sprite_key = vm.sprite_anm_key.as_deref().unwrap_or(&vm.anm_key);
         let Some(sp) = self.get_sprite(sprite_key, vm.active_sprite_id) else {
             return false;
         };
-        let hw = sp.width * vm.scale[0] * 0.5;
-        let hh = sp.height * vm.scale[1] * 0.5;
+        let hw = sp.width * scale[0] * 0.5;
+        let hh = sp.height * scale[1] * 0.5;
         let u0 = sp.u0 + vm.uv_scroll[0];
         let v0 = sp.v0 + vm.uv_scroll[1];
         let u1 = sp.u1 + vm.uv_scroll[0];
         let v1 = sp.v1 + vm.uv_scroll[1];
         let uvs = [[u0, v0], [u1, v0], [u0, v1], [u1, v1]];
         let mut corners = [[0.0f32; 2]; 4];
-        if vm.rotation[2] == 0.0 {
+        if rot_z == 0.0 {
             let left = if vm.anchor & 1 == 0 { x - hw } else { x };
             let right = if vm.anchor & 1 == 0 { x + hw } else { x + hw * 2.0 };
             let top = if vm.anchor & 2 == 0 { y - hh } else { y };
@@ -1232,7 +1241,7 @@ impl AnmManager {
                 [right, bottom],
             ];
         } else {
-            let (sin_z, cos_z) = vm.rotation[2].sin_cos();
+            let (sin_z, cos_z) = rot_z.sin_cos();
             let local = [(-hw, -hh), (hw, -hh), (-hw, hh), (hw, hh)];
             for (i, (lx, ly)) in local.iter().enumerate() {
                 let mut px = lx * cos_z - ly * sin_z + x;
@@ -1246,8 +1255,15 @@ impl AnmManager {
                 corners[i] = [px, py];
             }
         }
-        draw_textured_quad_corners(sp.texture_id, corners, uvs, vm.color, vm.additive);
+        draw_textured_quad_corners(sp.texture_id, corners, uvs, color, vm.additive);
         true
+    }
+
+    /// Draws an `AnmVm` at `(x, y)` matching `AnmManager::Draw` /
+    /// `AnmManager::DrawNoRotation`: honours anchor bits, rotated corners and
+    /// `uvScrollPos`.
+    pub fn draw_vm_screen_at(&self, vm: &AnmVm, x: f32, y: f32) -> bool {
+        self.draw_vm_screen_transformed(vm, x, y, vm.rotation[2], vm.scale, vm.color)
     }
 
     /// Draws an `AnmVm` at its current position/scale/rotation/color.
