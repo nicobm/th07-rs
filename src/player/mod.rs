@@ -883,7 +883,7 @@ impl Player {
         }
 
         // `UpdateShots` then `UpdateFireBulletTimer`, matching `Player::OnUpdate`.
-        self.update_shots();
+        self.update_shots_with_msg_flag(msg_active);
         self.update_fire_bullet_timer(state.power);
         self.update_ui();
 
@@ -1971,6 +1971,37 @@ mod tests {
                     b.y
                 );
             }
+        }
+    }
+
+    #[test]
+    fn dialogue_clamps_persistent_orb_and_laser_shot_timers() {
+        for update_callback in [ShtUpdateFunc::OrbLaser, ShtUpdateFunc::PlayerLaser] {
+            let mut p = player_with_sht();
+            p.option_state = OptionState::Focused;
+            p.sht_header = None;
+            p.x = PLAYFIELD_X + 192.0;
+            p.y = PLAYFIELD_Y + 300.0;
+            p.options_position = [[p.x, p.y], [p.x, p.y]];
+            let mut b = PlayerBullet {
+                active: true,
+                bullet_state: 1,
+                update_callback,
+                timer_idx: 0,
+                option_id: 1,
+                hitbox_size: [12.0, 12.0],
+                timer: 0,
+                ..PlayerBullet::default()
+            };
+            b.uid = 7;
+            p.timers[0].timer = 100;
+            p.timers[0].bullet_uid = Some(7);
+            p.bullets.push(b);
+            p.update_shots_with_msg_flag(true);
+            assert_eq!(
+                p.timers[0].timer, 20,
+                "{update_callback:?} must clamp while dialogue is active"
+            );
         }
     }
 

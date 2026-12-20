@@ -577,12 +577,12 @@ impl Player {
         false
     }
 
-    fn update_orb_laser(&mut self, bullet: &mut PlayerBullet) -> bool {
+    fn update_orb_laser(&mut self, bullet: &mut PlayerBullet, msg_active: bool) -> bool {
         let idx = bullet.timer_idx.clamp(0, 2) as usize;
         if self.timers[idx].bullet_uid != Some(bullet.uid) && bullet.vm.stopped {
             bullet.vm.pending_interrupt = 1;
         }
-        if self.is_bomb_in_use() && self.timers[idx].timer > 20 {
+        if (msg_active || self.is_bomb_in_use()) && self.timers[idx].timer > 20 {
             self.timers[idx].timer = 20;
         }
         if self.timers[idx].timer <= 0 {
@@ -594,23 +594,27 @@ impl Player {
         if self.timers[idx].timer <= 70 && bullet.vm.stopped {
             bullet.vm.pending_interrupt = 1;
         }
+        // `Player.cpp:387-398`: position first; if the player is dead, exit
+        // before applying scale/hitbox updates.
         let oi = (bullet.option_id - 1).clamp(0, 1) as usize;
-        let local_y = self.options_position[oi][1] - PLAYFIELD_Y;
-        let local_x = self.options_position[oi][0] - PLAYFIELD_X + bullet.offset[0];
-        bullet.x = PLAYFIELD_X + local_x;
-        bullet.y = PLAYFIELD_Y + local_y;
+        bullet.x = self.options_position[oi][0] + bullet.offset[0];
+        bullet.y = self.options_position[oi][1] + bullet.offset[1];
+        if self.player_state == PlayerState::Dead {
+            return true;
+        }
+        let local_y = bullet.y - PLAYFIELD_Y;
         bullet.vm.scale[1] = local_y / 14.0;
         bullet.hitbox_size[1] = local_y;
         bullet.y = PLAYFIELD_Y + local_y / 2.0;
-        self.player_state == PlayerState::Dead
+        false
     }
 
-    fn update_player_laser(&mut self, bullet: &mut PlayerBullet) -> bool {
+    fn update_player_laser(&mut self, bullet: &mut PlayerBullet, msg_active: bool) -> bool {
         let idx = bullet.timer_idx.clamp(0, 2) as usize;
         if self.timers[idx].bullet_uid != Some(bullet.uid) && bullet.vm.stopped {
             bullet.vm.pending_interrupt = 1;
         }
-        if self.is_bomb_in_use() && self.timers[idx].timer > 20 {
+        if (msg_active || self.is_bomb_in_use()) && self.timers[idx].timer > 20 {
             self.timers[idx].timer = 20;
         }
         if self.timers[idx].timer <= 0 {
@@ -636,22 +640,38 @@ impl Player {
             bullet.pos_history[i] = bullet.pos_history[i - 1];
         }
         bullet.pos_history[0] = [bullet.x, bullet.y, 0.0];
+        if self.player_state == PlayerState::Dead {
+            return true;
+        }
 
         let local_y = self.y - PLAYFIELD_Y;
         bullet.x = self.x + bullet.offset[0];
         bullet.vm.scale[1] = (local_y + 64.0) / 14.0;
         bullet.hitbox_size[1] = local_y + 64.0;
         bullet.y = PLAYFIELD_Y + local_y / 2.0 - 32.0;
-        self.player_state == PlayerState::Dead
+        false
     }
 
     /// `Player::UpdateShots` (`Player.cpp:633-722`).
     pub fn update_shots(&mut self) {
-        let guard = crate::anm::global_anm().lock().ok();
-        self.update_shots_with_mgr(guard.as_deref());
+        self.update_shots_with_msg_flag(false);
     }
 
+    pub(crate) fn update_shots_with_msg_flag(&mut self, msg_active: bool) {
+        let guard = crate::anm::global_anm().lock().ok();
+        self.update_shots_with_mgr_msg(guard.as_deref(), msg_active);
+    }
+
+    #[cfg(test)]
     pub(crate) fn update_shots_with_mgr(&mut self, mgr: Option<&AnmManager>) {
+        self.update_shots_with_mgr_msg(mgr, false);
+    }
+
+    pub(crate) fn update_shots_with_mgr_msg(
+        &mut self,
+        mgr: Option<&AnmManager>,
+        msg_active: bool,
+    ) {
         if self.option_state != OptionState::Focused
             && let Some(uid) = self.timers[2].bullet_uid.take() {
                 for b in &mut self.bullets {
@@ -720,8 +740,8 @@ impl Player {
                     }
                     false
                 }
-                ShtUpdateFunc::OrbLaser => self.update_orb_laser(&mut bullet),
-                ShtUpdateFunc::PlayerLaser => self.update_player_laser(&mut bullet),
+                ShtUpdateFunc::OrbLaser => self.update_orb_laser(&mut bullet, msg_active),
+                ShtUpdateFunc::PlayerLaser => self.update_player_laser(&mut bullet, msg_active),
             };
             if terminate {
                 bullet.bullet_state = 0;
