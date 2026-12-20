@@ -16,11 +16,31 @@ pub use shots::{
 
 use crate::anm::{draw_solid_rect, global_anm};
 use crate::core::button;
-use crate::game::{GameState, ShotType};
+use crate::game::{GameState, ItemKind, ShotType};
 use crate::sound::{global_sound, sfx};
 use crate::ui::{PLAYFIELD_H, PLAYFIELD_W, PLAYFIELD_X, PLAYFIELD_Y};
 pub use stage::Stage;
 pub use std_parser::StdFile;
+
+/// `enum PlayerState` (`Player.hpp:15-22`).
+#[repr(i8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlayerState {
+    Alive = 0,
+    Spawning = 1,
+    Dead = 2,
+    Invulnerable = 3,
+    Border = 4,
+}
+
+/// `enum BorderState` (`Player.hpp:52-57`).
+#[repr(i8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BorderState {
+    None = 0,
+    Active = 1,
+    Ready = 2,
+}
 
 #[derive(Clone, Debug)]
 pub struct Player {
@@ -34,6 +54,22 @@ pub struct Player {
     pub active_bomb: Option<ActiveBombState>,
     pub deathbomb_timer: i32,
     pub anm_key: String,
+    pub player_state: PlayerState,
+    pub border_state: BorderState,
+    pub respawn_timer: i32,
+    pub border_invulnerability_time: i32,
+    pub bullet_grace_period: i32,
+    pub sprite_scale: [f32; 2],
+    pub sprite_color: u32,
+    pub sprite_blend: bool,
+    /// Deferred side effects consumed by `CombatWorld::update`.
+    pub pending_spawn_items: Vec<ItemKind>,
+    pub pending_activate_all_items: bool,
+    pub pending_remove_all_items: bool,
+    pub pending_clear_bullets: bool,
+    pub pending_break_border: bool,
+    pub pending_death_fx: bool,
+    pub pending_game_over: bool,
     pub sht_header: Option<ShtHeader>,
     pub sht: Option<ShtFile>,
     pub sht_focus: Option<ShtFile>,
@@ -87,6 +123,7 @@ impl Player {
         .ok()
         .and_then(|bytes| ShtFile::parse(&bytes).ok());
         let sht_header = sht.as_ref().map(|file| file.header.clone());
+        let respawn_timer = sht_header.as_ref().map_or(15, |h| h.initial_respawn_timer);
         let x = PLAYFIELD_X + PLAYFIELD_W * 0.5;
         let y = PLAYFIELD_Y + PLAYFIELD_H - 64.0;
 
@@ -101,6 +138,21 @@ impl Player {
             active_bomb: None,
             deathbomb_timer: 0,
             anm_key,
+            player_state: PlayerState::Spawning,
+            border_state: BorderState::None,
+            respawn_timer,
+            border_invulnerability_time: 0,
+            bullet_grace_period: 0,
+            sprite_scale: [3.0, 3.0],
+            sprite_color: 0xffff_ffff,
+            sprite_blend: false,
+            pending_spawn_items: Vec::new(),
+            pending_activate_all_items: false,
+            pending_remove_all_items: false,
+            pending_clear_bullets: false,
+            pending_break_border: false,
+            pending_death_fx: false,
+            pending_game_over: false,
             sht_header,
             sht,
             sht_focus,
@@ -147,15 +199,156 @@ impl Player {
         self.sakuya_target_position = [-999.0, -999.0];
         self.targeting_enemy = false;
         self.bomb_particle_time = 0;
+        self.player_state = PlayerState::Spawning;
+        self.border_state = BorderState::None;
+        self.respawn_timer = self
+            .sht_header
+            .as_ref()
+            .map_or(15, |h| h.initial_respawn_timer);
+        self.border_invulnerability_time = 0;
+        self.bullet_grace_period = 0;
+        self.invuln_timer = 120;
+        self.sprite_scale = [3.0, 3.0];
+        self.sprite_color = 0xffff_ffff;
+        self.sprite_blend = false;
+        self.pending_spawn_items.clear();
+        self.pending_activate_all_items = false;
+        self.pending_remove_all_items = false;
+        self.pending_clear_bullets = false;
+        self.pending_break_border = false;
+        self.pending_death_fx = false;
+        self.pending_game_over = false;
         for region in &mut self.bomb_damage_regions {
             *region = BombDamageRegion::default();
         }
         self.init_shot_state();
     }
 
-    pub fn update(&mut self, input: u16, prev_input: u16, state: &mut GameState) -> bool {
+    /// C++ collision checks call `Die()` only for `PLAYER_STATE_ALIVE` (and
+    /// `BreakBorder` for `PLAYER_STATE_BORDER`); invulnerable/dead/spawning
+    /// states ignore hits.
+    #[must_use]
+    pub fn can_be_hit(&self) -> bool {
+        matches!(self.player_state, PlayerState::Alive | PlayerState::Border)
+    }
+
+    #[must_use]
+    pub fn is_bombing(&self) -> bool {
+        self.active_bomb.is_some() || self.bomb_timer > 0
+    }
+
+    /// `Player::Die` (`Player.cpp:1220-1230`): sets the DEAD state and leaves
+    /// the respawn/death animation countdown to `update_death`.
+    pub fn die(&mut self) {
+        self.player_state = PlayerState::Dead;
+        self.invuln_timer = 0;
+        self.sprite_color = 0xffff_ffff;
+        self.pending_death_fx = true;
+    }
+
+    /// `Player::BreakBorder` (`Player.cpp:2130-2185`).
+    pub fn break_border(&mut self, state: &mut GameState, manual_bomb: bool) {
+        self.border_state = BorderState::None;
+        self.player_state = PlayerState::Invulnerable;
+        self.invuln_timer = 40;
+        self.border_invulnerability_time = 40;
+        state.border_timer = 0;
+        state.cherry_plus = 0;
+        self.pending_break_border = true;
+        if manual_bomb {
+            self.pending_remove_all_items = true;
+        }
+    }
+
+    fn sync_border_state(&mut self, state: &GameState) {
+        if state.border_timer > 0 {
+            if self.border_state == BorderState::None {
+                self.border_state = BorderState::Active;
+            }
+            if self.player_state == PlayerState::Alive && self.border_state == BorderState::Active {
+                self.player_state = PlayerState::Border;
+                self.invuln_timer = state.border_timer;
+            }
+        } else if self.border_state == BorderState::Active {
+            self.border_state = BorderState::None;
+            if self.player_state == PlayerState::Border {
+                self.player_state = PlayerState::Invulnerable;
+                self.invuln_timer = self.invuln_timer.max(40);
+                self.border_invulnerability_time = 40;
+            }
+        }
+    }
+
+    /// `Player::UpdateBorderAndBombState` (`Player.cpp:1667-1753`).
+    fn update_border_and_bomb_state(
+        &mut self,
+        input: u16,
+        prev_input: u16,
+        state: &mut GameState,
+    ) -> bool {
         let mut bomb_just_activated = false;
-        self.anim_tick += 1;
+        let bomb_pressed =
+            (input & button::TH_BUTTON_BOMB) != 0 && (prev_input & button::TH_BUTTON_BOMB) == 0;
+
+        if self.border_state != BorderState::None && !self.is_bombing() && bomb_pressed {
+            self.break_border(state, true);
+            return false;
+        }
+
+        if self.border_invulnerability_time != 0 {
+            self.border_invulnerability_time -= 1;
+        }
+        if self.is_bombing() {
+            if self.bomb_timer > 0 {
+                self.bomb_timer -= 1;
+            }
+            if let Some(bomb) = &mut self.active_bomb {
+                state.cherry = (state.cherry - bomb.cherry_drain_per_frame).max(0);
+                if !bomb.tick() {
+                    self.active_bomb = None;
+                }
+            }
+        } else {
+            self.bomb_timer = 0;
+            if bomb_pressed
+                && self.respawn_timer != 0
+                && state.bombs > 0
+                && self.border_invulnerability_time == 0
+            {
+                state.bombs -= 1;
+                state.decrease_subrank(200);
+                let bomb = ActiveBombState::start(
+                    state.shot_type,
+                    self.focused,
+                    state.cherry,
+                    0,
+                    state.difficulty,
+                    self.x - PLAYFIELD_X,
+                );
+                let invuln_frames = bomb.spec.invuln_frames;
+                let duration = bomb.spec.duration;
+                self.bomb_timer = duration;
+                self.active_bomb = Some(bomb);
+                self.player_state = PlayerState::Invulnerable;
+                self.invuln_timer = self.invuln_timer.max(invuln_frames);
+                let initial_respawn = self
+                    .sht_header
+                    .as_ref()
+                    .map_or(15, |h| h.initial_respawn_timer);
+                self.respawn_timer = (self.respawn_timer + 6).min(initial_respawn);
+                self.pending_remove_all_items = true;
+                bomb_just_activated = true;
+                if let Ok(snd) = global_sound().lock() {
+                    snd.play_sfx(sfx::BOMB);
+                }
+            }
+        }
+        bomb_just_activated
+    }
+
+    /// `Player::HandlePlayerInputs` movement/option/shoot-start portion
+    /// (`Player.cpp:1264-1420`).
+    fn handle_player_inputs(&mut self, input: u16, state: &GameState) {
         self.focused = (input & button::TH_BUTTON_FOCUS) != 0;
 
         let mut dx = 0.0f32;
@@ -201,46 +394,6 @@ impl Player {
         self.x = (self.x + dx * speed).clamp(PLAYFIELD_X + 12.0, PLAYFIELD_X + PLAYFIELD_W - 12.0);
         self.y = (self.y + dy * speed).clamp(PLAYFIELD_Y + 18.0, PLAYFIELD_Y + PLAYFIELD_H - 18.0);
 
-        if self.invuln_timer > 0 {
-            self.invuln_timer -= 1;
-        }
-        if self.bomb_timer > 0 {
-            self.bomb_timer -= 1;
-        }
-        if let Some(bomb) = &mut self.active_bomb {
-            state.cherry = (state.cherry - bomb.cherry_drain_per_frame).max(0);
-            if !bomb.tick() {
-                self.active_bomb = None;
-            }
-        }
-
-        // Bomb / Spellcard (K or X) using official `BombData.cpp` parameters.
-        let bomb_pressed =
-            (input & button::TH_BUTTON_BOMB) != 0 && (prev_input & button::TH_BUTTON_BOMB) == 0;
-        if bomb_pressed && self.bomb_timer == 0 && state.bombs > 0 {
-            state.bombs -= 1;
-            state.decrease_subrank(200);
-            let bomb = ActiveBombState::start(
-                state.shot_type,
-                self.focused,
-                state.cherry,
-                0,
-                state.difficulty,
-                self.x - PLAYFIELD_X,
-            );
-            self.bomb_timer = bomb.spec.duration;
-            self.invuln_timer = self.invuln_timer.max(bomb.spec.invuln_frames);
-            self.active_bomb = Some(bomb);
-            bomb_just_activated = true;
-            if let Ok(snd) = global_sound().lock() {
-                snd.play_sfx(sfx::BOMB);
-            }
-        }
-
-        // `UpdateBombProjectiles` clears all bomb damage-region widths every
-        // frame before `UpdateShots` (via PlayerLaser) repopulates them.
-        self.clear_bomb_damage_regions();
-
         // `HandlePlayerInputs`: option placement state machine.
         self.update_options(state);
 
@@ -269,6 +422,163 @@ impl Player {
         }
         if shoot_held {
             self.start_fire_bullet_timer();
+        }
+    }
+
+    /// `Player::UpdateDeath` (`Player.cpp:1756-1868`). Returns `true` when
+    /// `OnUpdate` must jump immediately to `Respawn()`.
+    fn update_death(&mut self, state: &mut GameState) -> bool {
+        if self.respawn_timer != 0 {
+            if self.border_state == BorderState::Active {
+                self.break_border(state, false);
+                return false;
+            }
+            self.respawn_timer -= 1;
+            if self.respawn_timer == 0 {
+                state.power_item_count_for_score = 0;
+                if state.lives > 0 {
+                    if state.power <= 16 {
+                        state.power = 0;
+                    } else {
+                        state.power -= 16;
+                    }
+                    self.pending_spawn_items.push(ItemKind::BigPower);
+                    for _ in 0..5 {
+                        self.pending_spawn_items.push(ItemKind::Power);
+                    }
+                    let cherry_mult = self
+                        .sht_header
+                        .as_ref()
+                        .map_or(1.0 / 3.0, |h| h.cherry_penalty_multiplier);
+                    let max_penalty = match self.shot_type {
+                        ShotType::SakuyaA | ShotType::SakuyaB => 60_000.0,
+                        _ => 100_000.0,
+                    };
+                    let mut penalty = ((state.cherry as f32) * cherry_mult).min(max_penalty) as i32;
+                    penalty -= penalty % 10;
+                    state.cherry = (state.cherry - penalty).max(0);
+                    self.pending_activate_all_items = true;
+                } else {
+                    state.power = 0;
+                    for _ in 0..5 {
+                        self.pending_spawn_items.push(ItemKind::FullPower);
+                    }
+                }
+                state.decrease_subrank(1600);
+            }
+        } else {
+            let invuln_scale = self.invuln_timer as f32 / 30.0;
+            self.sprite_scale = [1.0 - invuln_scale, 3.0 * invuln_scale + 1.0];
+            let alpha = (255.0 - self.invuln_timer as f32 * 255.0 / 30.0).clamp(0.0, 255.0)
+                as u32;
+            self.sprite_color = (alpha << 24) | 0x00ff_ffff;
+            self.sprite_blend = true;
+            if self.invuln_timer >= 30 {
+                self.player_state = PlayerState::Spawning;
+                self.x = PLAYFIELD_X + PLAYFIELD_W * 0.5;
+                self.y = PLAYFIELD_Y + PLAYFIELD_H - 64.0;
+                self.invuln_timer = 0;
+                self.sprite_scale = [3.0, 3.0];
+                if state.lives <= 0 {
+                    self.pending_game_over = true;
+                } else {
+                    state.lives -= 1;
+                    state.bombs = self.sht_header.as_ref().map_or(
+                        state.shot_type.initial_bombs(),
+                        |h| h.initial_bombs.round() as i32,
+                    );
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// `Player::Respawn` (`Player.cpp:1870-1894`).
+    fn respawn(&mut self) {
+        self.bullet_grace_period = 60;
+        let invuln_scale = 1.0 - self.invuln_timer as f32 / 30.0;
+        self.sprite_scale = [1.0 - invuln_scale, 2.0 * invuln_scale + 1.0];
+        self.sprite_blend = true;
+        let alpha = (self.invuln_timer.max(0) as u32 * 255 / 30).min(255);
+        self.sprite_color = (alpha << 24) | 0x00ff_ffff;
+        self.respawn_timer = 0;
+        if self.invuln_timer >= 30 {
+            self.player_state = PlayerState::Invulnerable;
+            self.sprite_scale = [1.0, 1.0];
+            self.sprite_color = 0xffff_ffff;
+            self.sprite_blend = false;
+            self.invuln_timer = 240;
+            self.respawn_timer = self
+                .sht_header
+                .as_ref()
+                .map_or(15, |h| h.initial_respawn_timer);
+        }
+    }
+
+    /// `Player::UpdateState` (`Player.cpp:1896-1970`).
+    fn update_state(&mut self, state: &mut GameState) {
+        if self.bullet_grace_period != 0 {
+            self.bullet_grace_period -= 1;
+            self.pending_clear_bullets = true;
+        }
+        match self.player_state {
+            PlayerState::Invulnerable => {
+                self.invuln_timer -= 1;
+                if self.invuln_timer <= 0 {
+                    self.player_state = PlayerState::Alive;
+                    self.invuln_timer = 0;
+                    self.sprite_color = 0xffff_ffff;
+                    self.sprite_scale = [1.0, 1.0];
+                    self.sprite_blend = false;
+                } else if self.invuln_timer % 8 < 2 {
+                    self.sprite_color = 0xff40_4040;
+                } else {
+                    self.sprite_color = 0xffff_ffff;
+                }
+            }
+            PlayerState::Border => {
+                self.invuln_timer = state.border_timer;
+                if state.border_timer % 4 < 2 {
+                    self.sprite_color = 0xffff_0000;
+                } else {
+                    self.sprite_color = 0xffff_ffff;
+                }
+            }
+            _ => {
+                self.invuln_timer += 1;
+                if self.player_state == PlayerState::Alive {
+                    self.sprite_color = 0xffff_ffff;
+                    self.sprite_scale = [1.0, 1.0];
+                    self.sprite_blend = false;
+                }
+            }
+        }
+    }
+
+    pub fn update(&mut self, input: u16, prev_input: u16, state: &mut GameState) -> bool {
+        self.anim_tick += 1;
+        self.sync_border_state(state);
+
+        // `UpdateBombProjectiles` clears all bomb damage-region widths every
+        // frame before `UpdateShots` (via PlayerLaser) repopulates them.
+        self.clear_bomb_damage_regions();
+
+        let bomb_just_activated = self.update_border_and_bomb_state(input, prev_input, state);
+
+        if self.player_state == PlayerState::Dead && self.update_death(state) {
+            self.respawn();
+        }
+        if self.player_state == PlayerState::Spawning {
+            self.respawn();
+        }
+        self.update_state(state);
+
+        if !matches!(
+            self.player_state,
+            PlayerState::Dead | PlayerState::Spawning
+        ) {
+            self.handle_player_inputs(input, state);
         }
 
         // `UpdateShots` then `UpdateFireBulletTimer`, matching `Player::OnUpdate`.
@@ -578,8 +888,10 @@ impl Player {
             }
         }
 
-        // Player sprite from `player00/01/02.anm` (0..3 idle, 4..7 left, 11..14 right)
-        if self.invuln_timer == 0 || (self.invuln_timer / 4) % 2 == 0 {
+        // Player sprite from `player00/01/02.anm` (0..3 idle, 4..7 left, 11..14 right),
+        // using the `playerSprite` scale/color/blend updated by
+        // `UpdateDeath`/`Respawn`/`UpdateState`.
+        {
             let anim_frame = (self.anim_tick / 5) % 4;
             let sprite_id = match self.move_dir {
                 -1 => 4 + anim_frame,
@@ -587,9 +899,23 @@ impl Player {
                 _ => anim_frame,
             };
             let drew_player = anm_guard.as_ref().is_some_and(|anm| {
-                anm.draw_sprite(&self.anm_key, sprite_id, self.x, self.y, 1.0, 1.0, 0.0, 0xffff_ffff, false)
+                anm.draw_sprite(
+                    &self.anm_key,
+                    sprite_id,
+                    self.x,
+                    self.y,
+                    self.sprite_scale[0],
+                    self.sprite_scale[1],
+                    0.0,
+                    self.sprite_color,
+                    self.sprite_blend,
+                )
             });
-            if !drew_player {
+            if !drew_player
+                && (self.sprite_color >> 24) > 0
+                && self.sprite_scale[0].abs() > 0.05
+                && self.sprite_scale[1].abs() > 0.05
+            {
                 let body_col = match state.shot_type {
                     ShotType::ReimuA | ShotType::ReimuB => 0xffee_3344,
                     ShotType::MarisaA | ShotType::MarisaB => 0xffff_dd44,
@@ -601,7 +927,12 @@ impl Player {
 
         // Player options (`OPTION_HIDDEN` hides them): positions and spread
         // come from `HandlePlayerInputs` (`optionsPosition[0..1]`).
-        if self.option_state != OptionState::Hidden {
+        if self.option_state != OptionState::Hidden
+            && matches!(
+                self.player_state,
+                PlayerState::Alive | PlayerState::Border | PlayerState::Invulnerable
+            )
+        {
             let opt_rot = frame as f32 * 0.08;
             for (i, pos) in self.options_position.iter().enumerate() {
                 let ox = pos[0].clamp(PLAYFIELD_X + 6.0, PLAYFIELD_X + PLAYFIELD_W - 6.0);
@@ -619,7 +950,12 @@ impl Player {
         }
 
         // TH07 signature visible focus hitbox!
-        if self.focused {
+        if self.focused
+            && !matches!(
+                self.player_state,
+                PlayerState::Dead | PlayerState::Spawning
+            )
+        {
             let rot = frame as f32 * 0.06;
             let drew_hb = anm_guard.as_ref().is_some_and(|anm| {
                 anm.draw_entry_sprite("etama.anm", 1, 22, self.x, self.y, 0.55, 0.55, rot, 0xddff_ffff, true)
@@ -867,6 +1203,107 @@ mod tests {
             &mut hit_by_bomb,
         );
         assert_eq!(dmg2, 6);
+    }
+
+    #[test]
+    fn player_death_and_respawn_timers_match_cpp() {
+        let mut p = player_with_sht();
+        let mut st = GameState {
+            power: 32,
+            ..GameState::default()
+        };
+        p.player_state = PlayerState::Alive;
+        p.invuln_timer = 0;
+        p.respawn_timer = 15;
+        p.die();
+        assert_eq!(p.player_state, PlayerState::Dead);
+        assert!(p.pending_death_fx);
+
+        // 15-frame respawnTimer countdown, then penalty items/cherry.
+        for _ in 0..15 {
+            p.update(0, 0, &mut st);
+        }
+        assert_eq!(st.power, 16);
+        assert_eq!(p.pending_spawn_items.len(), 6);
+        assert_eq!(p.pending_spawn_items[0], ItemKind::BigPower);
+        assert!(p.pending_activate_all_items);
+        assert_eq!(p.respawn_timer, 0);
+
+        // The remaining death animation reaches invulnTimer 30, transitions to
+        // SPAWNING, spends one life and resets bombs.
+        let mut guard = 0;
+        while p.player_state == PlayerState::Dead && guard < 100 {
+            p.update(0, 0, &mut st);
+            guard += 1;
+        }
+        assert_eq!(p.player_state, PlayerState::Spawning);
+        assert_eq!(st.lives, 1);
+        assert_eq!(st.bombs, p.sht_header.as_ref().map_or(0, |h| h.initial_bombs.round() as i32));
+
+        // Spawning animates for 30 frames, then becomes 240-frame invulnerable.
+        guard = 0;
+        while p.player_state == PlayerState::Spawning && guard < 100 {
+            p.update(0, 0, &mut st);
+            guard += 1;
+        }
+        assert_eq!(p.player_state, PlayerState::Invulnerable);
+        assert_eq!(p.invuln_timer, 239);
+        assert_eq!(p.bullet_grace_period, 59);
+
+        for _ in 0..239 {
+            p.update(0, 0, &mut st);
+        }
+        assert_eq!(p.player_state, PlayerState::Alive);
+        assert_eq!(p.invuln_timer, 0);
+        assert!(p.can_be_hit());
+    }
+
+    #[test]
+    fn bomb_activation_sets_invulnerable_and_removes_items() {
+        let mut p = player_with_sht();
+        let mut st = GameState {
+            bombs: 3,
+            ..GameState::default()
+        };
+        p.player_state = PlayerState::Alive;
+        p.invuln_timer = 0;
+        p.respawn_timer = 15;
+        let activated = p.update(button::TH_BUTTON_BOMB, 0, &mut st);
+        assert!(activated);
+        assert_eq!(st.bombs, 2);
+        assert!(p.active_bomb.is_some());
+        assert_eq!(p.player_state, PlayerState::Invulnerable);
+        assert!(p.pending_remove_all_items);
+        assert_eq!(p.bomb_timer, BombSpec::for_shot(ShotType::ReimuA, false).duration);
+
+        for _ in 0..139 {
+            p.update(0, 0, &mut st);
+        }
+        assert!(p.active_bomb.is_some());
+        p.update(0, 0, &mut st);
+        assert!(p.active_bomb.is_none());
+        assert_eq!(p.bomb_timer, 0);
+    }
+
+    #[test]
+    fn break_border_sets_invulnerability_and_pending_cancel() {
+        let mut p = player_with_sht();
+        let mut st = GameState {
+            border_timer: 200,
+            cherry_plus: 1234,
+            ..GameState::default()
+        };
+        p.player_state = PlayerState::Border;
+        p.border_state = BorderState::Active;
+        p.break_border(&mut st, true);
+        assert_eq!(p.border_state, BorderState::None);
+        assert_eq!(p.player_state, PlayerState::Invulnerable);
+        assert_eq!(p.invuln_timer, 40);
+        assert_eq!(p.border_invulnerability_time, 40);
+        assert_eq!(st.border_timer, 0);
+        assert_eq!(st.cherry_plus, 0);
+        assert!(p.pending_break_border);
+        assert!(p.pending_remove_all_items);
     }
 
     #[test]

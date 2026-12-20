@@ -10,7 +10,7 @@ pub mod item_manager;
 use crate::anm::{draw_solid_rect, global_anm, AnmManager, AnmVm};
 use crate::core::Rng;
 use crate::game::{GameState, Item, ItemKind, ItemState};
-use crate::player::Player;
+use crate::player::{BorderState, Player, PlayerState};
 use crate::sound::{global_sound, sfx};
 use crate::ui::{PLAYFIELD_H, PLAYFIELD_W, PLAYFIELD_X, PLAYFIELD_Y};
 pub use ecl_parser::EclFile;
@@ -1185,13 +1185,13 @@ impl CombatWorld {
     }
 
     /// `BulletManager::RemoveAllBullets(ITEM_STATE_AUTOCOLLECT)`: every active
-    /// bullet becomes an auto-collecting point-bullet item, and lasers spawn
-    /// point bullets every 32 px along the beam.
-    pub fn cancel_all_bullets(&mut self, _state: &mut GameState) {
+    /// bullet becomes an auto-collecting item, and lasers spawn items every
+    /// 32 px along the beam.
+    pub fn cancel_all_bullets_as(&mut self, kind: ItemKind, _state: &mut GameState) {
         let mut spawned = Vec::new();
         for b in &self.bullets {
             if b.active {
-                spawned.push(Self::make_auto_item(ItemKind::PointBullet, b.x, b.y));
+                spawned.push(Self::make_auto_item(kind, b.x, b.y));
             }
         }
         for l in &self.lasers {
@@ -1202,7 +1202,7 @@ impl CombatWorld {
             let mut offset = l.start_offset;
             while l.end_offset > offset {
                 spawned.push(Self::make_auto_item(
-                    ItemKind::PointBullet,
+                    kind,
                     l.x + cosine * offset,
                     l.y + sine * offset,
                 ));
@@ -1212,6 +1212,78 @@ impl CombatWorld {
         self.bullets.clear();
         self.lasers.clear();
         self.items.extend(spawned);
+    }
+
+    pub fn cancel_all_bullets(&mut self, state: &mut GameState) {
+        self.cancel_all_bullets_as(ItemKind::PointBullet, state);
+    }
+
+    /// Applies deferred side effects produced by `Player::update` / `Die` /
+    /// `BreakBorder`, mirroring the direct manager calls in `Player.cpp`.
+    fn apply_player_events(
+        &mut self,
+        player: &mut Player,
+        state: &mut GameState,
+        mgr: Option<&AnmManager>,
+    ) {
+        let pending_items = std::mem::take(&mut player.pending_spawn_items);
+        if !pending_items.is_empty() {
+            for kind in pending_items {
+                let item = Self::make_item(
+                    kind,
+                    player.x,
+                    player.y,
+                    ItemState::MoveRandom,
+                    state.power,
+                    &mut self.rng,
+                );
+                self.items.push(item);
+            }
+        }
+        if player.pending_activate_all_items {
+            player.pending_activate_all_items = false;
+            self.activate_all_items();
+        }
+        if player.pending_remove_all_items {
+            player.pending_remove_all_items = false;
+            self.remove_all_items();
+        }
+        if player.pending_clear_bullets {
+            player.pending_clear_bullets = false;
+            self.bullets.clear();
+            self.lasers.clear();
+        }
+        let need_fx =
+            player.pending_break_border || player.pending_death_fx;
+        if !need_fx {
+            return;
+        }
+        let ctx = Self::effect_ctx(player.x, player.y, state);
+        let pos = [
+            player.x - PLAYFIELD_X,
+            player.y - PLAYFIELD_Y,
+            0.0,
+        ];
+        if player.pending_break_border {
+            player.pending_break_border = false;
+            self.cancel_all_bullets_as(ItemKind::CherrySmall, state);
+            if let Ok(mut fx) = crate::effect::global_effects().lock() {
+                fx.spawn_special_effect(28, pos, 4, 0xffff_ffff, &ctx, mgr);
+            }
+            if let Ok(snd) = global_sound().lock() {
+                snd.play_sfx(sfx::BORDER_BREAK);
+            }
+        }
+        if player.pending_death_fx {
+            player.pending_death_fx = false;
+            if let Ok(mut fx) = crate::effect::global_effects().lock() {
+                fx.spawn_special_effect(12, pos, 3, 0xff4040ff, &ctx, mgr);
+                fx.spawn_effect(6, pos, 16, 0xffff_ffff, &ctx, mgr);
+            }
+            if let Ok(snd) = global_sound().lock() {
+                snd.play_sfx(sfx::PICHUN);
+            }
+        }
     }
 
     fn step_ecl_timeline(
@@ -5003,6 +5075,9 @@ impl CombatWorld {
 
         if state.tick_border() {
             player.invuln_timer = player.invuln_timer.max(40);
+            player.border_state = BorderState::None;
+            player.player_state = PlayerState::Invulnerable;
+            player.border_invulnerability_time = 40;
             self.cancel_all_bullets(state);
             if let Ok(snd) = global_sound().lock() {
                 snd.play_sfx(sfx::BORDER_BREAK);
@@ -5016,6 +5091,7 @@ impl CombatWorld {
         let mut out = EclStepOutputs::default();
         let anm_guard = global_anm().lock().ok();
         let mgr = anm_guard.as_deref();
+        self.apply_player_events(player, state, mgr);
 
         // `Enemy::HandleLifeCallback` wipes every non-boss enemy when a boss
         // life marker fires (the spell-card transition clears the field).
@@ -5779,7 +5855,7 @@ impl CombatWorld {
             }
             let player_hitbox_r = player.sht_header.as_ref().map_or(2.2, |h| h.hitbox_radius);
             let hit_r = b.radius + player_hitbox_r;
-            if player.invuln_timer == 0 && dist_sq < hit_r * hit_r {
+            if player.can_be_hit() && dist_sq < hit_r * hit_r {
                 b.active = false;
                 hit_player = true;
             }
@@ -5841,7 +5917,7 @@ impl CombatWorld {
                 }
                 // `CalcLaserHitbox` treats half the beam width as the radius.
                 let hit_r = (width * 0.5).max(2.5);
-                if player.invuln_timer == 0 && d_sq < hit_r * hit_r {
+                if player.can_be_hit() && d_sq < hit_r * hit_r {
                     hit_player = true;
                 }
             }
@@ -5850,40 +5926,12 @@ impl CombatWorld {
         self.lasers.retain(|l| l.active);
 
         if hit_player {
-            if state.border_timer > 0 {
-                state.border_timer = 0;
-                state.cherry_plus = 0;
-                player.invuln_timer = 40;
-                self.cancel_all_bullets(state);
-                if let Ok(snd) = global_sound().lock() {
-                    snd.play_sfx(sfx::BORDER_BREAK);
-                }
-            } else {
-                state.lives -= 1;
-                state.bombs = state.shot_type.initial_bombs();
-                state.power = (state.power - 16).max(0);
-                let cherry_mult = player
-                    .sht_header
-                    .as_ref()
-                    .map_or(1.0 / 3.0, |h| h.cherry_penalty_multiplier);
-                let max_penalty = match state.shot_type {
-                    crate::game::ShotType::SakuyaA | crate::game::ShotType::SakuyaB => 60_000.0,
-                    _ => 100_000.0,
-                };
-                let mut penalty = ((state.cherry as f32) * cherry_mult).min(max_penalty) as i32;
-                penalty -= penalty % 10;
-                state.cherry = (state.cherry - penalty).max(0);
-                state.cherry_plus = 0;
-                state.decrease_subrank(1600);
-                player.invuln_timer = 180;
-                self.cancel_all_bullets(state);
-                if let Ok(snd) = global_sound().lock() {
-                    snd.play_sfx(sfx::PICHUN);
-                }
-                if state.lives < 0 {
-                    return true;
-                }
+            if player.border_state == BorderState::Active || state.border_timer > 0 {
+                player.break_border(state, false);
+            } else if player.player_state == PlayerState::Alive {
+                player.die();
             }
+            self.apply_player_events(player, state, mgr);
         }
 
         // `ItemManager::OnUpdate` (`ItemManager.cpp:104-486`).
@@ -5964,9 +6012,15 @@ impl CombatWorld {
                 }
             }
 
-            // `Player::CalcItemBoxCollision`: player grab box is ±12 px and
-            // the item box is ±itemCollectRadius / 2.
-            let collided = (item.x - player.x).abs() <= collect_half
+            // `Player::CalcItemBoxCollision`: only alive/invulnerable/border
+            // states collect; the grab box is ±12 px and the item box is
+            // ±itemCollectRadius / 2.
+            let can_collect = matches!(
+                player.player_state,
+                PlayerState::Alive | PlayerState::Invulnerable | PlayerState::Border
+            );
+            let collided = can_collect
+                && (item.x - player.x).abs() <= collect_half
                 && (item.y - player.y).abs() <= collect_half;
             if collided {
                 let item_below_poc = (item.y - PLAYFIELD_Y) < 128.0;
@@ -6161,6 +6215,10 @@ impl CombatWorld {
             self.clear_timer -= 1;
         }
         drop(anm_guard);
+        if player.pending_game_over {
+            player.pending_game_over = false;
+            return true;
+        }
         false
     }
 
@@ -6896,9 +6954,10 @@ mod tests {
     }
 
     #[test]
-    fn contact_hitbox_damages_the_player() {
+    fn contact_hitbox_kills_player_then_respawns_after_death_timer() {
         let mut world = world_with_sub(Vec::new());
         let mut player = Player::new(ShotType::ReimuA);
+        player.player_state = PlayerState::Alive;
         player.invuln_timer = 0;
 
         let mut e = enemy_running(0);
@@ -6911,9 +6970,30 @@ mod tests {
 
         let mut state = GameState::default();
         let lives = state.lives;
+        let bombs = state.bombs;
         world.update(&mut player, &mut state, false, false);
-        assert_eq!(state.lives, lives - 1, "contact damage costs a life");
-        assert!(player.invuln_timer > 0, "the player is invulnerable afterwards");
+        assert_eq!(player.player_state, PlayerState::Dead);
+        assert_eq!(state.lives, lives, "life is lost after the death animation");
+        assert_eq!(player.invuln_timer, 0);
+
+        // Drive Player + Combat frames: respawn_timer countdown -> 30-frame
+        // death animation -> spawning -> lives-- and bombs reset.
+        let mut frames = 0;
+        while state.lives == lives && frames < 200 {
+            player.update(0, 0, &mut state);
+            world.update(&mut player, &mut state, false, false);
+            frames += 1;
+        }
+        assert_eq!(state.lives, lives - 1);
+        assert_eq!(state.bombs, bombs, "bombs reset to the shot's initial count");
+        assert_eq!(player.player_state, PlayerState::Spawning);
+        assert!(
+            world
+                .items
+                .iter()
+                .any(|i| i.kind == ItemKind::BigPower || i.kind == ItemKind::Power),
+            "death penalty spawns the power scatter items"
+        );
     }
 
     #[test]
@@ -6965,6 +7045,7 @@ mod tests {
     fn trail_hitbox_catches_the_player() {
         let mut world = world_with_sub(Vec::new());
         let mut player = Player::new(ShotType::ReimuA);
+        player.player_state = PlayerState::Alive;
         player.invuln_timer = 0;
         let mut e = enemy_running(0);
         e.sub_id = None;
@@ -6984,8 +7065,9 @@ mod tests {
         let mut state = GameState::default();
         let lives = state.lives;
         world.update(&mut player, &mut state, false, false);
-        assert_eq!(state.lives, lives - 1, "a trail node damages the player");
-        assert!(player.invuln_timer > 0);
+        assert_eq!(player.player_state, PlayerState::Dead, "a trail node kills the player");
+        assert_eq!(state.lives, lives);
+        assert_eq!(player.invuln_timer, 0);
     }
 
     #[test]
@@ -8130,6 +8212,7 @@ mod tests {
     fn item_collect_box_uses_item_collect_radius_and_poc() {
         let mut world = world_with_sub(vec![]);
         let mut player = Player::new(ShotType::ReimuA);
+        player.player_state = PlayerState::Alive;
         player.sht_header = None;
         player.x = PLAYFIELD_X + 192.0;
         player.y = PLAYFIELD_Y + 100.0;
@@ -8148,6 +8231,7 @@ mod tests {
 
         let mut world = world_with_sub(vec![]);
         let mut player = Player::new(ShotType::ReimuA);
+        player.player_state = PlayerState::Alive;
         player.sht_header = None;
         player.x = PLAYFIELD_X + 192.0;
         player.y = PLAYFIELD_Y + 100.0;
@@ -8166,6 +8250,7 @@ mod tests {
     fn max_power_items_use_full_power_bonus_sequence() {
         let mut world = world_with_sub(vec![]);
         let mut player = Player::new(ShotType::ReimuA);
+        player.player_state = PlayerState::Alive;
         player.sht_header = None;
         player.x = PLAYFIELD_X + 192.0;
         player.y = PLAYFIELD_Y + 300.0;
@@ -8192,6 +8277,7 @@ mod tests {
     fn reaching_max_power_despawns_power_items_and_clears_bullets() {
         let mut world = world_with_sub(vec![]);
         let mut player = Player::new(ShotType::ReimuA);
+        player.player_state = PlayerState::Alive;
         player.sht_header = None;
         player.x = PLAYFIELD_X + 192.0;
         player.y = PLAYFIELD_Y + 300.0;
@@ -8234,6 +8320,7 @@ mod tests {
     fn move_random_items_interpolate_for_sixty_frames() {
         let mut world = world_with_sub(vec![]);
         let mut player = Player::new(ShotType::ReimuA);
+        player.player_state = PlayerState::Alive;
         player.sht_header = None;
         player.x = 1000.0;
         player.y = 1000.0;
@@ -8261,6 +8348,7 @@ mod tests {
     fn point_bullet_and_cherry_items_award_cherry_values() {
         let mut world = world_with_sub(vec![]);
         let mut player = Player::new(ShotType::ReimuA);
+        player.player_state = PlayerState::Alive;
         player.sht_header = None;
         player.x = PLAYFIELD_X + 192.0;
         player.y = PLAYFIELD_Y + 300.0;
@@ -8279,6 +8367,7 @@ mod tests {
 
         let mut world = world_with_sub(vec![]);
         let mut player = Player::new(ShotType::ReimuA);
+        player.player_state = PlayerState::Alive;
         player.sht_header = None;
         player.x = PLAYFIELD_X + 192.0;
         player.y = PLAYFIELD_Y + 300.0;

@@ -15,7 +15,7 @@ use crate::ui::{PLAYFIELD_H, PLAYFIELD_W, PLAYFIELD_X, PLAYFIELD_Y};
 use super::sht_parser::{
     ShtDrawFunc, ShtEntry, ShtFireFunc, ShtHitFunc, ShtUpdateFunc,
 };
-use super::Player;
+use super::{Player, PlayerState};
 
 pub const ANM_OFFSET_PLAYER: i32 = 0x400;
 pub const MAX_PLAYER_BULLETS: usize = 96;
@@ -501,7 +501,12 @@ impl Player {
         }
         self.fire_bullet_prev = self.fire_bullet_timer;
         self.fire_bullet_timer += 1;
-        if self.fire_bullet_timer >= 30 {
+        if self.fire_bullet_timer >= 30
+            || matches!(
+                self.player_state,
+                PlayerState::Dead | PlayerState::Spawning
+            )
+        {
             self.fire_bullet_timer = -1;
             self.fire_bullet_prev = -999;
         }
@@ -587,7 +592,7 @@ impl Player {
         bullet.vm.scale[1] = local_y / 14.0;
         bullet.hitbox_size[1] = local_y;
         bullet.y = PLAYFIELD_Y + local_y / 2.0;
-        false
+        self.player_state == PlayerState::Dead
     }
 
     fn update_player_laser(&mut self, bullet: &mut PlayerBullet) -> bool {
@@ -628,7 +633,7 @@ impl Player {
         bullet.vm.scale[1] = (local_y + 64.0) / 14.0;
         bullet.hitbox_size[1] = local_y + 64.0;
         bullet.y = PLAYFIELD_Y + local_y / 2.0 - 32.0;
-        false
+        self.player_state == PlayerState::Dead
     }
 
     /// `Player::UpdateShots` (`Player.cpp:633-722`).
@@ -654,6 +659,18 @@ impl Player {
                     for b in &mut self.bullets {
                         if b.uid == uid {
                             b.vm.pending_interrupt = 1;
+                        }
+                    }
+                }
+            }
+        }
+        if self.player_state == PlayerState::Dead {
+            for i in 0..3 {
+                if let Some(uid) = self.timers[i].bullet_uid.take() {
+                    for b in &mut self.bullets {
+                        if b.uid == uid {
+                            b.bullet_state = 0;
+                            b.active = false;
                         }
                     }
                 }
