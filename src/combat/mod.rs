@@ -189,11 +189,13 @@ pub struct EnemyBullet {
 }
 
 /// `g_GlobalEclVars`: the four int and four float variables every enemy in a
-/// stage shares (`ECL_VAR_GLOBAL_INT_1..4` / `..._FLOAT_1..4`).
+/// stage shares (`ECL_VAR_GLOBAL_INT_1..4` / `..._FLOAT_1..4`), plus the
+/// stage-wide `g_EnemyManager.spellcardInfo.isActive` flag.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EclGlobals {
     pub ints: [i32; 4],
     pub floats: [f32; 4],
+    pub spellcard_active: bool,
 }
 
 /// Shared, interior-mutable handle to [`EclGlobals`]. Every enemy of a stage
@@ -262,20 +264,63 @@ impl EclVarsView {
     }
 
     /// `EclManager::GetVarValue` for the snapshotted enemy.
-    fn int_var(&self, var_id: i32, state: &GameState, rng: &mut Rng) -> i32 {
+    #[allow(clippy::too_many_arguments)]
+    fn int_var(
+        &self,
+        var_id: i32,
+        state: &GameState,
+        rng: &mut Rng,
+        player_x: f32,
+        player_y: f32,
+    ) -> i32 {
         match var_id {
             10000..=10003 => self.vars_i[(var_id - 10000) as usize],
             10012..=10015 => self.vars_i[(var_id - 10012 + 4) as usize],
             10029..=10032 => self.vars_i3[(var_id - 10029) as usize],
+            10004..=10011 => self.vars_f[(var_id - 10004) as usize] as i32,
+            10033..=10036 => self.vars_f3[(var_id - 10033) as usize] as i32,
+            10072..=10073 => self.vars_f2[(var_id - 10072) as usize] as i32,
             10037..=10040 => self.globals_i[(var_id - 10037) as usize],
+            10041..=10044 => self.globals_f[(var_id - 10041) as usize] as i32,
             10016 => state.difficulty as i32,
             10017 => state.rank,
+            10018 => (self.x - PLAYFIELD_X) as i32,
+            10019 => (self.y - PLAYFIELD_Y) as i32,
+            10020 => 0,
+            10021 => (player_x - PLAYFIELD_X) as i32,
+            10022 => (player_y - PLAYFIELD_Y) as i32,
+            10023 => 0,
+            10024 => (player_y - self.y).atan2(player_x - self.x) as i32,
             10025 => self.timer,
+            10026 => ((player_x - self.x).powi(2) + (player_y - self.y).powi(2)).sqrt() as i32,
             10027 => self.hp,
             10028 => state.shot_type as i32,
-            10055 => i32::from(rng.get_random_u16()),
+            10045 => self.angle as i32,
+            10047 => self.speed as i32,
+            10050 => (self.move_interp_start_pos[0] - PLAYFIELD_X) as i32,
+            10051 => (self.move_interp_start_pos[1] - PLAYFIELD_Y) as i32,
+            10052 => self.move_interp_start_pos[2] as i32,
+            10053 => self.angle as i32,
+            10055 => rng.get_random_u32() as i32,
+            10056 => {
+                let range = self.vars_i3[0].max(0) as u32;
+                rng.get_random_u32_in_range(range) as i32 + self.vars_i3[1]
+            }
+            10057 => (self.move_interp[0] - PLAYFIELD_X) as i32,
+            10058 => (self.move_interp[1] - PLAYFIELD_Y) as i32,
+            10059 => self.move_interp[2] as i32,
+            10060 => {
+                (rng.get_random_f32() * std::f32::consts::TAU - std::f32::consts::PI) as i32
+            }
             10061 => self.last_damage as i32,
             10062 => self.boss_id,
+            10063 => self.delta_pos[0] as i32,
+            10064 => self.delta_pos[1] as i32,
+            10065 => self.delta_pos[2] as i32,
+            10066 => self.life_cb_thresholds[0],
+            10067 => self.life_cb_thresholds[1],
+            10068 => self.life_cb_thresholds[2],
+            10069 => self.life_cb_thresholds[3],
             10070 => self.item_drop,
             10071 => self.score_value as i32,
             other => other,
@@ -283,18 +328,29 @@ impl EclVarsView {
     }
 
     /// `EclManager::GetFloatVarValue` for the snapshotted enemy.
-    fn float_var(&self, var_id: i32, player_x: f32, player_y: f32, rng: &mut Rng) -> f32 {
+    fn float_var(&self, var_id: i32, state: &GameState, player_x: f32, player_y: f32, rng: &mut Rng) -> f32 {
         match var_id {
+            10000..=10003 => self.vars_i[(var_id - 10000) as usize] as f32,
+            10012..=10015 => self.vars_i[(var_id - 10012 + 4) as usize] as f32,
+            10029..=10032 => self.vars_i3[(var_id - 10029) as usize] as f32,
             10004..=10011 => self.vars_f[(var_id - 10004) as usize],
             10033..=10036 => self.vars_f3[(var_id - 10033) as usize],
+            10072..=10073 => self.vars_f2[(var_id - 10072) as usize],
+            10037..=10040 => self.globals_i[(var_id - 10037) as usize] as f32,
             10041..=10044 => self.globals_f[(var_id - 10041) as usize],
-            10020 => 0.0,
+            10016 => state.difficulty as i32 as f32,
+            10017 => state.rank as f32,
             10018 => self.x - PLAYFIELD_X,
             10019 => self.y - PLAYFIELD_Y,
+            10020 => 0.0,
             10021 => player_x - PLAYFIELD_X,
             10022 => player_y - PLAYFIELD_Y,
+            10023 => 0.0,
             10024 => (player_y - self.y).atan2(player_x - self.x),
+            10025 => self.timer as f32,
             10026 => ((player_x - self.x).powi(2) + (player_y - self.y).powi(2)).sqrt(),
+            10027 => self.hp as f32,
+            10028 => state.shot_type as i32 as f32,
             10045 => self.angle,
             10047 => self.speed,
             10050 => self.move_interp_start_pos[0] - PLAYFIELD_X,
@@ -303,7 +359,6 @@ impl EclVarsView {
             10057 => self.move_interp[0] - PLAYFIELD_X,
             10058 => self.move_interp[1] - PLAYFIELD_Y,
             10059 => self.move_interp[2],
-            10023 => 0.0,
             10063 => self.delta_pos[0],
             10064 => self.delta_pos[1],
             10065 => self.delta_pos[2],
@@ -311,8 +366,16 @@ impl EclVarsView {
             10067 => self.life_cb_thresholds[1] as f32,
             10068 => self.life_cb_thresholds[2] as f32,
             10069 => self.life_cb_thresholds[3] as f32,
-            10072..=10073 => self.vars_f2[(var_id - 10072) as usize],
+            10055 => rng.get_random_f32(),
+            10056 => {
+                let range = self.vars_f3[0];
+                rng.get_random_f32_in_range(range) + self.vars_f3[1]
+            }
             10060 => rng.get_random_f32() * std::f32::consts::TAU - std::f32::consts::PI,
+            10061 => self.last_damage,
+            10062 => self.boss_id as f32,
+            10070 => self.item_drop as f32,
+            10071 => self.score_value as f32,
             other => other as f32,
         }
     }
@@ -862,8 +925,8 @@ impl CombatWorld {
             upper_move_limit: [0.0, 0.0],
             shoot_offset: [0.0, 0.0],
             bullets_disabled: false,
-            // `Enemy::Initialize`: speed scale -0.5 .. +0.5, amounts 0.
-            bullet_rank_speed: [-0.5, 0.5],
+            // `EnemyManager::Initialize` template defaults.
+            bullet_rank_speed: [-0.15, 0.15],
             bullet_rank_amount1: [0, 0],
             bullet_rank_amount2: [0, 0],
             shoot_interval: 0,
@@ -1150,12 +1213,27 @@ impl CombatWorld {
             10012..=10015 => e.vars_i[(var_id - 10012 + 4) as usize],
             10029..=10032 => e.vars_i3[(var_id - 10029) as usize],
             // `g_GlobalEclVars.intVars[0..4]`
+            10004..=10011 => e.vars_f[(var_id - 10004) as usize] as i32,
+            10033..=10036 => e.vars_f3[(var_id - 10033) as usize] as i32,
+            10072..=10073 => e.vars_f2[(var_id - 10072) as usize] as i32,
             10037..=10040 => e
                 .ecl_globals
                 .lock()
                 .map_or(0, |g| g.ints[(var_id - 10037) as usize]),
+            10041..=10044 => e
+                .ecl_globals
+                .lock()
+                .map_or(0, |g| g.floats[(var_id - 10041) as usize] as i32),
             10025 => e.timer,
             10027 => e.hp,
+            10045 => e.angle as i32,
+            10047 => e.speed as i32,
+            10048 => e.accel as i32,
+            10049 => e.orbit_radius as i32,
+            10066 => e.life_cb_thresholds[0],
+            10067 => e.life_cb_thresholds[1],
+            10068 => e.life_cb_thresholds[2],
+            10069 => e.life_cb_thresholds[3],
             10061 => e.last_damage as i32,
             10062 => e.boss_id,
             10070 => e.item_drop,
@@ -1164,24 +1242,77 @@ impl CombatWorld {
         }
     }
 
-    /// `EclManager::GetVarValue`: resolves an ECL int variable id.
-    fn ecl_int_var(e: &Enemy, var_id: i32, state: &GameState, rng: &mut Rng) -> i32 {
+    /// `EclManager::GetVarValue`: resolves an ECL int variable id. The
+    /// original function shares one switch for int and float variables, so
+    /// reading a float variable through an int instruction truncates it (and
+    /// vice versa in [`Self::ecl_float_var`]).
+    #[allow(clippy::too_many_arguments)]
+    fn ecl_int_var(
+        e: &Enemy,
+        var_id: i32,
+        state: &GameState,
+        rng: &mut Rng,
+        player_x: f32,
+        player_y: f32,
+    ) -> i32 {
         match var_id {
             10000..=10003 => e.vars_i[(var_id - 10000) as usize],
             10012..=10015 => e.vars_i[(var_id - 10012 + 4) as usize],
             10029..=10032 => e.vars_i3[(var_id - 10029) as usize],
+            10004..=10011 => e.vars_f[(var_id - 10004) as usize] as i32,
+            10033..=10036 => e.vars_f3[(var_id - 10033) as usize] as i32,
+            10072..=10073 => e.vars_f2[(var_id - 10072) as usize] as i32,
             10037..=10040 => e
                 .ecl_globals
                 .lock()
                 .map_or(0, |g| g.ints[(var_id - 10037) as usize]),
+            10041..=10044 => e
+                .ecl_globals
+                .lock()
+                .map_or(0, |g| g.floats[(var_id - 10041) as usize] as i32),
             10016 => state.difficulty as i32,
             10017 => state.rank,
+            10018 => (e.x - PLAYFIELD_X) as i32,
+            10019 => (e.y - PLAYFIELD_Y) as i32,
+            10020 => 0,
+            10021 => (player_x - PLAYFIELD_X) as i32,
+            10022 => (player_y - PLAYFIELD_Y) as i32,
+            10023 => 0,
+            10024 => (player_y - e.y).atan2(player_x - e.x) as i32,
             10025 => e.timer,
+            10026 => ((player_x - e.x).powi(2) + (player_y - e.y).powi(2)).sqrt() as i32,
             10027 => e.hp,
             10028 => state.shot_type as i32,
-            10055 => i32::from(rng.get_random_u16()),
+            10045 => e.angle as i32,
+            10046 => e.angular_vel as i32,
+            10047 => e.speed as i32,
+            10048 => e.accel as i32,
+            10049 => e.orbit_radius as i32,
+            10050 => (e.move_interp_start_pos[0] - PLAYFIELD_X) as i32,
+            10051 => (e.move_interp_start_pos[1] - PLAYFIELD_Y) as i32,
+            10052 => e.move_interp_start_pos[2] as i32,
+            10053 => e.orbit_angle as i32,
+            10054 => e.orbit_angle_vel as i32,
+            10055 => rng.get_random_u32() as i32,
+            10056 => {
+                let range = e.vars_i3[0].max(0) as u32;
+                rng.get_random_u32_in_range(range) as i32 + e.vars_i3[1]
+            }
+            10057 => (e.move_interp[0] - PLAYFIELD_X) as i32,
+            10058 => (e.move_interp[1] - PLAYFIELD_Y) as i32,
+            10059 => e.move_interp[2] as i32,
+            10060 => {
+                (rng.get_random_f32() * std::f32::consts::TAU - std::f32::consts::PI) as i32
+            }
             10061 => e.last_damage as i32,
             10062 => e.boss_id,
+            10063 => e.delta_pos[0] as i32,
+            10064 => e.delta_pos[1] as i32,
+            10065 => e.delta_pos[2] as i32,
+            10066 => e.life_cb_thresholds[0],
+            10067 => e.life_cb_thresholds[1],
+            10068 => e.life_cb_thresholds[2],
+            10069 => e.life_cb_thresholds[3],
             10070 => e.item_drop,
             10071 => e.score_value as i32,
             other => other,
@@ -1189,32 +1320,65 @@ impl CombatWorld {
     }
 
     /// `EclManager::GetFloatVarValue`: resolves an ECL float variable id.
-    fn ecl_float_var(e: &Enemy, var_id: i32, player_x: f32, player_y: f32, rng: &mut Rng) -> f32 {
+    /// Int variables are converted to `f32` by the original's shared switch.
+    fn ecl_float_var(
+        e: &Enemy,
+        var_id: i32,
+        state: &GameState,
+        player_x: f32,
+        player_y: f32,
+        rng: &mut Rng,
+    ) -> f32 {
         match var_id {
+            10000..=10003 => e.vars_i[(var_id - 10000) as usize] as f32,
+            10012..=10015 => e.vars_i[(var_id - 10012 + 4) as usize] as f32,
+            10029..=10032 => e.vars_i3[(var_id - 10029) as usize] as f32,
             10004..=10011 => e.vars_f[(var_id - 10004) as usize],
             10033..=10036 => e.vars_f3[(var_id - 10033) as usize],
             10072..=10073 => e.vars_f2[(var_id - 10072) as usize],
+            10037..=10040 => e
+                .ecl_globals
+                .lock()
+                .map_or(0.0, |g| g.ints[(var_id - 10037) as usize] as f32),
             // `g_GlobalEclVars.floatVars[0..4]`
             10041..=10044 => e
                 .ecl_globals
                 .lock()
                 .map_or(0.0, |g| g.floats[(var_id - 10041) as usize]),
-            10020 => 0.0,
+            10016 => state.difficulty as i32 as f32,
+            10017 => state.rank as f32,
             10018 => e.x - PLAYFIELD_X,
             10019 => e.y - PLAYFIELD_Y,
+            10020 => 0.0,
             10021 => player_x - PLAYFIELD_X,
             10022 => player_y - PLAYFIELD_Y,
+            10023 => 0.0,
             10024 => (player_y - e.y).atan2(player_x - e.x),
+            10025 => e.timer as f32,
             10026 => ((player_x - e.x).powi(2) + (player_y - e.y).powi(2)).sqrt(),
+            10027 => e.hp as f32,
+            10028 => state.shot_type as i32 as f32,
             10045 => e.angle,
+            10046 => e.angular_vel,
             10047 => e.speed,
+            10048 => e.accel,
+            10049 => e.orbit_radius,
             10050 => e.move_interp_start_pos[0] - PLAYFIELD_X,
             10051 => e.move_interp_start_pos[1] - PLAYFIELD_Y,
             10052 => e.move_interp_start_pos[2],
+            10053 => e.orbit_angle,
+            10054 => e.orbit_angle_vel,
+            10055 => rng.get_random_f32(),
+            10056 => {
+                let range = e.vars_f3[0];
+                rng.get_random_f32_in_range(range) + e.vars_f3[1]
+            }
             10057 => e.move_interp[0] - PLAYFIELD_X,
             10058 => e.move_interp[1] - PLAYFIELD_Y,
             10059 => e.move_interp[2],
-            10023 => 0.0,
+            10060 => rng.get_random_f32() * std::f32::consts::TAU - std::f32::consts::PI,
+            10061 => e.last_damage,
+            10062 => e.boss_id as f32,
             10063 => e.delta_pos[0],
             10064 => e.delta_pos[1],
             10065 => e.delta_pos[2],
@@ -1222,7 +1386,8 @@ impl CombatWorld {
             10067 => e.life_cb_thresholds[1] as f32,
             10068 => e.life_cb_thresholds[2] as f32,
             10069 => e.life_cb_thresholds[3] as f32,
-            10060 => rng.get_random_f32() * std::f32::consts::TAU - std::f32::consts::PI,
+            10070 => e.item_drop as f32,
+            10071 => e.score_value as f32,
             other => other as f32,
         }
     }
@@ -1240,6 +1405,7 @@ impl CombatWorld {
     }
 
     /// `GET_INT_VALUE_D`: argument `idx`, whose "is a variable" bit is `bit`.
+    #[allow(clippy::too_many_arguments)]
     fn masked_int(
         e: &Enemy,
         ins: &ecl_parser::EclInstr,
@@ -1247,21 +1413,25 @@ impl CombatWorld {
         bit: usize,
         state: &GameState,
         rng: &mut Rng,
+        player_x: f32,
+        player_y: f32,
     ) -> i32 {
         let raw = ins.arg_i32(idx);
         if (ins.param_mask & (1 << bit)) == 0 {
             raw
         } else {
-            Self::ecl_int_var(e, raw, state, rng)
+            Self::ecl_int_var(e, raw, state, rng, player_x, player_y)
         }
     }
 
     /// `GET_FLOAT_VALUE_D`: argument `idx`, whose "is a variable" bit is `bit`.
+    #[allow(clippy::too_many_arguments)]
     fn masked_float(
         e: &Enemy,
         ins: &ecl_parser::EclInstr,
         idx: usize,
         bit: usize,
+        state: &GameState,
         player_x: f32,
         player_y: f32,
         rng: &mut Rng,
@@ -1272,6 +1442,7 @@ impl CombatWorld {
             Self::ecl_float_var(
                 e,
                 Self::float_var_id_at(ins, idx),
+                state,
                 player_x,
                 player_y,
                 rng,
@@ -1339,27 +1510,30 @@ impl CombatWorld {
         let word0 = if (ins.param_mask & 1) == 0 {
             ins.arg_i32(0)
         } else {
-            Self::ecl_int_var(e, ins.arg_i32(0), state, rng)
+            Self::ecl_int_var(e, ins.arg_i32(0), state, rng, player_x, player_y)
         };
         let bullet_type = (word0 & 0xffff) as i16 as i32;
         let offset_raw = (word0 >> 16) as u16 as i16 as i32;
         let sprite_offset = if (ins.param_mask & 2) == 0 {
             offset_raw
         } else {
-            Self::ecl_int_var(e, offset_raw, state, rng)
+            Self::ecl_int_var(e, offset_raw, state, rng, player_x, player_y)
         };
 
-        let mut count1 = Self::masked_int(e, ins, 1, 2, state, rng);
-        let mut count2 = Self::masked_int(e, ins, 2, 3, state, rng);
-        let mut speed1 = Self::masked_float(e, ins, 3, 4, player_x, player_y, rng);
-        let mut speed2 = Self::masked_float(e, ins, 4, 5, player_x, player_y, rng);
-        let angle1 = Self::masked_float(e, ins, 5, 6, player_x, player_y, rng);
-        let angle2 = Self::masked_float(e, ins, 6, 7, player_x, player_y, rng);
+        let mut count1 = Self::masked_int(e, ins, 1, 2, state, rng, player_x, player_y);
+        let mut count2 = Self::masked_int(e, ins, 2, 3, state, rng, player_x, player_y);
+        let mut speed1 = Self::masked_float(e, ins, 3, 4, state, player_x, player_y, rng);
+        let mut speed2 = Self::masked_float(e, ins, 4, 5, state, player_x, player_y, rng);
+        let angle1 = Self::masked_float(e, ins, 5, 6, state, player_x, player_y, rng);
+        let angle2 = Self::masked_float(e, ins, 6, 7, state, player_x, player_y, rng);
         let flags = ins.arg_i32(7) as u32;
 
-        // `if (!g_EnemyManager.spellcardInfo.isActive)` — the global spellcard
-        // flag is approximated by "this enemy declared a spellcard".
-        if e.spellcard.is_none() {
+        // `if (!g_EnemyManager.spellcardInfo.isActive)`.
+        let spellcard_active = e
+            .ecl_globals
+            .lock()
+            .is_ok_and(|g| g.spellcard_active);
+        if !spellcard_active {
             let rank = state.rank;
             count1 += Self::rank_scale_i32(
                 e.bullet_rank_amount1[0],
@@ -3336,9 +3510,14 @@ impl CombatWorld {
         // is *skipped* when the bit for the current difficulty is set
         // (`skipInstrOnDifficulty & difficultyMask != 0`).
         let diff_mask = 1u8 << ((state.difficulty as u8).min(3));
+        // C++ `RunEcl` has no per-frame instruction budget: same-time loops
+        // (`DEC_JUMP` resetting time to 0) and nested subroutines can execute
+        // well over a hundred instructions in one frame (Stage 3 Alice's
+        // `sub14 -> sub15 -> sub16` chain does). Keep a generous safety bound
+        // so malformed synthetic scripts cannot hang the loop.
         let mut steps = 0usize;
 
-        while steps < 48 {
+        while steps < 16_384 {
             // `EclManager.cpp:927-935`: the wait timer is tested before every
             // instruction. The original decrements both waitTimer and time and
             // jumps to `exit`, whose trailing `time++` cancels the decrement.
@@ -3391,7 +3570,7 @@ impl CombatWorld {
                 if (ins.param_mask & (1 << idx)) == 0 {
                     return raw;
                 }
-                Self::ecl_int_var(enemy, raw, state, rng)
+                Self::ecl_int_var(enemy, raw, state, rng, player_x, player_y)
             };
             // `EclManager.cpp:328`: float variable IDs are encoded as `f32` (e.g. `10004.0f`).
             let float_var_id = |idx: usize| -> i32 { Self::float_var_id_at(ins, idx) };
@@ -3399,7 +3578,7 @@ impl CombatWorld {
                 if (ins.param_mask & (1 << idx)) == 0 {
                     return ins.arg_f32(idx);
                 }
-                Self::ecl_float_var(enemy, float_var_id(idx), player_x, player_y, rng)
+                Self::ecl_float_var(enemy, float_var_id(idx), state, player_x, player_y, rng)
             };
 
             let cur_off = ins.byte_offset;
@@ -3514,7 +3693,9 @@ impl CombatWorld {
                         let value = if (ins.param_mask & (1 << 1)) == 0 {
                             var
                         } else {
-                            boss.map_or(0, |b| b.int_var(var, state, rng))
+                            boss.map_or(0, |b| {
+                                b.int_var(var, state, rng, player_x, player_y)
+                            })
                         };
                         Self::set_int_var(e, target, value);
                     } else {
@@ -3522,7 +3703,9 @@ impl CombatWorld {
                         let value = if (ins.param_mask & (1 << 1)) == 0 {
                             ins.arg_f32(1)
                         } else {
-                            boss.map_or(0.0, |b| b.float_var(var, player_x, player_y, rng))
+                            boss.map_or(0.0, |b| {
+                                b.float_var(var, state, player_x, player_y, rng)
+                            })
                         };
                         Self::set_float_var(e, float_var_id(0), value);
                     }
@@ -3971,23 +4154,23 @@ impl CombatWorld {
                     let word0 = if (ins.param_mask & 1) == 0 {
                         ins.arg_i32(0)
                     } else {
-                        Self::ecl_int_var(e, ins.arg_i32(0), state, rng)
+                        Self::ecl_int_var(e, ins.arg_i32(0), state, rng, player_x, player_y)
                     };
                     let sprite = (word0 & 0xffff) as i16 as i32;
                     let offset_raw = (word0 >> 16) as u16 as i16 as i32;
                     let sprite_offset = if (ins.param_mask & 2) == 0 {
                         offset_raw
                     } else {
-                        Self::ecl_int_var(e, offset_raw, state, rng)
+                        Self::ecl_int_var(e, offset_raw, state, rng, player_x, player_y)
                     };
                     let props = LaserProps {
                         sprite,
                         sprite_offset,
-                        angle1: Self::masked_float(e, ins, 1, 2, player_x, player_y, rng),
-                        speed1: Self::masked_float(e, ins, 2, 3, player_x, player_y, rng),
-                        start_offset: Self::masked_float(e, ins, 3, 4, player_x, player_y, rng),
-                        end_offset: Self::masked_float(e, ins, 4, 5, player_x, player_y, rng),
-                        start_length: Self::masked_float(e, ins, 5, 6, player_x, player_y, rng),
+                        angle1: Self::masked_float(e, ins, 1, 2, state, player_x, player_y, rng),
+                        speed1: Self::masked_float(e, ins, 2, 3, state, player_x, player_y, rng),
+                        start_offset: Self::masked_float(e, ins, 3, 4, state, player_x, player_y, rng),
+                        end_offset: Self::masked_float(e, ins, 4, 5, state, player_x, player_y, rng),
+                        start_length: Self::masked_float(e, ins, 5, 6, state, player_x, player_y, rng),
                         width: ins.arg_f32(6),
                         start_time: ins.arg_i32(7),
                         duration: ins.arg_i32(8),
@@ -4134,6 +4317,15 @@ impl CombatWorld {
                         default_spell.to_owned()
                     };
                     e.spellcard = Some(name);
+                    // `EclManager::BeginSpellcard`: mark the spellcard active
+                    // globally and reset the rank scaling parameters for its
+                    // duration.
+                    if let Ok(mut g) = e.ecl_globals.lock() {
+                        g.spellcard_active = true;
+                    }
+                    e.bullet_rank_speed = [-0.5, 0.5];
+                    e.bullet_rank_amount1 = [0, 0];
+                    e.bullet_rank_amount2 = [0, 0];
                     out.clear_bullets = Some(true);
                     // `BeginSpellcard` spawns the spell ring (special effect 25)
                     // whose scale interpolates over the timer threshold.
@@ -4160,6 +4352,9 @@ impl CombatWorld {
                 91 => {
                     // ECL_END_SPELLCARD
                     e.spellcard = None;
+                    if let Ok(mut g) = e.ecl_globals.lock() {
+                        g.spellcard_active = false;
+                    }
                     state.add_score(100_000);
                     out.clear_bullets = Some(true);
                     out.clear_special_effects = true;
@@ -4341,9 +4536,10 @@ impl CombatWorld {
                     e.is_boss = boss_id >= 0;
                     e.boss_id = if e.is_boss { boss_id } else { -1 };
                     if e.is_boss {
-                        let (name, spell, bgm) = Self::stage_boss_info(state.stage);
+                        let (name, _spell, bgm) = Self::stage_boss_info(state.stage);
                         e.name = name;
-                        e.spellcard = Some(spell.to_owned());
+                        // `ECL_SET_BOSS` only registers the boss and health
+                        // bar; the spellcard banner/flag starts at 90.
                         if let Ok(mut snd) = global_sound().lock() {
                             snd.play_bgm_by_name(bgm);
                         }
@@ -5615,6 +5811,14 @@ impl CombatWorld {
         self.enemies.iter().find(|e| e.active && e.is_boss)
     }
 
+    /// `g_EnemyManager.spellcardInfo.isActive`.
+    #[must_use]
+    pub fn spellcard_active(&self) -> bool {
+        self.ecl_globals
+            .lock()
+            .is_ok_and(|g| g.spellcard_active)
+    }
+
     pub fn draw(&self) {
         let anm_guard = global_anm().lock().ok();
 
@@ -6566,6 +6770,48 @@ mod tests {
     }
 
     #[test]
+    fn spellcard_flag_starts_at_opcode_90_and_not_at_set_boss() {
+        let world = world_with_sub(vec![ins(99, 0, 0, &[0])]);
+        let mut e = enemy_running(0);
+        step_enemy(&mut e, &world);
+        assert!(e.is_boss);
+        assert!(e.spellcard.is_none(), "ECL_SET_BOSS must not show a spellcard");
+        assert!(
+            !e.ecl_globals.lock().is_ok_and(|g| g.spellcard_active),
+            "the global spellcard flag stays off until ECL_BEGIN_SPELLCARD"
+        );
+
+        let world = world_with_sub(vec![ins(90, 0, 0, &[])]);
+        let mut e = enemy_running(0);
+        e.bullet_rank_speed = [-0.15, 0.15];
+        e.bullet_rank_amount1 = [2, 4];
+        step_enemy(&mut e, &world);
+        assert!(e.spellcard.is_some(), "ECL_BEGIN_SPELLCARD sets the name");
+        assert!(e.ecl_globals.lock().is_ok_and(|g| g.spellcard_active));
+        assert_eq!(e.bullet_rank_speed, [-0.5, 0.5], "rank speed reset");
+        assert_eq!(e.bullet_rank_amount1, [0, 0], "rank amounts reset");
+    }
+
+    #[test]
+    fn active_spellcard_disables_bullet_rank_scaling() {
+        let mut e = enemy_running(0);
+        e.x = 100.0;
+        e.y = 100.0;
+        e.bullet_rank_amount1 = [0, 8];
+        if let Ok(mut g) = e.ecl_globals.lock() {
+            g.spellcard_active = true;
+        }
+        let mut state = GameState::new(Difficulty::Lunatic, ShotType::ReimuA, 1, false);
+        state.rank = 24;
+        let out = run_pattern(
+            &e,
+            &bullet_ins(67, 0, 0, 4, 1, 2.0, 2.0, 0.0, 0.0),
+            &mut state,
+        );
+        assert_eq!(out.new_bullets.len(), 4, "no rank bullet bonus on spellcards");
+    }
+
+    #[test]
     fn life_callback_clamps_hp_and_resets_bullet_rank() {
         let world = world_with_sub(Vec::new());
         let mut e = enemy_running(0);
@@ -6603,7 +6849,14 @@ mod tests {
         let mut b = CombatWorld::make_enemy("stg1enm.anm", None, 1, 192.0, 100.0, 100, 0, 1000);
         b.ecl_globals = world.ecl_globals.clone();
         assert_eq!(
-            CombatWorld::ecl_int_var(&b, 10037, &GameState::default(), &mut Rng::new(1)),
+            CombatWorld::ecl_int_var(
+                &b,
+                10037,
+                &GameState::default(),
+                &mut Rng::new(1),
+                0.0,
+                0.0,
+            ),
             7,
             "a different enemy sees the shared global"
         );
@@ -6665,6 +6918,50 @@ mod tests {
         assert_eq!(e.vars_f[1], 9.0, "caller continued after ECL_SUB_RET");
         assert_eq!(e.vars_f3[0], 0.25, "caller local globalVars copy was restored");
         assert!(e.call_stack.is_empty());
+    }
+
+    #[test]
+    fn float_math_reads_int_variables_and_int_math_reads_floats() {
+        let f = |v: f32| v.to_bits() as i32;
+        let world = world_with_sub(vec![
+            // DIV_FLOAT: float1_3 = 2*pi / int3_2 (int variable converted to f32)
+            ins_masked(
+                22,
+                0,
+                0,
+                0b0000_0101,
+                &[
+                    10006.0f32.to_bits() as i32,
+                    f(std::f32::consts::TAU),
+                    10030.0f32.to_bits() as i32,
+                ],
+            ),
+            // SET_INT: int1_1 = (i32)float1_1 (float variable truncated)
+            ins_masked(4, 0, 24, 0b0000_0010, &[10000, 10004]),
+        ]);
+        let mut e = enemy_running(0);
+        e.vars_i3[1] = 3;
+        e.vars_f[0] = 7.9;
+        step_enemy(&mut e, &world);
+        assert!(
+            (e.vars_f[2] - std::f32::consts::TAU / 3.0).abs() < 1e-4,
+            "float division must resolve int variable 10030, got {}",
+            e.vars_f[2]
+        );
+        assert_eq!(e.vars_i[0], 7, "int read truncates float variable");
+    }
+
+    #[test]
+    fn same_time_loop_runs_past_the_old_step_budget() {
+        let world = world_with_sub(vec![
+            ins(4, 0, 0, &[10012, 60]),
+            ins(17, 0, 20, &[10000]),
+            ins(3, 0, 40, &[0, -20, 10012]),
+        ]);
+        let mut e = enemy_running(0);
+        step_enemy(&mut e, &world);
+        assert_eq!(e.vars_i[0], 60, "all 60 same-time loop iterations ran");
+        assert_eq!(e.vars_i[4], 0, "the loop counter reached zero");
     }
 
     #[test]
@@ -6751,14 +7048,20 @@ mod tests {
         e.delta_pos = [1.5, -2.5, 0.0];
 
         let state = GameState::default();
-        assert_eq!(CombatWorld::ecl_int_var(&e, 10062, &state, &mut Rng::new(1)), 2);
-        assert_eq!(CombatWorld::ecl_int_var(&e, 10061, &state, &mut Rng::new(1)), 12);
         assert_eq!(
-            CombatWorld::ecl_float_var(&e, 10063, 0.0, 0.0, &mut Rng::new(1)),
+            CombatWorld::ecl_int_var(&e, 10062, &state, &mut Rng::new(1), 0.0, 0.0),
+            2
+        );
+        assert_eq!(
+            CombatWorld::ecl_int_var(&e, 10061, &state, &mut Rng::new(1), 0.0, 0.0),
+            12
+        );
+        assert_eq!(
+            CombatWorld::ecl_float_var(&e, 10063, &GameState::default(), 0.0, 0.0, &mut Rng::new(1)),
             1.5
         );
         assert_eq!(
-            CombatWorld::ecl_float_var(&e, 10064, 0.0, 0.0, &mut Rng::new(1)),
+            CombatWorld::ecl_float_var(&e, 10064, &GameState::default(), 0.0, 0.0, &mut Rng::new(1)),
             -2.5
         );
     }

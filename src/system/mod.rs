@@ -494,6 +494,10 @@ impl Supervisor {
                     draw_solid_rect(32.0, 16.0, 384.0, 448.0, alpha << 24, false);
                 }
 
+                let spellcard_active = self
+                    .combat
+                    .as_ref()
+                    .is_some_and(|c| c.spellcard_active());
                 let (b_name, b_hp, b_x, sc_name, sc_secs) = match self
                     .combat
                     .as_ref()
@@ -503,8 +507,9 @@ impl Supervisor {
                         Some(boss.name),
                         Some(boss.hp as f32 / boss.max_hp.max(1) as f32),
                         Some(boss.x),
-                        boss.spellcard.as_deref(),
-                        Some(((boss.max_timer - boss.timer).max(0)) / 60),
+                        boss.spellcard.as_deref().filter(|_| spellcard_active),
+                        spellcard_active
+                            .then_some(((boss.max_timer - boss.timer).max(0)) / 60),
                     ),
                     None => (None, None, None, None, None),
                 };

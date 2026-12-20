@@ -17,7 +17,7 @@ pub use screen_effect::{ScreenEffect, ScreenEffectKind};
 
 use crate::anm::{AnmManager, AnmVm};
 use crate::core::{zun_math, Rng};
-use crate::ui::{PLAYFIELD_X, PLAYFIELD_Y};
+use crate::ui::{PLAYFIELD_H, PLAYFIELD_W, PLAYFIELD_X, PLAYFIELD_Y};
 
 pub const MAX_NORMAL_EFFECTS: usize = 400;
 pub const MAX_SPECIAL_EFFECTS: usize = 8;
@@ -606,7 +606,7 @@ impl EffectManager {
         self.frame_counter += 1;
     }
 
-    /// Projects a 3D weather billboard (`draw_type == 1 | 3`) through the
+    /// Projects a 3D weather billboard (`draw_type == 1`) through the
     /// active stage camera onto playfield screen coordinates, returning
     /// `Some((screen_x, screen_y, perspective_scale))` when in front of camera.
     #[must_use]
@@ -667,10 +667,19 @@ impl EffectManager {
     /// `EffectManager::OnDraw`: draws layers 0/2/3 in playfield 2D coordinates
     /// and projects the 3D billboard weather layer (layer 1) through the stage camera.
     pub fn draw(&self, mgr: &AnmManager) {
-        let (cam_pos, cam_look) = crate::player::stage::global_camera();
+        let (cam_pos, cam_look, cam_up, cam_fov) =
+            crate::player::stage::global_camera_full();
         for &i in &self.layer[1] {
             let e = &self.effects[i];
             if e.vm.active_sprite_id < 0 || !e.vm.visible {
+                continue;
+            }
+            if e.draw_type == 3 {
+                // `EffectManager::DrawLayer1Effects` calls `DrawProjected` for
+                // drawType 3 (the Stage 3 crescent background effect). Unlike
+                // the weather billboards, this projects the fixed 256x256
+                // world-space ANM quad through the stage camera.
+                draw_projected_effect(mgr, e, cam_pos, cam_look, cam_up, cam_fov);
                 continue;
             }
             if let Some((sx, sy, persp)) = Self::project_weather_billboard(e.pos, cam_pos, cam_look)
@@ -711,6 +720,93 @@ impl EffectManager {
 }
 
 
+
+/// `AnmManager::DrawProjected` / `CalcProjectedTransform`: projects the
+/// fixed `vertexBufferContents` quad (-128..128 in world units) through the
+/// stage camera using the VM's scale/rotation/anchor.
+fn draw_projected_effect(
+    mgr: &AnmManager,
+    e: &Effect,
+    cam_pos: [f32; 3],
+    cam_look: [f32; 3],
+    cam_up: [f32; 3],
+    cam_fov: f32,
+) {
+    use crate::compat::d3dx::{
+        d3dx_matrix_look_at_lh, d3dx_matrix_multiply, d3dx_matrix_perspective_fov_lh,
+        d3dx_matrix_rotation_x, d3dx_matrix_rotation_y, d3dx_matrix_rotation_z,
+        d3dx_vec3_project, D3DXMATRIX, D3DVIEWPORT8, D3DXVECTOR3,
+    };
+    let Some(sp) = mgr.get_sprite(&e.anm_key, e.vm.active_sprite_id) else {
+        return;
+    };
+    let eye = D3DXVECTOR3::new(cam_pos[0], cam_pos[1], cam_pos[2]);
+    let at = D3DXVECTOR3::new(
+        cam_pos[0] + cam_look[0],
+        cam_pos[1] + cam_look[1],
+        cam_pos[2] + cam_look[2],
+    );
+    let up = D3DXVECTOR3::new(cam_up[0], cam_up[1], cam_up[2]);
+    let view = d3dx_matrix_look_at_lh(&eye, &at, &up);
+    let proj = d3dx_matrix_perspective_fov_lh(
+        cam_fov.clamp(0.15, 2.2),
+        PLAYFIELD_W / PLAYFIELD_H,
+        30.0,
+        1800.0,
+    );
+    // CalcProjectedTransform: scale, Rx, Ry, Rz, then overwrite translation.
+    let mut world = D3DXMATRIX::identity();
+    world.m[0][0] = e.vm.scale[0];
+    world.m[1][1] = e.vm.scale[1];
+    if e.vm.rotation[0] != 0.0 {
+        world = d3dx_matrix_multiply(&world, &d3dx_matrix_rotation_x(e.vm.rotation[0]));
+    }
+    if e.vm.rotation[1] != 0.0 {
+        world = d3dx_matrix_multiply(&world, &d3dx_matrix_rotation_y(e.vm.rotation[1]));
+    }
+    if e.vm.rotation[2] != 0.0 {
+        world = d3dx_matrix_multiply(&world, &d3dx_matrix_rotation_z(e.vm.rotation[2]));
+    }
+    let tx = if e.vm.anchor & 1 != 0 {
+        (sp.width * e.vm.scale[0]).abs() * 0.5 + e.pos[0]
+    } else {
+        e.pos[0]
+    };
+    let ty = if e.vm.anchor & 2 != 0 {
+        (sp.height * e.vm.scale[1]).abs() * 0.5 + e.pos[1]
+    } else {
+        e.pos[1]
+    };
+    world.m[3][0] = tx;
+    world.m[3][1] = ty;
+    world.m[3][2] = e.pos[2];
+    let viewport = D3DVIEWPORT8 {
+        x: PLAYFIELD_X as u32,
+        y: PLAYFIELD_Y as u32,
+        width: PLAYFIELD_W as u32,
+        height: PLAYFIELD_H as u32,
+        minZ: 0.0,
+        maxZ: 1.0,
+    };
+    let local = [
+        D3DXVECTOR3::new(-128.0, -128.0, 0.0),
+        D3DXVECTOR3::new(128.0, -128.0, 0.0),
+        D3DXVECTOR3::new(-128.0, 128.0, 0.0),
+        D3DXVECTOR3::new(128.0, 128.0, 0.0),
+    ];
+    let mut corners = [[0.0f32; 2]; 4];
+    for (i, p) in local.iter().enumerate() {
+        let q = d3dx_vec3_project(p, &viewport, &proj, &view, &world);
+        corners[i] = [q.x, q.y];
+    }
+    let uvs = [
+        [sp.u0, sp.v0],
+        [sp.u1, sp.v0],
+        [sp.u0, sp.v1],
+        [sp.u1, sp.v1],
+    ];
+    crate::anm::draw_textured_quad_corners(sp.texture_id, corners, uvs, e.vm.color, e.vm.additive);
+}
 
 fn normalize3(v: [f32; 3]) -> [f32; 3] {
     let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();

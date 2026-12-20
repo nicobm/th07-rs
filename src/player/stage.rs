@@ -88,26 +88,44 @@ pub struct Stage {
 /// combat VM arms it and the stage script consumes it at `STD_HALT`.
 static STAGE_SCRIPT_WAIT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
-/// Last stage camera (`pos`, `look_at`) copied for the effect manager, which
-/// runs outside `Stage` (weather effects read the camera).
-static STAGE_CAMERA: std::sync::OnceLock<std::sync::Mutex<([f32; 3], [f32; 3])>> =
+/// Last stage camera copied for the effect manager, which runs outside
+/// `Stage` (weather and stage background effects read the camera).
+type GlobalCameraState = ([f32; 3], [f32; 3], [f32; 3], f32);
+static STAGE_CAMERA: std::sync::OnceLock<std::sync::Mutex<GlobalCameraState>> =
     std::sync::OnceLock::new();
 
-fn camera_slot() -> &'static std::sync::Mutex<([f32; 3], [f32; 3])> {
-    STAGE_CAMERA.get_or_init(|| std::sync::Mutex::new(([0.0; 3], [0.0, 0.0, 1.0])))
+fn camera_slot() -> &'static std::sync::Mutex<GlobalCameraState> {
+    STAGE_CAMERA.get_or_init(|| {
+        std::sync::Mutex::new((
+            [0.0; 3],
+            [0.0, 0.0, 1.0],
+            [0.0, 1.0, 0.0],
+            std::f32::consts::FRAC_PI_6,
+        ))
+    })
 }
 
 /// Publishes the current stage camera for other managers.
-pub fn set_global_camera(pos: [f32; 3], look_at: [f32; 3]) {
+pub fn set_global_camera(pos: [f32; 3], look_at: [f32; 3], up: [f32; 3], fov: f32) {
     if let Ok(mut slot) = camera_slot().lock() {
-        *slot = (pos, look_at);
+        *slot = (pos, look_at, up, fov);
     }
 }
 
 /// Returns the camera last published by [`Stage::update`].
 #[must_use]
 pub fn global_camera() -> ([f32; 3], [f32; 3]) {
-    camera_slot().lock().map_or(([0.0; 3], [0.0, 0.0, 1.0]), |c| *c)
+    camera_slot()
+        .lock()
+        .map_or(([0.0; 3], [0.0, 0.0, 1.0]), |c| (c.0, c.1))
+}
+
+/// Returns `(pos, look_at, up, fov)` as published by [`Stage::update`].
+#[must_use]
+pub fn global_camera_full() -> ([f32; 3], [f32; 3], [f32; 3], f32) {
+    camera_slot()
+        .lock()
+        .map_or(([0.0; 3], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0], std::f32::consts::FRAC_PI_6), |c| *c)
 }
 
 /// Adds to `g_Stage.scriptWaitTime` (`ECL_SET_SCRIPT_WAIT_TIME`).
@@ -589,7 +607,7 @@ impl Stage {
         }
 
         // Publish the camera for the effect manager (weather reads it).
-        set_global_camera(self.cam.pos, self.cam.look_at);
+        set_global_camera(self.cam.pos, self.cam.look_at, self.cam.up, self.cam.fov);
 
         if let Ok(mgr) = global_anm().lock() {
             for vm in &mut self.quad_vms {
