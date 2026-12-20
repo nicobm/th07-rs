@@ -2665,8 +2665,13 @@ impl CombatWorld {
         ecl_globals: &EclGlobalsHandle,
         pos: [f32; 2],
     ) {
-        if !player.is_bombing() && state.graze < 999_999 {
-            state.graze += 1;
+        if !player.is_bombing() {
+            if state.graze < 999_999 {
+                state.graze += 1;
+            }
+            if state.graze_in_stage < 9999 {
+                state.graze_in_stage += 1;
+            }
         }
         // `grazePos = (player.pos + pos) / 2`, converted back to local space
         // for the effect manager.

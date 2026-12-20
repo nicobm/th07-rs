@@ -94,6 +94,13 @@ pub struct GuiHud {
     pub boss_damage_tint: [i32; 4],
     /// `AsciiManager::uiFadeState`.
     pub ui_fade_state: i32,
+    /// `GuiImpl::finishedStage` (0 = none, 1 = pending bonus, 2 = shown).
+    pub finished_stage: i32,
+    pub stage_clear_bonus: i32,
+    pub clear_power: i32,
+    pub clear_point_items: i32,
+    pub clear_cherry_max: i32,
+    pub clear_graze: i32,
 }
 
 impl Default for GuiHud {
@@ -121,6 +128,12 @@ impl GuiHud {
             boss_markers: std::array::from_fn(|_| AnmVm::default()),
             boss_damage_tint: [0; 4],
             ui_fade_state: 0,
+            finished_stage: 0,
+            stage_clear_bonus: 0,
+            clear_power: 0,
+            clear_point_items: 0,
+            clear_cherry_max: 0,
+            clear_graze: 0,
         }
     }
 
@@ -166,6 +179,12 @@ impl GuiHud {
         self.bonus_score.display_arg = 0;
         self.status_popup.display_arg = 0;
         self.spell_card_bonus.display_arg = 0;
+        self.finished_stage = 0;
+        self.stage_clear_bonus = 0;
+        self.clear_power = 0;
+        self.clear_point_items = 0;
+        self.clear_cherry_max = 0;
+        self.clear_graze = 0;
         if reinit_vms || self.vms0.len() != 14 {
             let mut vms: Vec<AnmVm> = (0..14)
                 .map(|k| AnmVm::with_script("front.anm", k as u32))
@@ -266,8 +285,28 @@ impl GuiHud {
         }
     }
 
-    /// Per-frame GUI bookkeeping: stage-6 delayed theme, boss bar easing.
-    pub fn advance(&mut self, stage: i32, boss_present: bool, boss_hp: f32) {
+    /// `Gui.cpp:991-1015` (`MSG_STAGERESULTS`): snapshot the stage-clear
+    /// counters and arm the bonus computation.
+    pub fn begin_stage_results(&mut self, state: &GameState) {
+        self.clear_power = state.power;
+        self.clear_point_items = state.point_items_stage;
+        self.clear_cherry_max = state.cherry_max;
+        self.clear_graze = state.graze_in_stage;
+        self.finished_stage = 1;
+    }
+
+    /// Per-frame GUI bookkeeping: stage-6 delayed theme, boss bar easing,
+    /// and the `Gui::UpdateGui` stage-clear bonus calculation.
+    #[allow(clippy::too_many_arguments)]
+    pub fn advance(
+        &mut self,
+        state: &mut GameState,
+        boss_present: bool,
+        boss_hp: f32,
+        life_count: u8,
+        is_replay: bool,
+    ) {
+        let stage = state.stage;
         self.frame_counter += 1;
         if stage == 6 && self.frame_counter == 300 {
             // `Gui.cpp:138-141`: Stage 6 starts silent and starts its stage
@@ -305,6 +344,38 @@ impl GuiHud {
                 self.spell_card_bonus.display_arg = 0;
             }
             self.spell_card_bonus.timer += 1;
+        }
+        if self.finished_stage == 1 {
+            let mut score_bonus = 0i32;
+            score_bonus += state.stage * 100_000;
+            score_bonus += self.clear_graze * 50;
+            score_bonus += self.clear_point_items * 5000;
+            score_bonus += self.clear_cherry_max;
+            let clear_bonus_lives = state.stage >= 7
+                || (state.stage == 6 && !state.practice && !is_replay);
+            if clear_bonus_lives {
+                score_bonus += state.lives * 2_000_000;
+                score_bonus += state.bombs * 400_000;
+            }
+            use crate::game::Difficulty;
+            match state.difficulty {
+                Difficulty::Easy => score_bonus /= 2,
+                Difficulty::Hard => score_bonus = score_bonus * 12 / 10,
+                Difficulty::Lunatic => score_bonus = score_bonus * 15 / 10,
+                Difficulty::Extra | Difficulty::Phantasm => score_bonus <<= 1,
+                Difficulty::Normal => {}
+            }
+            match life_count {
+                3 => score_bonus = score_bonus * 5 / 10,
+                4 => score_bonus = (score_bonus << 1) / 10,
+                _ => {}
+            }
+            self.stage_clear_bonus = score_bonus;
+            // `Gui.cpp:1426-1435`: the original adds the bonus ten times.
+            for _ in 0..10 {
+                state.add_score(score_bonus.max(0) as u64);
+            }
+            self.finished_stage += 1;
         }
         self.update_boss_state(boss_present, boss_hp);
     }
@@ -397,6 +468,8 @@ pub fn draw_hud(
     spellcard_secs: Option<i32>,
     player_x: f32,
     border_state: BorderState,
+    life_count: u8,
+    is_replay: bool,
 ) {
     let Ok(anm) = global_anm().lock() else {
         return;
@@ -826,6 +899,67 @@ pub fn draw_hud(
         let bonus_x = (384.0 - bonus.len() as f32 * 32.0) / 2.0 + 32.0;
         draw_ascii_string(&anm, &bonus, bonus_x, 96.0, 2.0, 2.0, 14.0, 0xffff_8080);
     }
+
+    // `Gui::OnDraw` stage-clear tally (`Gui.cpp:159-263`).
+    if hud.finished_stage != 0 {
+        let x = 144.0f32;
+        let mut y = 128.0f32;
+        let title = if state.stage < 6 {
+            "Stage Clear"
+        } else {
+            "All Clear!"
+        };
+        draw_ascii_string(&anm, title, x, y, 1.0, 1.0, 14.0, 0xffff_ff40);
+        y += 32.0;
+        let line = format!("Clear  = {:8}", state.stage * 1_000_000);
+        draw_ascii_string(&anm, &line, x, y, 1.0, 1.0, 14.0, 0xffff_ffff);
+        y += 16.0;
+        let line = format!("Point  = {:8}", hud.clear_point_items * 50_000);
+        draw_ascii_string(&anm, &line, x, y, 1.0, 1.0, 14.0, 0xffe0_e0ff);
+        y += 16.0;
+        let line = format!("Graze  = {:8}", hud.clear_graze * 500);
+        draw_ascii_string(&anm, &line, x, y, 1.0, 1.0, 14.0, 0xffd0_d0ff);
+        y += 16.0;
+        let line = format!("Cherry = {:8}", hud.clear_cherry_max * 10);
+        draw_ascii_string(&anm, &line, x, y, 1.0, 1.0, 14.0, 0xffd0_d0ff);
+        let show_lives = state.stage >= 7
+            || (state.stage == 6 && !state.practice && !is_replay);
+        if show_lives {
+            y += 16.0;
+            let line = format!("Player ={:9}", state.lives * 20_000_000);
+            draw_ascii_string(&anm, &line, x, y, 1.0, 1.0, 14.0, 0xffff_ff80);
+            y += 16.0;
+            let line = format!("Bomb   = {:8}", state.bombs * 4_000_000);
+            draw_ascii_string(&anm, &line, x, y, 1.0, 1.0, 14.0, 0xffff_ff80);
+        }
+        y += 32.0;
+        use crate::game::Difficulty;
+        let rank_line = match state.difficulty {
+            Difficulty::Easy => "Easy Rank    *0.5",
+            Difficulty::Normal => "Normal Rank  *1.0",
+            Difficulty::Hard => "Hard Rank    *1.2",
+            Difficulty::Lunatic => "Lunatic Rank *1.5",
+            Difficulty::Extra => "Extra Rank   *2.0",
+            Difficulty::Phantasm => "Phantasm Rank*2.0",
+        };
+        draw_ascii_string(&anm, rank_line, x, y, 1.0, 1.0, 14.0, 0xffff_8080);
+        y += 16.0;
+        if !matches!(state.difficulty, Difficulty::Extra | Difficulty::Phantasm)
+            && !state.practice
+        {
+            let penalty = match life_count {
+                3 => Some("Player Penalty*0.5"),
+                4 => Some("Player Penalty*0.2"),
+                _ => None,
+            };
+            if let Some(text) = penalty {
+                draw_ascii_string(&anm, text, x, y, 1.0, 1.0, 14.0, 0xffff_8080);
+                y += 16.0;
+            }
+        }
+        let total = format!("Total = {:8}0", hud.stage_clear_bonus);
+        draw_ascii_string(&anm, &total, x, y, 1.0, 1.0, 14.0, 0xffff_ffff);
+    }
 }
 
 /// Rasterizes and caches a UTF-8 (Japanese) spellcard name for the playfield
@@ -928,8 +1062,61 @@ mod tests {
     }
 
     #[test]
+    fn stage_clear_bonus_and_results_match_gui_cpp() {
+        let mut hud = GuiHud::new();
+        let mut state = crate::game::GameState {
+            stage: 1,
+            difficulty: crate::game::Difficulty::Normal,
+            power: 64,
+            lives: 3,
+            bombs: 2,
+            point_items_stage: 12,
+            graze_in_stage: 240,
+            cherry_max: 50_000,
+            ..crate::game::GameState::default()
+        };
+        hud.reset_for_stage(true, None);
+        hud.begin_stage_results(&state);
+        assert_eq!(hud.finished_stage, 1);
+        assert_eq!(hud.clear_power, 64);
+        assert_eq!(hud.clear_point_items, 12);
+        assert_eq!(hud.clear_cherry_max, 50_000);
+        assert_eq!(hud.clear_graze, 240);
+        hud.advance(&mut state, false, 0.0, 2, false);
+        assert_eq!(hud.finished_stage, 2);
+        // 100000 + 240*50 + 12*5000 + 50000 = 222000; normal rank and
+        // default lifeCount 2 apply no multiplier; added 10 times.
+        assert_eq!(hud.stage_clear_bonus, 222_000);
+        assert_eq!(state.score, 2_220_000);
+        // The bonus is only added once.
+        hud.advance(&mut state, false, 0.0, 2, false);
+        assert_eq!(state.score, 2_220_000);
+
+        // Extra stage doubles and includes lives/bombs bonus.
+        let mut hud = GuiHud::new();
+        let mut state = crate::game::GameState {
+            stage: 7,
+            difficulty: crate::game::Difficulty::Extra,
+            practice: false,
+            lives: 2,
+            bombs: 3,
+            point_items_stage: 0,
+            graze_in_stage: 0,
+            cherry_max: 0,
+            ..crate::game::GameState::default()
+        };
+        hud.reset_for_stage(true, None);
+        hud.begin_stage_results(&state);
+        hud.advance(&mut state, false, 0.0, 2, false);
+        let base = 7 * 100_000 + 2 * 2_000_000 + 3 * 400_000;
+        assert_eq!(hud.stage_clear_bonus, base * 2);
+        assert_eq!(state.score, (base * 2 * 10) as u64);
+    }
+
+    #[test]
     fn gui_formatted_text_slides_in_and_expires_like_gui_cpp() {
         let mut hud = GuiHud::new();
+        let mut state = crate::game::GameState::default();
         hud.show_bonus_score(123_400);
         assert_eq!(hud.bonus_score.pos, [416.0, 48.0]);
         assert_eq!(hud.bonus_score.display_arg, 1);
@@ -938,13 +1125,13 @@ mod tests {
         hud.show_spellcard_bonus(2_000_000);
         assert_eq!(hud.spell_card_bonus.display_arg, 1);
 
-        hud.advance(1, false, 0.0);
+        hud.advance(&mut state, false, 0.0, 2, false);
         assert_eq!(hud.bonus_score.timer, 1);
         assert_eq!(hud.bonus_score.pos[0], 416.0);
-        hud.advance(1, false, 0.0);
+        hud.advance(&mut state, false, 0.0, 2, false);
         assert!((hud.bonus_score.pos[0] - (416.0 - 312.0 / 30.0)).abs() < 1e-4);
         for _ in 0..29 {
-            hud.advance(1, false, 0.0);
+            hud.advance(&mut state, false, 0.0, 2, false);
         }
         assert_eq!(hud.bonus_score.pos[0], 104.0);
         assert_eq!(hud.status_popup.pos[0], 104.0);
@@ -952,20 +1139,20 @@ mod tests {
         // 31 updates so far; 219 more reach timer 250 with the popup visible,
         // and the following update hides it.
         for _ in 0..219 {
-            hud.advance(1, false, 0.0);
+            hud.advance(&mut state, false, 0.0, 2, false);
         }
         assert_eq!(hud.bonus_score.timer, 250);
         assert_eq!(hud.bonus_score.display_arg, 1);
-        hud.advance(1, false, 0.0);
+        hud.advance(&mut state, false, 0.0, 2, false);
         assert_eq!(hud.bonus_score.display_arg, 0);
         assert_eq!(hud.status_popup.display_arg, 0);
         assert_eq!(hud.spell_card_bonus.display_arg, 1);
         for _ in 0..29 {
-            hud.advance(1, false, 0.0);
+            hud.advance(&mut state, false, 0.0, 2, false);
         }
         assert_eq!(hud.spell_card_bonus.timer, 280);
         assert_eq!(hud.spell_card_bonus.display_arg, 1);
-        hud.advance(1, false, 0.0);
+        hud.advance(&mut state, false, 0.0, 2, false);
         assert_eq!(hud.spell_card_bonus.display_arg, 0);
     }
 

@@ -252,6 +252,8 @@ impl Supervisor {
         }
         self.game.stage = next;
         self.game.stage_frame = 0;
+        self.game.graze_in_stage = 0;
+        self.game.point_items_stage = 0;
         self.prev_game_input = 0;
         self.player.reset_stage_shots();
         self.player.active_bomb = None;
@@ -326,9 +328,15 @@ impl Supervisor {
                         input
                     };
                     let mut next_level = false;
+                    let mut stage_results = false;
                     if let Some(dlg) = &mut self.dialogue {
                         dlg.update(game_input, self.prev_game_input);
                         next_level = dlg.next_level;
+                        stage_results = dlg.stage_results;
+                        dlg.stage_results = false;
+                    }
+                    if stage_results {
+                        self.gui.begin_stage_results(&self.game);
                     }
                     if next_level {
                         self.prev_game_input = game_input;
@@ -445,7 +453,15 @@ impl Supervisor {
                         .as_ref()
                         .and_then(|c| c.active_boss())
                         .map(|b| b.hp as f32 / b.max_hp.max(1) as f32);
-                    self.gui.advance(self.game.stage, boss_present, boss_hp.unwrap_or(0.0));
+                    let life_count = self.config.life_count;
+                    let is_replay = self.replay.is_playing();
+                    self.gui.advance(
+                        &mut self.game,
+                        boss_present,
+                        boss_hp.unwrap_or(0.0),
+                        life_count,
+                        is_replay,
+                    );
                     if let Ok(anm) = crate::anm::global_anm().lock() {
                         self.gui.tick_vms(&anm);
                     }
@@ -619,6 +635,8 @@ impl Supervisor {
                     sc_secs,
                     self.player.x,
                     self.player.border_state,
+                    self.config.life_count,
+                    self.replay.is_playing(),
                 );
                 if self.replay.is_playing() {
                     draw_text_centered("REPLAY", 76.0, 26.0, 1.3, 0xffaa_eeff);

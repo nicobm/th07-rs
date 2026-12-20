@@ -146,7 +146,11 @@ pub struct GameState {
     pub bombs: i32,
     pub power: i32,
     pub graze: i32,
+    /// `g_GameManager.globals->grazeInStage` (capped 9999, reset per stage).
+    pub graze_in_stage: i32,
     pub point_items: i32,
+    /// `pointItemsCollectedThisStage` (reset per stage).
+    pub point_items_stage: i32,
     pub extends_from_points: i32,
     pub next_extend_points: i32,
     pub cherry: i32,
@@ -189,7 +193,9 @@ impl GameState {
             bombs: shot_type.initial_bombs(),
             power: if practice || stage >= 7 { 128 } else { 0 },
             graze: 0,
+            graze_in_stage: 0,
             point_items: 0,
+            point_items_stage: 0,
             extends_from_points: 0,
             next_extend_points: Self::next_extend_threshold(difficulty, 0),
             cherry: 0,
@@ -313,6 +319,7 @@ impl GameState {
     /// (`ItemManager.cpp:251-324`), triggering TH07 point extends.
     pub fn collect_point_item_with_score(&mut self, pts: u64) -> bool {
         self.point_items += 1;
+        self.point_items_stage += 1;
         self.add_score(pts);
 
         let mut extended = false;

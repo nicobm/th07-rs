@@ -149,6 +149,8 @@ pub struct DialogueVm {
     pub intro_timer: i32,
     /// Set by `MSG_NEXT_LEVEL` (11) so the supervisor advances the stage.
     pub next_level: bool,
+    /// Set by `MSG_STAGERESULTS` (9) to trigger stage-clear bookkeeping.
+    pub stage_results: bool,
     pub left_portrait: Option<i32>,
     pub right_portrait: Option<i32>,
     pub active_speaker: u8,
@@ -198,6 +200,7 @@ impl DialogueVm {
             intro_dims: [(0, 0), (0, 0)],
             intro_timer: 0,
             next_level: false,
+            stage_results: false,
             left_portrait: None,
             right_portrait: None,
             active_speaker: 0,
@@ -235,6 +238,7 @@ impl DialogueVm {
                 self.intro_dims = [(0, 0), (0, 0)];
                 self.intro_timer = 0;
                 self.next_level = false;
+                self.stage_results = false;
                 self.left_portrait = None;
                 self.right_portrait = None;
             }
@@ -375,8 +379,9 @@ impl DialogueVm {
                     self.frames_elapsed_during_pause = 0;
                 }
                 9 => {
-                    // MSG_STAGERESULTS (`Gui.cpp:995-1025`): the stage-clear
-                    // tally; the actual transition is driven by MSG_NEXT_LEVEL.
+                    // MSG_STAGERESULTS (`Gui.cpp:991-1015`): capture the
+                    // clear stats and start the stage bonus sequence.
+                    self.stage_results = true;
                 }
                 10 => {
                     // MSG_FREEZE: stop on this instruction without advancing
