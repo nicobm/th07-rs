@@ -66,6 +66,9 @@ pub struct AnmVm {
     pub color: u32,
     pub additive: bool,
     pub visible: bool,
+    /// `AnmVm::active` (flag bit 1): draw-time gate separate from
+    /// `visible`; enemy-owned effects toggle it via `hasNoCollision`.
+    pub active: bool,
     pub finished: bool,
     /// `AnmVm::isStopped`: `ANM_STOP` / `ANM_STOP_HIDE` halted the script but a
     /// pending interrupt can still revive it (see [`AnmVm::tick`]).
@@ -124,6 +127,7 @@ impl Default for AnmVm {
             color: 0xffff_ffff,
             additive: false,
             visible: true,
+            active: true,
             finished: false,
             stopped: false,
             pending_interrupt: 0,
@@ -1214,7 +1218,7 @@ impl AnmManager {
         scale: [f32; 2],
         color: u32,
     ) -> bool {
-        if !vm.visible || vm.active_sprite_id < 0 || (color >> 24) == 0 {
+        if !vm.visible || !vm.active || vm.active_sprite_id < 0 || (color >> 24) == 0 {
             return false;
         }
         let sprite_key = vm.sprite_anm_key.as_deref().unwrap_or(&vm.anm_key);

@@ -391,7 +391,7 @@ impl EffectManager {
         color: u32,
         ctx: &EffectCtx,
         mgr: Option<&AnmManager>,
-        special: bool,
+        z_write_disable: bool,
     ) {
         let info = EFFECT_MAPPING[id.clamp(0, 33) as usize];
         let key = self.anm_key_for(info.anm).to_owned();
@@ -402,9 +402,7 @@ impl EffectManager {
             if let Some(mgr) = mgr {
                 effect.vm.tick(mgr);
             }
-            if !special {
-                effect.vm.z_write_disable = true;
-            }
+            effect.vm.z_write_disable = z_write_disable;
             effect.vm.color = color;
             effect.anm_key = key;
             effect.update = info.update;
@@ -509,7 +507,7 @@ impl EffectManager {
         let mut last = None;
         for _ in 0..count.max(0) {
             let slot = self.take_slot()?;
-            self.prepare(slot, id, pos, [0.0; 3], color, ctx, mgr, false);
+            self.prepare(slot, id, pos, [0.0; 3], color, ctx, mgr, true);
             last = Some(slot);
         }
         last
@@ -703,7 +701,7 @@ impl EffectManager {
             crate::player::stage::global_camera_full();
         for &i in &self.layer[1] {
             let e = &self.effects[i];
-            if e.vm.active_sprite_id < 0 || !e.vm.visible {
+            if e.vm.active_sprite_id < 0 || !e.vm.visible || !e.vm.active {
                 continue;
             }
             if e.draw_type == 3 {
@@ -729,7 +727,7 @@ impl EffectManager {
     pub fn draw(&self, mgr: &AnmManager) {
         for &i in &self.layer[0] {
             let e = &self.effects[i];
-            if e.vm.active_sprite_id < 0 || !e.vm.visible {
+            if e.vm.active_sprite_id < 0 || !e.vm.visible || !e.vm.active {
                 continue;
             }
             let _ = mgr.draw_vm_screen_at(
@@ -743,7 +741,7 @@ impl EffectManager {
                 crate::player::stage::global_camera_full();
             for &i in &self.layer[2] {
                 let e = &self.effects[i];
-                if e.vm.active_sprite_id < 0 || !e.vm.visible {
+                if e.vm.active_sprite_id < 0 || !e.vm.visible || !e.vm.active {
                     continue;
                 }
                 draw_billboard_effect(
@@ -759,7 +757,7 @@ impl EffectManager {
         }
         for &i in &self.layer[3] {
             let e = &self.effects[i];
-            if e.vm.active_sprite_id < 0 || !e.vm.visible {
+            if e.vm.active_sprite_id < 0 || !e.vm.visible || !e.vm.active {
                 continue;
             }
             let _ = mgr.draw_vm_screen_at(
@@ -1221,12 +1219,15 @@ fn orbit_update(e: &mut Effect) -> bool {
     let theta = 2.0 * e.angle_vel;
     let (sin_t, cos_t) = theta.sin_cos();
 
-    let mut offset = [axis[1], -axis[0], 0.0];
-    if offset[0] * offset[0] + offset[1] * offset[1] < 0.00001 {
-        offset = [1.0, 0.0, 0.0];
+    // `EffectManager.cpp:168-179`: the degenerate branch assigns the unit
+    // X axis to `orbitAxis` (unused afterwards) and leaves `orbitOffset`
+    // unnormalised, so an axis parallel to Z produces a zero orbit radius.
+    let offset_raw = [axis[1], -axis[0], 0.0];
+    let offset = if offset_raw[0] * offset_raw[0] + offset_raw[1] * offset_raw[1] < 0.00001 {
+        offset_raw
     } else {
-        offset = normalize3(offset);
-    }
+        normalize3(offset_raw)
+    };
     let v = [
         offset[0] * e.radius,
         offset[1] * e.radius,
@@ -1377,6 +1378,53 @@ mod tests {
             "accel decelerates the burst"
         );
         assert_eq!(fx.layer[0].len(), 2, "both draw in the 2D layer");
+    }
+
+    #[test]
+    fn spawn_variants_match_z_write_disable_flags() {
+        let mgr = manager_with_etama(vec![
+            (0xae, vec![instr(3, 0, &[1]), instr(20, 0, &[])]),
+            (0xda, vec![instr(3, 0, &[1]), instr(20, 0, &[])]),
+        ]);
+        let mut fx = EffectManager::new();
+        fx.reset_for_stage(1);
+        let normal = fx
+            .spawn_effect(3, [0.0; 3], 1, 0xffff_ffff, &ctx(), Some(&mgr))
+            .expect("normal slot");
+        assert!(fx.effects[normal].vm.z_write_disable);
+        let ex = fx
+            .spawn_effect_ex(3, [0.0; 3], [1.0; 3], 1, 0xffff_ffff, &ctx(), Some(&mgr))
+            .expect("ex slot");
+        assert!(!fx.effects[ex].vm.z_write_disable);
+        let special = fx
+            .spawn_special_effect(25, [0.0; 3], 1, 0xffff_ffff, &ctx(), Some(&mgr))
+            .expect("special slot");
+        assert!(fx.effects[special].vm.z_write_disable);
+    }
+
+    #[test]
+    fn orbit_axis_parallel_to_z_matches_degenerate_cpp_fallback() {
+        let mut degenerate = Effect {
+            emitter_pos: [100.0, 200.0, 300.0],
+            direction: [0.0, 0.0, 1.0],
+            radius: 10.0,
+            angle_vel: 0.5,
+            ..Effect::empty()
+        };
+        assert!(orbit_update(&mut degenerate));
+        assert_eq!(degenerate.pos, [100.0, 200.0, 300.0]);
+
+        let mut lateral = Effect {
+            emitter_pos: [100.0, 200.0, 300.0],
+            direction: [1.0, 0.0, 0.0],
+            radius: 10.0,
+            angle_vel: 0.0,
+            ..Effect::empty()
+        };
+        assert!(orbit_update(&mut lateral));
+        assert!((lateral.pos[0] - 100.0).abs() < 1e-4);
+        assert!((lateral.pos[1] - 190.0).abs() < 1e-4);
+        assert!((lateral.pos[2] - 300.0).abs() < 1e-4);
     }
 
     #[test]

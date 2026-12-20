@@ -4057,7 +4057,7 @@ impl CombatWorld {
             for i in 0..e.effects_num {
                 let Some(slot) = e.effects[i] else { continue };
                 if let Some(effect) = fx.effect_mut(slot) {
-                    effect.vm.visible = visible;
+                    effect.vm.active = visible;
                     effect.emitter_pos = pos;
                     if effect.radius < e.effect_distance {
                         effect.radius += 0.3;
@@ -5388,8 +5388,12 @@ impl CombatWorld {
                 100 => {
                     // ECL_SPAWN_EFFECT: attach effect 13 (orbit aura) to this
                     // enemy; args 1..3 = orbit axis, arg 4 = radius target.
-                    let color = crate::effect::BULLET_COLORS
-                        [resolve_i(e, 0, rng).rem_euclid(28) as usize];
+                    // `BulletManager::RegisterChain` points `g_BulletColor`
+                    // at `g_DefaultBulletColors`; ECL_SPAWN_EFFECT uses that
+                    // runtime table (not `g_BulletColorsArray`).
+                    let color = crate::combat::bullet_manager::default_bullet_color(
+                        resolve_i(e, 0, rng).rem_euclid(28) as usize,
+                    );
                     let ctx = Self::effect_ctx(player_x, player_y, state);
                     let pos = [e.x - PLAYFIELD_X, e.y - PLAYFIELD_Y, 0.0];
                     let mut spawned = None;
@@ -5811,6 +5815,9 @@ impl CombatWorld {
                         || player.player_state != crate::player::PlayerState::Alive)
                 {
                     e.timer -= 1;
+                    // `goto LAB_00421da7` still reaches `Enemy::UpdateEffects`
+                    // (EnemyManager.cpp:1091) before the loop continues.
+                    Self::update_enemy_effects(e);
                     continue;
                 }
                 if let Some(ecl) = ecl.as_ref() {
@@ -5907,7 +5914,6 @@ impl CombatWorld {
                     }
                 }
                 Self::update_interps(e);
-                Self::update_enemy_effects(e);
                 let prev_x = e.x;
                 let prev_y = e.y;
                 // `EnemyManager.cpp:672-681`: `Enemy::Move`/ClampPos (and the
@@ -5940,6 +5946,10 @@ impl CombatWorld {
                         }
                     }
                 }
+                // `Enemy::UpdateEffects` runs after `Enemy::Move`/ring follow
+                // (EnemyManager.cpp:672-681 then 1091), so emitters and
+                // `angleVel` see the moved position.
+                Self::update_enemy_effects(e);
                 e.delta_pos = [e.x - prev_x, e.y - prev_y, 0.0];
                 if e.trail_flags != 0 && e.trail_count > 0 {
                     let count = e.trail_count as usize;
@@ -11459,6 +11469,107 @@ mod tests {
         world.update(&mut player, &mut state, false, false);
         assert_eq!(world.lasers.len(), 1);
         assert!((world.lasers[0].end_offset - 102.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn ecl_spawn_effect_uses_default_bullet_colors() {
+        let mut world = world_with_sub(vec![ins(
+            100,
+            0,
+            0,
+            &[
+                5,
+                1.0f32.to_bits() as i32,
+                0.0f32.to_bits() as i32,
+                0.0f32.to_bits() as i32,
+                123.0f32.to_bits() as i32,
+            ],
+        )]);
+        let old_effects = crate::effect::global_effects()
+            .lock()
+            .expect("effects")
+            .effects
+            .clone();
+        let mut e = enemy_running(0);
+        e.x = PLAYFIELD_X + 50.0;
+        e.y = PLAYFIELD_Y + 60.0;
+        world.enemies.push(e);
+        let mut player = Player::new(ShotType::ReimuA);
+        player.player_state = PlayerState::Alive;
+        player.x = 1000.0;
+        player.y = 1000.0;
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+        let slot = world.enemies[0].effects[0].expect("attached effect");
+        {
+            let fx = crate::effect::global_effects().lock().expect("effects");
+            let effect = &fx.effects[slot];
+            assert_eq!(
+                effect.vm.color,
+                crate::combat::bullet_manager::DEFAULT_BULLET_COLORS[5],
+                "ECL_SPAWN_EFFECT uses g_BulletColor == g_DefaultBulletColors"
+            );
+            assert_eq!(effect.direction, [1.0, 0.0, 0.0]);
+        }
+        crate::effect::global_effects()
+            .lock()
+            .expect("effects")
+            .effects = old_effects;
+    }
+
+    #[test]
+    fn enemy_owned_effects_follow_post_move_position_and_active_flag() {
+        let mut world = world_with_subs(vec![vec![]]);
+        let old_effects = crate::effect::global_effects()
+            .lock()
+            .expect("effects")
+            .effects
+            .clone();
+        let ctx = crate::effect::EffectCtx::default();
+        let slot = {
+            let mut fx = crate::effect::global_effects().lock().expect("effects");
+            fx.spawn_effect(3, [0.0; 3], 1, 0xffff_ffff, &ctx, None)
+                .expect("effect slot")
+        };
+        let mut e = enemy_running(0);
+        e.sub_id = None;
+        e.x = PLAYFIELD_X + 160.0;
+        e.y = PLAYFIELD_Y + 100.0;
+        e.vx = 16.0;
+        e.vy = 0.0;
+        e.effects[0] = Some(slot);
+        e.effects_num = 1;
+        e.effect_distance = 1.0;
+        e.has_no_collision = false;
+        world.enemies.push(e);
+        let mut player = Player::new(ShotType::ReimuA);
+        player.player_state = PlayerState::Alive;
+        player.x = 1000.0;
+        player.y = 1000.0;
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+        let moved_x = world.enemies[0].x;
+        {
+            let fx = crate::effect::global_effects().lock().expect("effects");
+            let effect = &fx.effects[slot];
+            assert_eq!(moved_x, PLAYFIELD_X + 176.0);
+            assert!((effect.emitter_pos[0] - (moved_x - PLAYFIELD_X)).abs() < 1e-4);
+            assert!((effect.emitter_pos[1] - 100.0).abs() < 1e-4);
+            assert!(effect.vm.active);
+            assert!((effect.radius - 0.3).abs() < 1e-4);
+            assert!((effect.angle_vel - std::f32::consts::PI / 100.0).abs() < 1e-6);
+        }
+        world.enemies[0].has_no_collision = true;
+        world.enemies[0].vx = 0.0;
+        world.update(&mut player, &mut state, false, false);
+        {
+            let fx = crate::effect::global_effects().lock().expect("effects");
+            assert!(!fx.effects[slot].vm.active);
+        }
+        crate::effect::global_effects()
+            .lock()
+            .expect("effects")
+            .effects = old_effects;
     }
 
     #[test]
