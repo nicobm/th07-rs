@@ -371,7 +371,7 @@ fn copy_source(src: &DiscoveredSource, dst: &Path) -> Result<String, String> {
 
 /// Verifies Touhou 07 v1.00b assets from a directory or `.zip` archive.
 pub fn verify_command(input: &Path) -> Result<(), String> {
-    println!("Verifying Touhou 07 (東方妖々夢 ～ Perfect Cherry Blossom v1.00b) assets from: {}", input.display());
+    println!("Verifying 東方妖々夢 ～ Perfect Cherry Blossom (v1.00b) assets from: {}", input.display());
     let bundle = discover_source(input)?;
 
     let mut ok = true;
@@ -471,9 +471,9 @@ pub fn install_command(input: &Path) -> Result<(), String> {
     let desktop_entry = format!(
         "[Desktop Entry]\n\
          Type=Application\n\
-         Name=Touhou 07 ~ Perfect Cherry Blossom\n\
+         Name=東方妖々夢 ～ Perfect Cherry Blossom\n\
          Name[ja]=東方妖々夢 ～ Perfect Cherry Blossom\n\
-         Comment=Pure-Rust translation of Touhou Youyoumu (v1.00b)\n\
+         Comment=Pure-Rust translation of 東方妖々夢 ～ Perfect Cherry Blossom\n\
          Exec={}\n\
          Icon=th07-rs\n\
          Terminal=false\n\
@@ -493,7 +493,7 @@ pub fn install_command(input: &Path) -> Result<(), String> {
 /// Prints helpful instructions when `Th07.dat` cannot be found at startup.
 pub fn print_missing_assets_help() {
     eprintln!(
-        "Touhou 07 (東方妖々夢 ～ Perfect Cherry Blossom v1.00b) assets were not found.\n\
+        "東方妖々夢 ～ Perfect Cherry Blossom (v1.00b) assets were not found.\n\
          \n\
          Required files (from your legal copy of Touhou 07):\n\
            - Th07.dat   (game data archive, PBG4)\n\

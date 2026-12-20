@@ -8,7 +8,7 @@ use std::process::ExitCode;
 
 fn print_usage() {
     println!(
-        "th07-rs — Pure-Rust Touhou 07 (東方妖々夢 ～ Perfect Cherry Blossom v1.00b)\n\
+        "th07-rs — Pure-Rust port of 東方妖々夢 ～ Perfect Cherry Blossom (v1.00b)\n\
          \n\
          Usage:\n\
            th07                         Launch game using installed/discovered assets\n\

@@ -19,7 +19,7 @@ use crate::ui::draw_hud;
 
 /// Official Japanese window title (rendered natively via pure-Rust `ab_glyph`
 /// with automatic CJK+Latin font selection on GNOME/Adwaita Wayland CSD).
-pub const WINDOW_TITLE: &str = "東方妖々夢　〜 Perfect Cherry Blossom";
+pub const WINDOW_TITLE: &str = "東方妖々夢 ～ Perfect Cherry Blossom";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SupervisorState {
