@@ -7,7 +7,8 @@
 
 use crate::anm::{draw_quad_3d, draw_solid_rect, global_anm, AnmVm};
 use crate::compat::{
-    d3dx_matrix_look_at_lh, d3dx_matrix_multiply, d3dx_matrix_perspective_fov_lh, D3DXVECTOR3,
+    d3dx_matrix_look_at_lh, d3dx_matrix_multiply, d3dx_matrix_perspective_fov_lh,
+    d3dx_vec3_cross, d3dx_vec3_normalize, D3DXVECTOR3,
 };
 use crate::player::std_parser::StdFile;
 use crate::sound::global_sound;
@@ -33,9 +34,10 @@ pub struct CamState {
 
 impl Default for CamState {
     fn default() -> Self {
+        // `Stage::Stage()` / `Stage::AddedCallback` (`Stage.cpp:76-81`, `783-788`).
         Self {
-            pos: [0.0, 0.0, 0.0],
-            look_at: [0.0, 0.0, 1.0],
+            pos: [0.0, 0.0, 1000.0],
+            look_at: [0.0, 0.0, 0.0],
             up: [0.0, 1.0, 0.0],
             fov: std::f32::consts::FRAC_PI_6, // 30 deg
         }
@@ -77,6 +79,8 @@ pub struct Stage {
     pub fog_end: (u32, f32, f32),
     pub fog_timer: i32,
     pub fog_duration: i32,
+    /// `Stage::color` (`STD_COLOR`, opcode 13): backdrop clear colour.
+    pub color: u32,
     pub scroll: f32,
 }
 
@@ -181,17 +185,18 @@ impl Stage {
             cam_timers: [0; 4],
             cam_timers_max: [0; 4],
             cam_ease: [0; 4],
-            fog_color: 0xff14_1c34,
+            fog_color: 0xff00_0000,
             fog_near: 200.0,
-            fog_far: 900.0,
-            fog_start: (0xff14_1c34, 200.0, 900.0),
-            fog_end: (0xff14_1c34, 200.0, 900.0),
+            fog_far: 500.0,
+            fog_start: (0xff00_0000, 200.0, 500.0),
+            fog_end: (0xff00_0000, 200.0, 500.0),
             fog_timer: 0,
             fog_duration: 0,
+            color: 0,
             scroll: 0.0,
         };
-        // Execute frame-0 setup instructions immediately
-        stage.step_script();
+        // The script executes starting on the first `OnUpdate` (`Stage.cpp:185`).
+        let _ = &mut stage;
         stage
     }
 
@@ -240,26 +245,21 @@ impl Stage {
                     }
                 }
                 1 => {
-                    // STD_FOG: color, near, far
-                    self.fog_color = ins.args[0] | 0xff00_0000;
+                    // STD_FOG (`Stage.cpp:215-220`): updates `skyFog` and
+                    // snapshots `fogStart`.
+                    self.fog_color = ins.args[0];
                     self.fog_near = ins.arg_f32(1);
                     self.fog_far = ins.arg_f32(2);
+                    self.fog_start = (self.fog_color, self.fog_near, self.fog_far);
                 }
                 2 => {
-                    // STD_FOG_INTERP: duration
-                    self.fog_duration = ins.arg_i32(0).max(1);
+                    // STD_FOG_INTERP (`Stage.cpp:221-225`): snapshot the
+                    // current fog as `fogEnd`; the next STD_FOG supplies
+                    // `fogStart`. The interpolation runs from `fogEnd` at
+                    // t=0 to `fogStart` at t=1.
+                    self.fog_end = (self.fog_color, self.fog_near, self.fog_far);
+                    self.fog_duration = ins.arg_i32(0);
                     self.fog_timer = 0;
-                    self.fog_start = (self.fog_color, self.fog_near, self.fog_far);
-                    if let Some(next_fog) = sf.script[self.script_idx + 1..]
-                        .iter()
-                        .find(|n| n.opcode == 1)
-                    {
-                        self.fog_end = (
-                            next_fog.args[0] | 0xff00_0000,
-                            next_fog.arg_f32(1),
-                            next_fog.arg_f32(2),
-                        );
-                    }
                 }
                 3 => {
                     // STD_HALT: `ECL_SET_SCRIPT_WAIT_TIME` may defer the halt
@@ -346,7 +346,8 @@ impl Stage {
                     self.cam_ease[3] = ins.arg_i32(1);
                 }
                 13 => {
-                    // STD_COLOR: backdrop tint, unused by this renderer.
+                    // STD_COLOR (`Stage.cpp:284-286`): backdrop clear colour.
+                    self.color = ins.args[0];
                 }
                 14 => self.cam_start.pos = Self::vec3(ins),
                 15 => self.cam_end.pos = Self::vec3(ins),
@@ -379,10 +380,12 @@ impl Stage {
                 29 => {
                     // STD_BG_SCRIPT1: `ExecuteAnmIdx(&vm1, arg + 0x300)` or
                     // `vm1.activeSpriteIdx = -1` when the argument is negative.
+                    // The Rust ANM manager stores `stg{N}bg.anm` scripts with
+                    // per-file indices starting at 0 (the original's `+0x300`
+                    // is only the global script-table base offset).
                     let idx = ins.arg_i32(0);
                     if idx >= 0 {
-                        self.vm1 =
-                            Some(AnmVm::with_script(&self.bg_anm, (idx + 0x300) as u32));
+                        self.vm1 = Some(AnmVm::with_script(&self.bg_anm, idx as u32));
                         // `ExecuteAnmIdx` runs the script once immediately.
                         if let Some(vm) = &mut self.vm1 {
                             if let Ok(mgr) = global_anm().lock() {
@@ -400,8 +403,7 @@ impl Stage {
                     // mirrored here for fidelity.
                     let idx = ins.arg_i32(0);
                     if idx >= 0 {
-                        self.vm2 =
-                            Some(AnmVm::with_script(&self.bg_anm, (idx + 0x300) as u32));
+                        self.vm2 = Some(AnmVm::with_script(&self.bg_anm, idx as u32));
                         if let Some(vm) = &mut self.vm2 {
                             if let Ok(mgr) = global_anm().lock() {
                                 vm.tick(&mgr);
@@ -475,11 +477,13 @@ impl Stage {
         for vm in [self.vm1.as_ref(), self.vm2.as_ref()].into_iter().flatten() {
             // The original only draws/drives VMs whose `activeSpriteIdx > 0`.
             if vm.active_sprite_id > 0 && vm.visible && !vm.finished {
+                // `SetupCameraStageBackground` maps this 2D camera 1:1 onto the
+                // playfield viewport `(32, 16, 384, 448)`.
                 let _ = anm.draw_sprite(
                     &vm.anm_key,
                     vm.active_sprite_id,
-                    vm.pos[0],
-                    vm.pos[1],
+                    PLAYFIELD_X + vm.pos[0],
+                    PLAYFIELD_Y + vm.pos[1],
                     vm.scale[0],
                     vm.scale[1],
                     vm.rotation[2],
@@ -566,18 +570,19 @@ impl Stage {
             }
         }
 
-        // Interpolate fog
-        if self.fog_duration > 0 {
+        // Interpolate fog (`Stage.cpp:445-473`): `skyFog = (fogStart - fogEnd)
+        // * t + fogEnd`, with t = timer / duration clamped to 1.
+        if self.fog_duration != 0 {
             self.fog_timer += 1;
-            let t = (self.fog_timer as f32 / self.fog_duration as f32).clamp(0.0, 1.0);
-            self.fog_near = self.fog_start.1 + (self.fog_end.1 - self.fog_start.1) * t;
-            self.fog_far = self.fog_start.2 + (self.fog_end.2 - self.fog_start.2) * t;
+            let t = (self.fog_timer as f32 / self.fog_duration as f32).min(1.0);
             let lerp_ch = |shift: u32| -> u32 {
-                let a = ((self.fog_start.0 >> shift) & 0xff) as f32;
-                let b = ((self.fog_end.0 >> shift) & 0xff) as f32;
-                ((a + (b - a) * t).clamp(0.0, 255.0) as u32) << shift
+                let start = ((self.fog_start.0 >> shift) & 0xff) as f32;
+                let end = ((self.fog_end.0 >> shift) & 0xff) as f32;
+                (((start - end) * t + end).clamp(0.0, 255.0) as u32) << shift
             };
-            self.fog_color = 0xff00_0000 | lerp_ch(16) | lerp_ch(8) | lerp_ch(0);
+            self.fog_color = lerp_ch(24) | lerp_ch(16) | lerp_ch(8) | lerp_ch(0);
+            self.fog_near = (self.fog_start.1 - self.fog_end.1) * t + self.fog_end.1;
+            self.fog_far = (self.fog_start.2 - self.fog_end.2) * t + self.fog_end.2;
             if self.fog_timer >= self.fog_duration {
                 self.fog_duration = 0;
             }
@@ -605,23 +610,28 @@ impl Stage {
     }
 
     pub fn draw(&self, _frame: i32) {
-        // Fill playfield with fog color (sky backdrop)
-        draw_solid_rect(PLAYFIELD_X, PLAYFIELD_Y, PLAYFIELD_W, PLAYFIELD_H, self.fog_color, false);
+        // `Supervisor.cpp:637/644` clears the render target to black each
+        // frame; the stage background is drawn by the 3D scene itself.
+        draw_solid_rect(PLAYFIELD_X, PLAYFIELD_Y, PLAYFIELD_W, PLAYFIELD_H, 0xff00_0000, false);
 
         // `OnDrawHighPrio` draws the stage background VMs before the 3D scene.
         self.draw_bg_vms();
 
-        // Render real 3D `.std` geometry using `stg{N}bg.anm`
-        let drawn_3d = self.draw_std_3d();
-
-        if !drawn_3d {
-            // Fallback scrolling grid if no `.std` geometry was in view
-            let mut y = PLAYFIELD_Y + self.scroll;
-            while y < PLAYFIELD_Y + PLAYFIELD_H {
-                draw_solid_rect(PLAYFIELD_X, y, PLAYFIELD_W, 1.0, 0x3399_ccff, false);
-                y += 32.0;
-            }
+        // `STD_COLOR` (opcode 13): clear the target with the backdrop colour
+        // when nonzero (`Stage.cpp:587-591`).
+        if self.color != 0 {
+            draw_solid_rect(
+                PLAYFIELD_X,
+                PLAYFIELD_Y,
+                PLAYFIELD_W,
+                PLAYFIELD_H,
+                self.color | 0xff00_0000,
+                false,
+            );
         }
+
+        // Render real 3D `.std` geometry using `stg{N}bg.anm`
+        let _ = self.draw_std_3d();
     }
 
     fn draw_std_3d(&self) -> bool {
@@ -635,12 +645,12 @@ impl Stage {
             return false;
         }
 
-        let eye = D3DXVECTOR3::new(self.cam.pos[0], self.cam.pos[1], self.cam.pos[2]);
-        let at = D3DXVECTOR3::new(
-            self.cam.pos[0] + self.cam.look_at[0],
-            self.cam.pos[1] + self.cam.look_at[1],
-            self.cam.pos[2] + self.cam.look_at[2],
-        );
+        let cam_pos = self.cam.pos;
+        let eye = D3DXVECTOR3::new(cam_pos[0], cam_pos[1], cam_pos[2]);
+        let look_v = D3DXVECTOR3::new(self.cam.look_at[0], self.cam.look_at[1], self.cam.look_at[2]);
+        let look_dir_v = d3dx_vec3_normalize(&look_v);
+        let look_dir = [look_dir_v.x, look_dir_v.y, look_dir_v.z];
+        let at = eye + look_dir_v;
         let up_len = (self.cam.up[0] * self.cam.up[0]
             + self.cam.up[1] * self.cam.up[1]
             + self.cam.up[2] * self.cam.up[2])
@@ -650,22 +660,46 @@ impl Stage {
         } else {
             D3DXVECTOR3::new(0.0, 1.0, 0.0)
         };
+        // `Stage::UpdateCamera` (`Stage.cpp:1177-1178`): right = lookAt x up.
+        let right_v = d3dx_vec3_normalize(&d3dx_vec3_cross(&look_v, &up));
+        let right = [right_v.x, right_v.y, right_v.z];
 
         let view = d3dx_matrix_look_at_lh(&eye, &at, &up);
         let proj = d3dx_matrix_perspective_fov_lh(
             self.cam.fov.clamp(0.15, 2.2),
             PLAYFIELD_W / PLAYFIELD_H,
-            10.0,
-            2400.0,
+            30.0,
+            1800.0,
         );
         let vp = d3dx_matrix_multiply(&view, &proj);
+
+        // Projects a world-space point through the stage camera into
+        // `(screen_x, screen_y, ndc_z)` matching `D3DXVec3Project`.
+        let project = |p: [f32; 3]| -> Option<(f32, f32, f32)> {
+            let vx = p[0] * vp.m[0][0] + p[1] * vp.m[1][0] + p[2] * vp.m[2][0] + vp.m[3][0];
+            let vy = p[0] * vp.m[0][1] + p[1] * vp.m[1][1] + p[2] * vp.m[2][1] + vp.m[3][1];
+            let vz = p[0] * vp.m[0][2] + p[1] * vp.m[1][2] + p[2] * vp.m[2][2] + vp.m[3][2];
+            let vw = p[0] * vp.m[0][3] + p[1] * vp.m[1][3] + p[2] * vp.m[2][3] + vp.m[3][3];
+            if vw <= 0.0 {
+                return None;
+            }
+            let nx = vx / vw;
+            let ny = vy / vw;
+            let nz = vz / vw;
+            Some((
+                PLAYFIELD_X + (nx + 1.0) * 0.5 * PLAYFIELD_W,
+                PLAYFIELD_Y + (1.0 - ny) * 0.5 * PLAYFIELD_H,
+                nz,
+            ))
+        };
 
         let fog_rgb = [
             ((self.fog_color >> 16) & 0xff) as f32 / 255.0,
             ((self.fog_color >> 8) & 0xff) as f32 / 255.0,
             (self.fog_color & 0xff) as f32 / 255.0,
         ];
-        let fog_span = (self.fog_far - self.fog_near).max(1.0);
+        let fog_span = self.fog_far - self.fog_near;
+        let fog_span = if fog_span.abs() > 0.001 { fog_span } else { 1.0 };
 
         // Build flat offset table from object index -> first quad_vm index
         let mut obj_vm_offsets = Vec::with_capacity(sf.objects.len());
@@ -686,105 +720,223 @@ impl Stage {
                 if obj.z_level != z_level {
                     continue;
                 }
-            let base_vm = obj_vm_offsets[obj_idx];
+                let base_vm = obj_vm_offsets[obj_idx];
 
-            // Coarse distance cull matching Stage.cpp:993 (1300^2).
-            let cx = obj.pos[0] + inst.pos[0] - self.stage_pos[0] + obj.size[0] * 0.5 - self.cam.pos[0];
-            let cy = obj.pos[1] + inst.pos[1] - self.stage_pos[1] + obj.size[1] * 0.5 - self.cam.pos[1];
-            let cz = obj.pos[2] + inst.pos[2] - self.stage_pos[2] + obj.size[2] * 0.5 - self.cam.pos[2];
-            if cx * cx + cy * cy + cz * cz > 1_690_000.0 {
-                continue;
-            }
-
-            for (qi, q) in obj.quads.iter().enumerate() {
-                let Some(vm) = self.quad_vms.get(base_vm + qi) else {
-                    continue;
-                };
-                if !vm.visible {
+                // Coarse distance cull matching Stage.cpp:987-996.
+                let cx = obj.pos[0] + inst.pos[0] - self.stage_pos[0]
+                    + obj.size[0] * 0.5
+                    - cam_pos[0];
+                let cy = obj.pos[1] + inst.pos[1] - self.stage_pos[1]
+                    + obj.size[1] * 0.5
+                    - cam_pos[1];
+                let cz = obj.pos[2] + inst.pos[2] - self.stage_pos[2]
+                    + obj.size[2] * 0.5
+                    - cam_pos[2];
+                if cx * cx + cy * cy + cz * cz > 1_690_000.0 {
                     continue;
                 }
-                let sprite_id = if vm.active_sprite_id >= 0 {
-                    vm.active_sprite_id
-                } else {
-                    0
-                };
-                let Some(sp) = anm.get_sprite(&self.bg_anm, sprite_id) else {
+                // View-direction frustum cull (`Stage.cpp:998-1004`).
+                let dot = cx * look_dir[0] + cy * look_dir[1] + cz * look_dir[2];
+                let radius = ((obj.size[0] * obj.size[0]
+                    + obj.size[1] * obj.size[1]
+                    + obj.size[2] * obj.size[2])
+                    .sqrt())
+                    * 0.5
+                    + 880.0;
+                if dot > radius || dot < 60.0 {
                     continue;
-                };
+                }
 
-                let w = if q.size[0] != 0.0 { q.size[0] } else { sp.width };
-                let h = if q.size[1] != 0.0 { q.size[1] } else { sp.height };
-                let hw = w * 0.5;
-                let hh = h * 0.5;
-
-                let qx = vm.pos[0] + q.pos[0] + inst.pos[0] - self.stage_pos[0];
-                let qy = vm.pos[1] + q.pos[1] + inst.pos[1] - self.stage_pos[1];
-                let qz = vm.pos[2] + q.pos[2] + inst.pos[2] - self.stage_pos[2];
-
-                let (sx, cx_r) = vm.rotation[0].sin_cos();
-                let (sy, cy_r) = vm.rotation[1].sin_cos();
-                let (sz, cz_r) = vm.rotation[2].sin_cos();
-
-                let local = [(-hw, -hh), (hw, -hh), (-hw, hh), (hw, hh)];
-                let mut clip = [[0.0f32; 4]; 4];
-                let mut fogs = [1.0f32; 4];
-                let mut behind_camera = true;
-
-                for i in 0..4 {
-                    let (lx, ly) = local[i];
-                    // Rotate Z -> X -> Y (matching D3D ANM quad rotation)
-                    let x1 = lx * cz_r - ly * sz;
-                    let y1 = lx * sz + ly * cz_r;
-                    let z1 = 0.0f32;
-
-                    let y2 = y1 * cx_r - z1 * sx;
-                    let z2 = y1 * sx + z1 * cx_r;
-
-                    let x3 = x1 * cy_r + z2 * sy;
-                    let z3 = -x1 * sy + z2 * cy_r;
-
-                    let wx = x3 + qx;
-                    let wy = y2 + qy;
-                    let wz = z3 + qz;
-
-                    let vw = wx * vp.m[0][3] + wy * vp.m[1][3] + wz * vp.m[2][3] + vp.m[3][3];
-                    if vw > 1.0 {
-                        behind_camera = false;
+                for (qi, q) in obj.quads.iter().enumerate() {
+                    let Some(vm) = self.quad_vms.get(base_vm + qi) else {
+                        continue;
+                    };
+                    if !vm.visible || vm.active_sprite_id < 0 {
+                        continue;
                     }
-                    let vx = wx * vp.m[0][0] + wy * vp.m[1][0] + wz * vp.m[2][0] + vp.m[3][0];
-                    let vy = wx * vp.m[0][1] + wy * vp.m[1][1] + wz * vp.m[2][1] + vp.m[3][1];
-                    let vz = wx * vp.m[0][2] + wy * vp.m[1][2] + wz * vp.m[2][2] + vp.m[3][2];
+                    let sprite_id = vm.active_sprite_id;
+                    let Some(sp) = anm.get_sprite(&self.bg_anm, sprite_id) else {
+                        continue;
+                    };
 
-                    clip[i] = [vx, vy, vz, vw.max(0.001)];
-                    let dist = ((wx - self.cam.pos[0]).powi(2)
-                        + (wy - self.cam.pos[1]).powi(2)
-                        + (wz - self.cam.pos[2]).powi(2))
-                    .sqrt();
-                    fogs[i] = ((self.fog_far - dist) / fog_span).clamp(0.0, 1.0);
+                    // `Stage.cpp:1014-1025`: the VM position is overwritten
+                    // every frame from `offset + quad.pos + instance.pos - stage.pos`.
+                    let qx = vm.offset[0] + q.pos[0] + inst.pos[0] - self.stage_pos[0];
+                    let qy = vm.offset[1] + q.pos[1] + inst.pos[1] - self.stage_pos[1];
+                    let qz = vm.offset[2] + q.pos[2] + inst.pos[2] - self.stage_pos[2];
+                    let scale_x = if q.size[0] != 0.0 {
+                        q.size[0] / sp.width.max(1.0)
+                    } else {
+                        vm.scale[0]
+                    };
+                    let scale_y = if q.size[1] != 0.0 {
+                        q.size[1] / sp.height.max(1.0)
+                    } else {
+                        vm.scale[1]
+                    };
+
+                    // `Stage.cpp:1027-1097`: `autoRotate == 2` quads are
+                    // camera-facing billboards projected to screen space with
+                    // manual fog/alpha fading (drawn with fog disabled).
+                    if vm.auto_rotate == 2 {
+                        let center = [qx, qy, qz];
+                        let Some((sx, sy, depth)) = project(center) else {
+                            continue;
+                        };
+                        if !(0.0..=1.0).contains(&depth) {
+                            continue;
+                        }
+                        let var_98 = if q.size[0] != 0.0 { q.size[0] } else { sp.width };
+                        let px_off = var_98 * scale_x;
+                        let p2 = [
+                            center[0] + right[0] * px_off,
+                            center[1] + right[1] * px_off,
+                            center[2] + right[2] * px_off,
+                        ];
+                        let Some((sx2, sy2, _)) = project(p2) else {
+                            continue;
+                        };
+                        let proj_len = ((sx2 - sx) * (sx2 - sx) + (sy2 - sy) * (sy2 - sy)).sqrt();
+                        let new_scale_x = if var_98.abs() > 0.001 {
+                            proj_len / var_98
+                        } else {
+                            0.0
+                        };
+                        let new_scale_y = new_scale_x;
+
+                        let fog_dist = ((center[0] - cam_pos[0]).powi(2)
+                            + (center[1] - cam_pos[1]).powi(2)
+                            + (center[2] - cam_pos[2]).powi(2))
+                        .sqrt();
+                        let mut color = vm.color;
+                        if self.fog_near < fog_dist {
+                            let denom = self.fog_near - self.fog_far;
+                            if denom.abs() < 0.001 {
+                                continue;
+                            }
+                            let t = (self.fog_near - fog_dist) / denom;
+                            if t >= 1.0 {
+                                continue;
+                            }
+                            let a = ((color >> 24) & 0xff) as f32;
+                            let r = ((color >> 16) & 0xff) as f32;
+                            let g = ((color >> 8) & 0xff) as f32;
+                            let b = (color & 0xff) as f32;
+                            let fr = ((self.fog_color >> 16) & 0xff) as f32;
+                            let fg = ((self.fog_color >> 8) & 0xff) as f32;
+                            let fb = (self.fog_color & 0xff) as f32;
+                            let mix = |c: f32, f: f32| -> u32 {
+                                (c - (c - f) * t).clamp(0.0, 255.0) as u32
+                            };
+                            let na = (a * (1.0 - t)).clamp(0.0, 255.0) as u32;
+                            color = (na << 24)
+                                | (mix(r, fr) << 16)
+                                | (mix(g, fg) << 8)
+                                | mix(b, fb);
+                        }
+                        let mut draw_x = sx;
+                        let mut draw_y = sy;
+                        // `DrawFacingCamera` (`AnmManager.cpp:1126-1183`).
+                        if vm.anchor & 1 != 0 {
+                            draw_x += sp.width * new_scale_x * 0.5;
+                        }
+                        if vm.anchor & 2 != 0 {
+                            draw_y += sp.height * new_scale_y * 0.5;
+                        }
+                        let _ = anm.draw_sprite(
+                            &self.bg_anm,
+                            sprite_id,
+                            draw_x,
+                            draw_y,
+                            new_scale_x,
+                            new_scale_y,
+                            vm.rotation[2],
+                            color,
+                            vm.additive,
+                        );
+                        drew_any = true;
+                        continue;
+                    }
+
+                    // Normal 3D quad (`AnmManager::Draw3`).
+                    let hw = sp.width * scale_x * 0.5;
+                    let hh = sp.height * scale_y * 0.5;
+                    let mut tx = qx;
+                    let mut ty = qy;
+                    let tz = qz;
+                    // Anchor bits shift the quad centre by half its size so the
+                    // quad starts at the VM position (`AnmManager.cpp:1446-1462`).
+                    if vm.anchor & 1 != 0 {
+                        tx += hw;
+                    }
+                    if vm.anchor & 2 != 0 {
+                        ty += hh;
+                    }
+                    // `Draw3` also adds `vm->offset` after RenderObjects already
+                    // folded it into `vm->pos` (`AnmManager.cpp:1464-1465`).
+                    tx += vm.offset[0];
+                    ty += vm.offset[1];
+
+                    let (sx_rot, cx_rot) = vm.rotation[0].sin_cos();
+                    let (sy_rot, cy_rot) = vm.rotation[1].sin_cos();
+                    let (sz_rot, cz_rot) = vm.rotation[2].sin_cos();
+
+                    let local = [(-hw, -hh), (hw, -hh), (-hw, hh), (hw, hh)];
+                    let mut clip = [[0.0f32; 4]; 4];
+                    let mut fogs = [1.0f32; 4];
+                    let mut all_behind = true;
+
+                    for i in 0..4 {
+                        let (lx, ly) = local[i];
+                        // D3D row-vector transform: S -> Rx -> Ry -> Rz.
+                        let x1 = lx;
+                        let y1 = ly * cx_rot;
+                        let z1 = ly * sx_rot;
+                        let x2 = x1 * cy_rot + z1 * sy_rot;
+                        let y2 = y1;
+                        let z2 = -x1 * sy_rot + z1 * cy_rot;
+                        let x3 = x2 * cz_rot - y2 * sz_rot;
+                        let y3 = x2 * sz_rot + y2 * cz_rot;
+
+                        let wx = x3 + tx;
+                        let wy = y3 + ty;
+                        let wz = z2 + tz;
+
+                        let vw = wx * vp.m[0][3] + wy * vp.m[1][3] + wz * vp.m[2][3] + vp.m[3][3];
+                        if vw > 0.001 {
+                            all_behind = false;
+                        }
+                        let vx = wx * vp.m[0][0] + wy * vp.m[1][0] + wz * vp.m[2][0] + vp.m[3][0];
+                        let vy = wx * vp.m[0][1] + wy * vp.m[1][1] + wz * vp.m[2][1] + vp.m[3][1];
+                        let vz = wx * vp.m[0][2] + wy * vp.m[1][2] + wz * vp.m[2][2] + vp.m[3][2];
+
+                        clip[i] = [vx, vy, vz, vw.max(0.001)];
+                        // D3D vertex fog uses view-space depth (`w` = view z).
+                        fogs[i] = ((self.fog_far - vw) / fog_span).clamp(0.0, 1.0);
+                    }
+
+                    if all_behind {
+                        continue;
+                    }
+
+                    let u0 = sp.u0 + vm.uv_scroll[0];
+                    let v0 = sp.v0 + vm.uv_scroll[1];
+                    let u1 = sp.u1 + vm.uv_scroll[0];
+                    let v1 = sp.v1 + vm.uv_scroll[1];
+                    let uvs = [[u0, v0], [u1, v0], [u0, v1], [u1, v1]];
+
+                    draw_quad_3d(
+                        sp.texture_id,
+                        clip,
+                        uvs,
+                        vm.color,
+                        fog_rgb,
+                        fogs,
+                        vm.additive,
+                    );
+                    drew_any = true;
                 }
-
-                if behind_camera {
-                    continue;
-                }
-
-                let u0 = sp.u0 + vm.uv_scroll[0];
-                let v0 = sp.v0 + vm.uv_scroll[1];
-                let u1 = sp.u1 + vm.uv_scroll[0];
-                let v1 = sp.v1 + vm.uv_scroll[1];
-                let uvs = [[u0, v0], [u1, v0], [u0, v1], [u1, v1]];
-
-                draw_quad_3d(
-                    sp.texture_id,
-                    clip,
-                    uvs,
-                    vm.color,
-                    fog_rgb,
-                    fogs,
-                    vm.additive,
-                );
-                drew_any = true;
             }
-        }
         }
 
         drew_any
@@ -959,8 +1111,51 @@ mod tests {
         stage.script_frame = 0;
         stage.script_halted = false;
         stage.step_script();
-        assert_eq!(stage.vm1.as_ref().expect("vm1 installed").script_id, 0x304);
-        assert_eq!(stage.vm2.as_ref().expect("vm2 installed").script_id, 0x305);
+        assert_eq!(stage.vm1.as_ref().expect("vm1 installed").script_id, 4);
+        assert_eq!(stage.vm2.as_ref().expect("vm2 installed").script_id, 5);
+    }
+
+    #[test]
+    fn fog_interp_matches_stage_cpp_order() {
+        // Sequence from stage1.std: STD_FOG(A), STD_FOG_INTERP(300),
+        // STD_FOG(B) interpolates skyFog from A at t=0 to B at t=1.
+        let fog_a = 0xffff_ffffu32;
+        let fog_b = 0xffb0_b0d0u32;
+        let mut stage = Stage::load(1);
+        stage.std_file = Some(synth_std(vec![
+            StdInstr {
+                frame: 0,
+                opcode: 1,
+                size: 20,
+                args: [fog_a, 200.0f32.to_bits(), 800.0f32.to_bits()],
+            },
+            StdInstr {
+                frame: 0,
+                opcode: 2,
+                size: 20,
+                args: [300, 0, 0],
+            },
+            StdInstr {
+                frame: 0,
+                opcode: 1,
+                size: 20,
+                args: [fog_b, 500.0f32.to_bits(), 800.0f32.to_bits()],
+            },
+        ]));
+        stage.script_idx = 0;
+        stage.script_frame = 0;
+        stage.script_halted = false;
+        stage.update();
+        // t = 1/300 -> almost A.
+        assert!(stage.fog_near < 202.0 && stage.fog_near > 200.0);
+        assert_eq!(stage.fog_far, 800.0);
+        assert_eq!(stage.fog_color, 0xfffe_fefe);
+        for _ in 0..299 {
+            stage.update();
+        }
+        assert_eq!(stage.fog_color, fog_b);
+        assert_eq!(stage.fog_near, 500.0);
+        assert_eq!(stage.fog_duration, 0);
     }
 
     #[test]

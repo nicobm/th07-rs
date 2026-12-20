@@ -643,7 +643,15 @@ pub struct Enemy {
     /// `Enemy::moveInterp` (`ECL_VAR_MOVE_INTERP_TARGET_*`).
     pub move_interp: [f32; 3],
     pub vm: AnmVm,
-    /// `Enemy::vms[2]`: `ECL_SET_SUB_ANM` (96). `None` = `anmFileIdx < 0`.
+    /// `Enemy::anmExDefaults` / `anmExFarLeft` / `anmExFarRight` / `anmExLeft`
+    /// / `anmExRight` / `anmExFlags` (`ECL_SET_MOVE_ANM`, 96).
+    pub anm_ex_defaults: i32,
+    pub anm_ex_far_left: i32,
+    pub anm_ex_far_right: i32,
+    pub anm_ex_left: i32,
+    pub anm_ex_right: i32,
+    pub anm_ex_flags: i32,
+    /// `Enemy::vms[2]`: `ECL_SET_SUB_ANM` (97). `None` = `anmFileIdx < 0`.
     pub sub_vms: [Option<AnmVm>; 2],
     pub active: bool,
 }
@@ -823,6 +831,12 @@ impl CombatWorld {
             laser_props: LaserProps::default(),
             laser_ids: [0; 32],
             laser_idx: 0,
+            anm_ex_defaults: -1,
+            anm_ex_far_left: -1,
+            anm_ex_far_right: -1,
+            anm_ex_left: -1,
+            anm_ex_right: -1,
+            anm_ex_flags: 255,
             sub_vms: [None, None],
             // `EnemyManager` template defaults: fairies use a 16x16 hitbox and
             // only opt into contact damage / a graze box from ECL (101/102/153).
@@ -3980,8 +3994,21 @@ impl CombatWorld {
                     }
                 }
                 96 => {
-                    // ECL_SET_SUB_ANM: `vms[arg0]` = script `arg1`
-                    // (`-1` disables the slot).
+                    // ECL_SET_MOVE_ANM (`EclManager.cpp:1640-1647`): packs five
+                    // signed 16-bit animation script indices into args[0..3].
+                    let w0 = ins.arg_i32(0);
+                    let w1 = ins.arg_i32(1);
+                    let w2 = ins.arg_i32(2);
+                    e.anm_ex_defaults = (w0 & 0xffff) as i16 as i32;
+                    e.anm_ex_far_left = ((w0 >> 16) & 0xffff) as i16 as i32;
+                    e.anm_ex_far_right = (w1 & 0xffff) as i16 as i32;
+                    e.anm_ex_left = ((w1 >> 16) & 0xffff) as i16 as i32;
+                    e.anm_ex_right = (w2 & 0xffff) as i16 as i32;
+                    e.anm_ex_flags = 255;
+                }
+                97 => {
+                    // ECL_SET_SUB_ANM (`EclManager.cpp:1204-1220`):
+                    // `vms[arg0]` = script `arg1` (`-1` disables the slot).
                     let slot = resolve_i(e, 0, rng).clamp(0, 1) as usize;
                     let script_id = resolve_i(e, 1, rng);
                     if script_id >= 0 {
@@ -4578,6 +4605,50 @@ impl CombatWorld {
                             Self::emit_bullet_props(e, &props, player.x, player.y, rng, &mut out);
                         }
                         e.shoot_timer = 0;
+                    }
+                }
+
+                // `EnemyManager.cpp` direction animation switch
+                // (`EclManager.cpp:2109-2171`): `ECL_SET_MOVE_ANM` (96) selects
+                // default / far-left / far-right / left / right scripts based
+                // on horizontal velocity and `mirror`.
+                if e.hp > 0 && e.anm_ex_left >= 0 {
+                    let dir = if !e.mirror {
+                        if e.vx < -0.01 {
+                            1
+                        } else if e.vx > 0.01 {
+                            2
+                        } else {
+                            0
+                        }
+                    } else if e.vx < -0.01 {
+                        2
+                    } else if e.vx > 0.01 {
+                        1
+                    } else {
+                        0
+                    };
+                    if e.anm_ex_flags != dir {
+                        let script_id = match dir {
+                            0 => {
+                                if e.anm_ex_flags == 255 {
+                                    e.anm_ex_defaults
+                                } else if e.anm_ex_flags == 1 {
+                                    e.anm_ex_far_left
+                                } else {
+                                    e.anm_ex_far_right
+                                }
+                            }
+                            1 => e.anm_ex_left,
+                            _ => e.anm_ex_right,
+                        };
+                        if script_id >= 0 {
+                            e.vm = AnmVm::with_script(enm_anm, script_id as u32);
+                            if let Some(mgr) = mgr {
+                                e.vm.tick(mgr);
+                            }
+                        }
+                        e.anm_ex_flags = dir;
                     }
                 }
 
@@ -6682,9 +6753,10 @@ mod tests {
 
     #[test]
     fn set_sub_anm_assigns_and_clears_slots() {
-        // ECL 96: slot 1 gets script 3, then is disabled again next frame.
-        let set = ins(96, 0, 0, &[1, 3]);
-        let clear = ins(96, 1, 0, &[1, -1]);
+        // ECL 97 (`ECL_SET_SUB_ANM`): slot 1 gets script 3, then is disabled
+        // again next frame.
+        let set = ins(97, 0, 0, &[1, 3]);
+        let clear = ins(97, 1, 0, &[1, -1]);
 
         let mut world = world_with_sub(vec![set, clear]);
         world.enemies.push(enemy_running(0));

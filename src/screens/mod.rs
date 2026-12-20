@@ -58,10 +58,10 @@ pub struct MainMenu {
     pub anm_loaded: bool,
 }
 
+/// Exact `g_MainMenuStrings[8]` order (`MainMenu.cpp:131-140`).
 const TITLE_ITEMS: &[&str] = &[
     "Start",
     "Extra Start",
-    "Phantasm Start",
     "Practice Start",
     "Replay",
     "Result",
@@ -174,33 +174,27 @@ impl MainMenu {
                             self.cursor = 0;
                         }
                         2 => {
-                            self.practice_mode = false;
-                            self.selected_difficulty = Difficulty::Phantasm;
-                            self.page = MenuPage::ShotSelect;
-                            self.cursor = 0;
-                        }
-                        3 => {
                             self.practice_mode = true;
                             self.page = MenuPage::DifficultySelect;
                             self.cursor = 1;
                         }
-                        4 => {
+                        3 => {
                             self.scan_replays();
                             self.page = MenuPage::Replay;
                             self.cursor = 0;
                         }
-                        5 => {
+                        4 => {
                             self.page = MenuPage::Result;
                         }
-                        6 => {
+                        5 => {
                             self.page = MenuPage::MusicRoom;
                             self.sync_music_comment_textures();
                         }
-                        7 => {
+                        6 => {
                             self.page = MenuPage::Options;
                             self.cursor = 0;
                         }
-                        8 => return MenuAction::Quit,
+                        7 => return MenuAction::Quit,
                         _ => {}
                     }
                 }
@@ -311,7 +305,7 @@ impl MainMenu {
                 if cancel {
                     self.play_sfx(sfx::BACK);
                     self.page = MenuPage::Title;
-                    self.cursor = 4;
+                    self.cursor = 3;
                 }
             }
             MenuPage::Result => {
@@ -324,7 +318,7 @@ impl MainMenu {
                 } else if cancel {
                     self.play_sfx(sfx::BACK);
                     self.page = MenuPage::Title;
-                    self.cursor = 5;
+                    self.cursor = 4;
                 }
             }
             MenuPage::MusicRoom => {
@@ -344,7 +338,7 @@ impl MainMenu {
                 } else if cancel {
                     self.play_sfx(sfx::BACK);
                     self.page = MenuPage::Title;
-                    self.cursor = 6;
+                    self.cursor = 5;
                 }
                 self.sync_music_comment_textures();
             }
@@ -382,13 +376,13 @@ impl MainMenu {
                         }
                         _ => {
                             self.page = MenuPage::Title;
-                            self.cursor = 7;
+                            self.cursor = 6;
                         }
                     }
                 } else if cancel {
                     self.play_sfx(sfx::BACK);
                     self.page = MenuPage::Title;
-                    self.cursor = 7;
+                    self.cursor = 6;
                 }
             }
         }
@@ -465,15 +459,8 @@ impl MainMenu {
             }
         }
 
-        for i in 0..28 {
-            let fi = i as f32;
-            let x = (fi * 47.0 + self.frame as f32 * (0.7 + (i % 3) as f32 * 0.25)) % 640.0;
-            let y = (fi * 31.0 + self.frame as f32 * (1.0 + (i % 4) as f32 * 0.3)) % 480.0;
-            draw_solid_rect(x, y, 4.0, 4.0, 0xbbff_bbee, true);
-        }
-
         if self.page == MenuPage::Title {
-            draw_solid_rect(200.0, 156.0, 240.0, 270.0, 0x5512_0820, false);
+            draw_solid_rect(420.0, 190.0, 220.0, 246.0, 0x5512_0820, false);
         } else if !matches!(self.page, MenuPage::DifficultySelect | MenuPage::ShotSelect) {
             draw_solid_rect(60.0, 24.0, 520.0, 432.0, 0xaa16_0a24, false);
         }
@@ -484,42 +471,42 @@ impl MainMenu {
                     draw_text_centered("TOUHOU 07", 320.0, 48.0, 3.0, 0xffff_ccff);
                     draw_text_centered("PERFECT CHERRY BLOSSOM", 320.0, 84.0, 2.0, 0xffff_99cc);
                 }
-                // `title01.anm` entry 1 (`title01.png`) has selected/unselected pairs
-                // (even = selected/bright, odd = unselected/dim) for the 8 main items plus
-                // Phantasm Start at index 2 (rendered cleanly with fallback text).
-                const TITLE_SPRITE_PAIRS: &[Option<(i32, i32)>] = &[
-                    Some((0, 1)),   // Start
-                    Some((2, 3)),   // Extra Start
-                    None,           // Phantasm Start (fallback text)
-                    Some((4, 5)),   // Practice Start
-                    Some((6, 7)),   // Replay
-                    Some((8, 9)),   // Result
-                    Some((10, 11)), // Music Room
-                    Some((12, 13)), // Option
-                    Some((14, 15)), // Quit
+                // `MainMenu.cpp` places the 8 items with `title01.anm` entry 1
+                // scripts 0..7: `ANM_SET_ACTIVE_SPRITE` pairs 0/1, 2/3, ...,
+                // 14/15, left/top anchored (`ANM_22`) at x=432, y=200+28*i.
+                const TITLE_SPRITE_PAIRS: &[(i32, i32)] = &[
+                    (0, 1),   // Start
+                    (2, 3),   // Extra Start
+                    (4, 5),   // Practice Start
+                    (6, 7),   // Replay
+                    (8, 9),   // Result
+                    (10, 11), // Music Room
+                    (12, 13), // Option
+                    (14, 15), // Quit
                 ];
                 for (i, label) in TITLE_ITEMS.iter().enumerate() {
-                    let y = 172.0 + i as f32 * 28.0;
+                    let y = 200.0 + i as f32 * 28.0;
                     let selected = i == self.cursor;
                     let mut drew_item = false;
-                    if let Some((sel_sp, unsel_sp)) =
-                        TITLE_SPRITE_PAIRS.get(i).copied().flatten()
-                    {
+                    if let Some(&(sel_sp, unsel_sp)) = TITLE_SPRITE_PAIRS.get(i) {
                         let sp_id = if selected { sel_sp } else { unsel_sp };
-                        let col = if selected { 0xffff_ffff } else { 0xccdd_ddee };
                         if let Ok(anm) = global_anm().lock() {
-                            drew_item = anm.draw_entry_sprite(
-                                "title01.anm",
-                                1,
-                                sp_id,
-                                320.0,
-                                y,
-                                0.85,
-                                0.85,
-                                0.0,
-                                col,
-                                false,
-                            );
+                            if let Some(sp) = anm.get_entry_sprite("title01.anm", 1, sp_id) {
+                                let cx = 432.0 + sp.width * 0.5;
+                                let cy = y + sp.height * 0.5;
+                                drew_item = anm.draw_entry_sprite(
+                                    "title01.anm",
+                                    1,
+                                    sp_id,
+                                    cx,
+                                    cy,
+                                    1.0,
+                                    1.0,
+                                    0.0,
+                                    0xffff_ffff,
+                                    false,
+                                );
+                            }
                         }
                     }
                     if !drew_item {
@@ -529,7 +516,7 @@ impl MainMenu {
                         } else {
                             (*label).to_owned()
                         };
-                        draw_text_centered(&text, 320.0, y - 6.0, 1.8, col);
+                        draw_text_shadow(&text, 432.0, y + 6.0, 1.6, col);
                     }
                 }
                 draw_text_centered(

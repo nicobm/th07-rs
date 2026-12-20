@@ -72,7 +72,7 @@ pub struct AnmVm {
     pub use_offset: bool,
     pub offset: [f32; 3],
     /// `AnmVm::autoRotate` (`ANM_SET_AUTO_ROTATE` 25).
-    pub auto_rotate: bool,
+    pub auto_rotate: i32,
     /// `AnmVm::blendMode` (`ANM_SET_BLEND` 16).
     pub blend_mode: i32,
     /// `AnmVm::anchor` (`ANM_22` sets 3).
@@ -122,7 +122,7 @@ impl Default for AnmVm {
             wait_timer: 0,
             use_offset: false,
             offset: [0.0; 3],
-            auto_rotate: false,
+            auto_rotate: 0,
             blend_mode: 0,
             anchor: 0,
             z_write_disable: false,
@@ -287,7 +287,7 @@ impl AnmVm {
                             self.interp_start[0] = 0;
                         }
                         24 => self.use_offset = ins.arg_i32(0) != 0,
-                        25 => self.auto_rotate = (ins.arg_i32(0) & 0xffff) != 0,
+                        25 => self.auto_rotate = ins.arg_i32(0) & 0xffff,
                         29 => {
                             // ANM_INTERP_SCALE: linear scale to args[0..2].
                             self.interp_start[4] = 0;
