@@ -6616,7 +6616,9 @@ impl CombatWorld {
         let poc_y = PLAYFIELD_Y + poc_local_y;
         let collect_speed = header.map_or(8.0, |h| h.item_collect_speed);
         let item_collect_radius = header.map_or(20.0, |h| h.item_collect_radius);
-        let border_active = state.border_timer > 0;
+        // `ItemManager.cpp:152,159`: border auto-collect is keyed off
+        // `g_Player.borderState == BORDER_ACTIVE`, not the raw border timer.
+        let border_active = player.border_state == BorderState::Active;
         let player_local_y = player.y - PLAYFIELD_Y;
         let at_poc = (state.power >= 128
             || matches!(
@@ -6624,7 +6626,9 @@ impl CombatWorld {
                 crate::game::Difficulty::Extra | crate::game::Difficulty::Phantasm
             ))
             && player_local_y < poc_local_y;
-        let player_spawning = false;
+        let player_spawning =
+            player.player_state == crate::player::PlayerState::Spawning;
+        let item_framerate_mul = self.effective_framerate_multiplier;
         let spellcard_active_items = self.spellcard_active();
 
         let mut pool = std::mem::take(&mut self.items);
@@ -6673,8 +6677,8 @@ impl CombatWorld {
                         item.vy = -2.2;
                     }
                 }
-                item.x += item.vx;
-                item.y += item.vy;
+                item.x += item.vx * item_framerate_mul;
+                item.y += item.vy * item_framerate_mul;
                 if item.y >= PLAYFIELD_Y + PLAYFIELD_H + 16.0 {
                     state.decrease_subrank(3);
                     pool[idx].active = false;
@@ -6682,7 +6686,7 @@ impl CombatWorld {
                     continue;
                 }
                 if item.vy < 3.0 {
-                    item.vy += 0.03;
+                    item.vy += 0.03 * item_framerate_mul;
                 } else {
                     item.vy = 3.0;
                 }
@@ -8764,6 +8768,7 @@ mod tests {
         world.enemies.push(e);
 
         let mut player = Player::new(ShotType::ReimuA);
+        player.player_state = PlayerState::Alive;
         player.x = 50.0;
         player.y = 400.0;
         let mut state = GameState::default();
@@ -8971,6 +8976,55 @@ mod tests {
         assert_eq!(world.pending_popups.len(), 1);
         assert_eq!(world.pending_popups[0].value, 20);
         assert_eq!(world.pending_popups[0].color, 0xffff_ffff);
+    }
+
+    #[test]
+    fn item_poc_border_spawning_and_framerate_match_item_manager_cpp() {
+        // BORDER_ACTIVE drains items even if GameState::border_timer is 0.
+        let mut world = world_with_sub(vec![]);
+        let mut player = Player::new(ShotType::ReimuA);
+        player.player_state = PlayerState::Alive;
+        player.border_state = BorderState::Active;
+        player.sht_header = None;
+        player.x = 300.0;
+        player.y = 300.0;
+        world.items.push(Item::new(ItemKind::Point, 100.0, 100.0));
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(world.items[0].state, ItemState::AutoCollect);
+        assert!(world.items[0].auto_collect);
+
+        // During PLAYER_STATE_SPAWNING, auto-collect items fall instead of
+        // homing (`ItemManager.cpp:154-168`).
+        let mut world = world_with_sub(vec![]);
+        let mut player = Player::new(ShotType::ReimuA);
+        player.player_state = PlayerState::Spawning;
+        player.sht_header = None;
+        player.x = 300.0;
+        player.y = 300.0;
+        let mut item = Item::new(ItemKind::Point, 100.0, 100.0);
+        item.state = ItemState::AutoCollect;
+        item.vx = 0.0;
+        item.vy = 0.0;
+        world.items.push(item);
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(world.items[0].state, ItemState::Default);
+        assert!((world.items[0].vy + 0.47).abs() < 1e-4);
+        assert_eq!(world.items[0].x, 100.0);
+
+        // `g_Supervisor.effectiveFramerateMultiplier` scales item movement
+        // and gravity (`ItemManager.cpp:180,189`).
+        let mut world = world_with_sub(vec![]);
+        let mut player = Player::new(ShotType::ReimuA);
+        player.player_state = PlayerState::Alive;
+        player.sht_header = None;
+        player.x = 1000.0;
+        player.y = 1000.0;
+        world.effective_framerate_multiplier = 2.0;
+        world.items.push(Item::new(ItemKind::Point, 100.0, 100.0));
+        world.update(&mut player, &mut state, false, false);
+        assert!((world.items[0].y - 95.6).abs() < 1e-4);
+        assert!((world.items[0].vy + 2.14).abs() < 1e-4);
     }
 
     #[test]
