@@ -12,6 +12,7 @@ use crate::core::Rng;
 use crate::game::{GameState, Item, ItemKind, ItemState};
 use crate::player::{BorderState, Player, PlayerState};
 use crate::sound::{global_sound, sfx};
+use crate::ui::ascii_manager::PopupRequest;
 use crate::ui::{PLAYFIELD_H, PLAYFIELD_W, PLAYFIELD_X, PLAYFIELD_Y};
 pub use ecl_parser::EclFile;
 
@@ -811,6 +812,9 @@ pub struct CombatWorld {
     pub boss_spawned: bool,
     pub stage_cleared: bool,
     pub clear_timer: i32,
+    /// Deferred `AsciiManager::CreatePopup1`/`CreatePopup2` calls produced by
+    /// item collection, bullet despawning and enemy clearing this frame.
+    pub pending_popups: Vec<PopupRequest>,
 }
 
 /// Deferred `ECL_SPAWN_ENEMY_*` (92/93) spawn: sub id, screen position,
@@ -921,7 +925,30 @@ impl CombatWorld {
             boss_spawned: false,
             stage_cleared: false,
             clear_timer: 0,
+            pending_popups: Vec::new(),
         }
+    }
+
+    /// Queues `AsciiManager::CreatePopup1` with an absolute playfield-space
+    /// `(x, y)` coordinate (converted to playfield-local before adding the
+    /// arcade top-left offset inside `PopupManager`).
+    fn push_popup1(&mut self, x: f32, y: f32, value: i32, color: u32) {
+        self.pending_popups.push(PopupRequest::popup1(
+            x - PLAYFIELD_X,
+            y - PLAYFIELD_Y,
+            value,
+            color,
+        ));
+    }
+
+    /// Queues `AsciiManager::CreatePopup2` (the 3-slot point-bullet ring).
+    fn push_popup2(&mut self, x: f32, y: f32, value: i32, color: u32) {
+        self.pending_popups.push(PopupRequest::popup2(
+            x - PLAYFIELD_X,
+            y - PLAYFIELD_Y,
+            value,
+            color,
+        ));
     }
 
     pub fn stage_boss_info(stage: i32) -> (&'static str, &'static str, &'static str) {
@@ -1136,6 +1163,7 @@ impl CombatWorld {
     pub fn remove_all_enemies(&mut self, score_max: i32, score_min: i32) -> i32 {
         let mut total_score = score_min;
         let mut popup_score = 2000;
+        let mut popups = Vec::new();
         for e in &mut self.enemies {
             if !e.active || e.is_boss {
                 continue;
@@ -1146,6 +1174,17 @@ impl CombatWorld {
                     ItemKind::PointBullet,
                     e.x,
                     e.y,
+                ));
+                let color = if popup_score >= score_max {
+                    0xffff_ff00
+                } else {
+                    0xffff_ffff
+                };
+                popups.push(PopupRequest::popup1(
+                    e.x - PLAYFIELD_X,
+                    e.y - PLAYFIELD_Y,
+                    popup_score,
+                    color,
                 ));
                 total_score += popup_score;
                 popup_score = (popup_score + 30).min(score_max);
@@ -1160,6 +1199,12 @@ impl CombatWorld {
                             p[0] + PLAYFIELD_X,
                             p[1] + PLAYFIELD_Y,
                         ));
+                        let color = if popup_score >= score_max {
+                            0xffff_ff00
+                        } else {
+                            0xffff_ffff
+                        };
+                        popups.push(PopupRequest::popup1(p[0], p[1], popup_score, color));
                         total_score += popup_score;
                         popup_score = (popup_score + 30).min(score_max);
                         j += 6;
@@ -1170,6 +1215,7 @@ impl CombatWorld {
             // callbacks immediately; defer to the normal death pass via hp=0
             // and clearing can_die so `reset_enemy_effects` still runs.
         }
+        self.pending_popups.extend(popups);
         total_score
     }
 
@@ -6066,7 +6112,7 @@ impl CombatWorld {
                 && (item.x - player.x).abs() <= collect_half
                 && (item.y - player.y).abs() <= collect_half;
             if collided {
-                let item_below_poc = (item.y - PLAYFIELD_Y) < 128.0;
+                let item_below_poc = item.y < poc_y;
                 let kind = item.kind;
                 let in_bomb = player.bomb_timer > 0;
                 match kind {
@@ -6079,6 +6125,12 @@ impl CombatWorld {
                                 state.power_item_count_for_score as usize,
                             );
                             state.add_score(score as u64);
+                            let color = if score >= 12_800 {
+                                0xffff_ff00
+                            } else {
+                                0xffff_ffff
+                            };
+                            self.push_popup1(item.x, item.y, score, color);
                         } else {
                             let prev_tier = item_manager::power_tier(state.power);
                             state.power_item_count_for_score = 0;
@@ -6092,9 +6144,12 @@ impl CombatWorld {
                             }
                             state.add_score(10);
                             if item_manager::power_tier(state.power) != prev_tier {
+                                self.push_popup1(item.x, item.y, -1, 0xffff_c0a0);
                                 if let Ok(snd) = global_sound().lock() {
                                     snd.play_sfx(sfx::POWERUP);
                                 }
+                            } else {
+                                self.push_popup1(item.x, item.y, 10, 0xffff_ffff);
                             }
                         }
                         state.increase_subrank(1);
@@ -6108,15 +6163,26 @@ impl CombatWorld {
                             item.auto_collect,
                             state.cherry,
                             0,
-                        ) as u64;
-                        if state.collect_point_item_with_score(pts) {
+                        );
+                        let color = if item_below_poc || item.auto_collect {
+                            0xffff_ff00
+                        } else {
+                            0xffff_ffff
+                        };
+                        self.push_popup1(item.x, item.y, pts, color);
+                        if state.collect_point_item_with_score(pts as u64) {
                             if let Ok(snd) = global_sound().lock() {
                                 snd.play_sfx(sfx::EXTEND);
                             }
                         }
                     }
                     ItemKind::BigPower => {
-                        if state.power < 128 {
+                        if state.power >= 128 {
+                            // ZUN reads the uninitialised `itemScore` local
+                            // here; gameplay-wise the only stable value seen
+                            // on this path is the standard 10-point popup.
+                            self.push_popup1(item.x, item.y, 10, 0xffff_ffff);
+                        } else {
                             let prev_tier = item_manager::power_tier(state.power);
                             state.power = (state.power + 8).min(128);
                             if state.power >= 128 {
@@ -6128,9 +6194,12 @@ impl CombatWorld {
                             }
                             state.add_score(10);
                             if item_manager::power_tier(state.power) != prev_tier {
+                                self.push_popup1(item.x, item.y, -1, 0xffff_c0a0);
                                 if let Ok(snd) = global_sound().lock() {
                                     snd.play_sfx(sfx::POWERUP);
                                 }
+                            } else {
+                                self.push_popup1(item.x, item.y, 10, 0xffff_ffff);
                             }
                         }
                     }
@@ -6153,10 +6222,12 @@ impl CombatWorld {
                             if let Ok(snd) = global_sound().lock() {
                                 snd.play_sfx(sfx::POWERUP);
                             }
+                            self.push_popup1(item.x, item.y, -1, 0xffff_c0a0);
                             pending_item_effects.extend(despawn_pool_items(&mut pool, idx));
                         }
                         state.power = 128;
                         state.add_score(1_000);
+                        self.push_popup1(item.x, item.y, 1_000, 0xffff_ffff);
                     }
                     ItemKind::PointBullet => {
                         let score = if in_bomb {
@@ -6164,6 +6235,7 @@ impl CombatWorld {
                         } else {
                             ((state.graze / 40) * 10 + 300).max(10)
                         };
+                        self.push_popup2(item.x, item.y, score, 0xffff_ffff);
                         state.add_score(score as u64);
                         if !in_bomb {
                             if state.add_cherry_plus(20) {
@@ -6184,22 +6256,39 @@ impl CombatWorld {
                         state.add_cherry(70);
                     }
                     ItemKind::Cherry => {
-                        if state.cherry >= state.cherry_max {
+                        let at_max = state.cherry >= state.cherry_max;
+                        if at_max {
                             let pts = item_manager::cherry_item_score(
                                 item.y,
                                 poc_y,
                                 item.auto_collect,
                             );
+                            let color = if item_below_poc || item.auto_collect {
+                                0xffff_ff00
+                            } else {
+                                0xffff_ffff
+                            };
+                            self.push_popup1(item.x, item.y, pts, color);
                             state.add_score(pts as u64);
                         }
                         let bonus = 1_000 + state.spell_cards_captured * 100;
+                        if !at_max {
+                            self.push_popup1(item.x, item.y, bonus, 0xffff_4040);
+                        }
                         if state.add_cherry_plus(bonus) {
                             border_activated = true;
                         }
                     }
                     ItemKind::Star => {
+                        let at_max = state.cherry >= state.cherry_max;
                         let score = ((state.graze / 40) * 10 + 300).max(10);
+                        if at_max {
+                            self.push_popup1(item.x, item.y, score, 0xffff_ffff);
+                        }
                         state.add_score(score as u64);
+                        if !at_max {
+                            self.push_popup1(item.x, item.y, 100, 0xffff_4040);
+                        }
                         if state.add_cherry_plus(100) {
                             border_activated = true;
                         }
@@ -8220,6 +8309,75 @@ mod tests {
             .iter()
             .all(|i| i.kind == ItemKind::PointBullet && i.state == ItemState::AutoCollect));
         assert_eq!(score, 2000 + 2030 + 2060);
+        assert_eq!(world.pending_popups.len(), 3);
+        assert_eq!(world.pending_popups[0].value, 2000);
+        assert_eq!(world.pending_popups[1].value, 2030);
+        assert_eq!(world.pending_popups[2].value, 2060);
+        assert_eq!(world.pending_popups[0].ring, 1);
+        // Coordinates are playfield-local (`CreatePopup1` adds 32,16).
+        assert_eq!(world.pending_popups[0].x, 120.0 - PLAYFIELD_X);
+        assert_eq!(world.pending_popups[0].y, 100.0 - PLAYFIELD_Y);
+    }
+
+    #[test]
+    fn item_collection_queues_ascii_manager_score_popups() {
+        let mut player = Player::new(ShotType::ReimuA);
+        player.player_state = PlayerState::Alive;
+        player.sht_header = None;
+        player.x = PLAYFIELD_X + 192.0;
+        player.y = PLAYFIELD_Y + 300.0;
+
+        // Point item away from the PoC: white score popup at the item.
+        let mut world = world_with_sub(vec![]);
+        let mut state = GameState::default();
+        world
+            .items
+            .push(Item::new(ItemKind::Point, player.x, player.y));
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(world.pending_popups.len(), 1);
+        let req = world.pending_popups[0];
+        assert_eq!(req.ring, 1);
+        assert_eq!(req.x, 192.0);
+        assert!((req.y - 297.8).abs() < 0.05);
+        assert_eq!(req.value as u64, state.score);
+        assert_eq!(req.color, 0xffff_ffff);
+
+        // Point bullet uses the 3-slot popup-2 ring.
+        let mut world = world_with_sub(vec![]);
+        let mut state = GameState {
+            graze: 400,
+            ..GameState::default()
+        };
+        world.items.push(Item::new(ItemKind::PointBullet, player.x, player.y));
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(world.pending_popups.len(), 1);
+        let req = world.pending_popups[0];
+        assert_eq!(req.ring, 2);
+        assert_eq!(req.value, 400);
+        assert_eq!(req.color, 0xffff_ffff);
+
+        // Full power pops -1 (orange) then 1000 (white).
+        let mut world = world_with_sub(vec![]);
+        let mut state = GameState::default();
+        world.items.push(Item::new(ItemKind::FullPower, player.x, player.y));
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(world.pending_popups.len(), 2);
+        assert_eq!(world.pending_popups[0].value, -1);
+        assert_eq!(world.pending_popups[0].color, 0xffff_c0a0);
+        assert_eq!(world.pending_popups[1].value, 1000);
+        assert_eq!(world.pending_popups[1].color, 0xffff_ffff);
+
+        // Max-power SmallPower uses the full-power bonus table popup.
+        let mut world = world_with_sub(vec![]);
+        let mut state = GameState {
+            power: 128,
+            ..GameState::default()
+        };
+        world.items.push(Item::new(ItemKind::Power, player.x, player.y));
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(world.pending_popups.len(), 1);
+        assert_eq!(world.pending_popups[0].value, 20);
+        assert_eq!(world.pending_popups[0].color, 0xffff_ffff);
     }
 
     #[test]

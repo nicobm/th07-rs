@@ -142,8 +142,12 @@ pub fn draw_text_centered(text: &str, center_x: f32, y: f32, scale: f32, color: 
     draw_text_shadow(text, center_x - w * 0.5, y, scale, color);
 }
 
+/// `MAX_POPUP1` from `AsciiManager.hpp` (`720`).
+pub const MAX_POPUP1: usize = 720;
+/// `MAX_POPUP2` from `AsciiManager.hpp` (`3`), used for point-bullet popups.
+pub const MAX_POPUP2: usize = 3;
 /// Maximum number of floating score popups (`AsciiManager.cpp::MAX_POPUP1 + MAX_POPUP2`).
-pub const MAX_SCORE_POPUPS: usize = 515;
+pub const MAX_SCORE_POPUPS: usize = MAX_POPUP1 + MAX_POPUP2;
 
 /// A single floating score popup (`AsciiManagerPopup` in `AsciiManager.hpp`).
 #[derive(Clone, Debug)]
@@ -185,12 +189,70 @@ impl ScorePopup {
             base + 21
         }
     }
+
+    /// `AsciiManager::DrawPopups` distance-based alpha. Note that the game
+    /// compares the screen-space popup position against the playfield-local
+    /// player position (the original C++ does the same and adds
+    /// `arcadeRegionTopLeftPos` to popups on creation).
+    #[must_use]
+    pub fn alpha_for_player(&self, player_local_x: f32, player_local_y: f32) -> u32 {
+        let dx = player_local_x - self.x;
+        let dy = player_local_y - self.y;
+        let dist_sq = (dx * dx + dy * dy) as i32;
+        if dist_sq > 4096 {
+            208
+        } else if dist_sq > 1024 {
+            ((dist_sq - 1024) * 128 / 3072 + 80) as u32
+        } else {
+            80
+        }
+    }
 }
 
-/// Fixed-size ring pool of floating score popups mirroring `AsciiManager::popups`.
+/// Deferred `AsciiManager::CreatePopup1` / `CreatePopup2` call emitted by
+/// gameplay code and consumed by `Supervisor`'s `PopupManager`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PopupRequest {
+    /// `1` = `CreatePopup1` ring (720 slots), `2` = `CreatePopup2` ring (3 slots).
+    pub ring: u8,
+    /// Playfield-local `(x, y)` (the manager adds `arcadeRegionTopLeftPos`).
+    pub x: f32,
+    pub y: f32,
+    pub value: i32,
+    pub color: u32,
+}
+
+impl PopupRequest {
+    #[must_use]
+    pub const fn popup1(x: f32, y: f32, value: i32, color: u32) -> Self {
+        Self {
+            ring: 1,
+            x,
+            y,
+            value,
+            color,
+        }
+    }
+
+    #[must_use]
+    pub const fn popup2(x: f32, y: f32, value: i32, color: u32) -> Self {
+        Self {
+            ring: 2,
+            x,
+            y,
+            value,
+            color,
+        }
+    }
+}
+
+/// Fixed-size ring pools of floating score popups mirroring
+/// `AsciiManager::popups` (`nextPopupIndex1` over 720 slots and
+/// `nextPopupIndex2` over the trailing 3 slots).
 pub struct PopupManager {
     popups: Vec<ScorePopup>,
-    next_idx: usize,
+    next_idx1: usize,
+    next_idx2: usize,
 }
 
 impl Default for PopupManager {
@@ -204,7 +266,8 @@ impl PopupManager {
     pub fn new() -> Self {
         Self {
             popups: vec![ScorePopup::empty(); MAX_SCORE_POPUPS],
-            next_idx: 0,
+            next_idx1: 0,
+            next_idx2: 0,
         }
     }
 
@@ -213,21 +276,16 @@ impl PopupManager {
             p.active = false;
             p.timer = 0;
         }
-        self.next_idx = 0;
+        self.next_idx1 = 0;
+        self.next_idx2 = 0;
     }
 
-    /// Mirrors `AsciiManager::CreatePopup1` (screen-space `(x, y)` inside playfield).
-    pub fn spawn(&mut self, x: f32, y: f32, mut value: i32, color: u32) {
-        if self.next_idx >= self.popups.len() {
-            self.next_idx = 0;
-        }
-        let popup = &mut self.popups[self.next_idx];
-        self.next_idx += 1;
-
+    fn write_popup(&mut self, slot: usize, x: f32, y: f32, mut value: i32, color: u32) {
+        let popup = &mut self.popups[slot];
         popup.active = true;
         popup.timer = 0;
-        popup.x = x;
-        popup.y = y;
+        popup.x = x + crate::ui::PLAYFIELD_X;
+        popup.y = y + crate::ui::PLAYFIELD_Y;
         popup.color = color;
         let mut count = 0usize;
         if value >= 0 {
@@ -247,13 +305,44 @@ impl PopupManager {
         popup.digit_count = count;
     }
 
-    /// Advances every active popup upward by `0.5 px/frame` for 60 frames.
-    pub fn update(&mut self) {
+    /// Mirrors `AsciiManager::CreatePopup1` (`AsciiManager.cpp:366-403`).
+    pub fn create_popup1(&mut self, x: f32, y: f32, value: i32, color: u32) {
+        if self.next_idx1 >= MAX_POPUP1 {
+            self.next_idx1 = 0;
+        }
+        let slot = self.next_idx1;
+        self.next_idx1 += 1;
+        self.write_popup(slot, x, y, value, color);
+    }
+
+    /// Mirrors `AsciiManager::CreatePopup2` (`AsciiManager.cpp:405-442`).
+    pub fn create_popup2(&mut self, x: f32, y: f32, value: i32, color: u32) {
+        if self.next_idx2 >= MAX_POPUP2 {
+            self.next_idx2 = 0;
+        }
+        let slot = MAX_POPUP1 + self.next_idx2;
+        self.next_idx2 += 1;
+        self.write_popup(slot, x, y, value, color);
+    }
+
+    /// Applies a deferred gameplay popup request emitted by `CombatWorld`.
+    pub fn apply_request(&mut self, request: PopupRequest) {
+        if request.ring == 2 {
+            self.create_popup2(request.x, request.y, request.value, request.color);
+        } else {
+            self.create_popup1(request.x, request.y, request.value, request.color);
+        }
+    }
+
+    /// Mirrors `AsciiManager::OnUpdate` (`AsciiManager.cpp:40-74`): active
+    /// popups drift upward by `0.5 * effectiveFramerateMultiplier` and expire
+    /// once `timer > 60`. Callers skip this while paused/in retry menu.
+    pub fn update(&mut self, framerate_multiplier: f32) {
         for p in &mut self.popups {
             if !p.active {
                 continue;
             }
-            p.y -= 0.5;
+            p.y -= 0.5 * framerate_multiplier;
             p.timer += 1;
             if p.timer > 60 {
                 p.active = false;
@@ -266,9 +355,10 @@ impl PopupManager {
         self.popups.iter().filter(|p| p.active).count()
     }
 
-    /// Draws all active popups using `ascii.anm` entry 0 digit sprites, with a
-    /// clean `draw_text` fallback when headless.
-    pub fn draw(&self) {
+    /// Draws all active popups using `ascii.anm` entry 0 digit sprites and the
+    /// exact `AsciiManager::DrawPopups` positioning/alpha rules, with a
+    /// `draw_text` fallback when headless.
+    pub fn draw(&self, player_local_x: f32, player_local_y: f32) {
         let has_anm = global_anm()
             .lock()
             .ok()
@@ -278,19 +368,13 @@ impl PopupManager {
             if !p.active || p.digit_count == 0 {
                 continue;
             }
-            let fade = if p.timer > 45 {
-                let rem = (60 - p.timer).max(0) as u32;
-                (rem * 255 / 15).min(255)
-            } else {
-                255
-            };
-            let color = (fade << 24) | (p.color & 0x00ff_ffff);
-            let total_w = p.digit_count as f32 * 8.0;
-            let start_x = p.x - total_w * 0.5;
+            let alpha = p.alpha_for_player(player_local_x, player_local_y);
+            let color = (alpha << 24) | (p.color & 0x00ff_ffff);
+            let start_x = p.x - (p.digit_count as f32 * 4.0);
 
             if has_anm {
                 if let Ok(anm) = global_anm().lock() {
-                    let mut dx = start_x + 4.0;
+                    let mut dx = start_x;
                     for idx in (0..p.digit_count).rev() {
                         let digit = p.digits[idx];
                         let sp_id = ScorePopup::sprite_id_for_digit(digit, p.timer);
@@ -298,7 +382,7 @@ impl PopupManager {
                             "ascii.anm",
                             0,
                             sp_id,
-                            dx,
+                            dx + 4.0,
                             p.y,
                             1.0,
                             1.0,
@@ -327,37 +411,73 @@ impl PopupManager {
 
 #[cfg(test)]
 mod tests {
-    use super::{PopupManager, ScorePopup};
+    use super::{PopupManager, ScorePopup, MAX_POPUP1, MAX_POPUP2, MAX_SCORE_POPUPS};
 
     #[test]
     fn popup_lifecycle_and_digit_sprite_fade_frames() {
         let mut mgr = PopupManager::new();
         assert_eq!(mgr.active_count(), 0);
+        assert_eq!(MAX_SCORE_POPUPS, MAX_POPUP1 + MAX_POPUP2);
 
-        mgr.spawn(200.0, 300.0, 1250, 0xffff_ee88);
+        mgr.create_popup1(200.0, 300.0, 1250, 0xffff_ee88);
         assert_eq!(mgr.active_count(), 1);
+        // `CreatePopup1` offsets by `arcadeRegionTopLeftPos` (32, 16).
+        assert_eq!(mgr.popups[0].x, 232.0);
+        assert_eq!(mgr.popups[0].y, 316.0);
         assert_eq!(ScorePopup::sprite_id_for_digit(5, 0), 5);
         assert_eq!(ScorePopup::sprite_id_for_digit(5, 52), 16);
         assert_eq!(ScorePopup::sprite_id_for_digit(5, 56), 26);
         assert_eq!(ScorePopup::sprite_id_for_digit(10, 58), 10);
 
         for _ in 0..60 {
-            mgr.update();
+            mgr.update(1.0);
         }
         assert_eq!(mgr.active_count(), 1);
-        mgr.update();
+        assert_eq!(mgr.popups[0].timer, 60);
+        mgr.update(1.0);
         assert_eq!(mgr.active_count(), 0);
     }
 
     #[test]
     fn popup_zero_and_negative_values_encode_single_glyph() {
         let mut mgr = PopupManager::new();
-        mgr.spawn(100.0, 100.0, 0, 0xffff_ffff);
-        mgr.spawn(120.0, 100.0, -1, 0xffff_ffff);
+        mgr.create_popup1(100.0, 100.0, 0, 0xffff_ffff);
+        mgr.create_popup1(120.0, 100.0, -1, 0xffff_ffff);
         assert_eq!(mgr.active_count(), 2);
         assert_eq!(mgr.popups[0].digit_count, 1);
         assert_eq!(mgr.popups[0].digits[0], 0);
         assert_eq!(mgr.popups[1].digit_count, 1);
         assert_eq!(mgr.popups[1].digits[0], 10);
+    }
+
+    #[test]
+    fn popup_rings_wrap_independently_and_update_scales_by_framerate() {
+        let mut mgr = PopupManager::new();
+        for i in 0..(MAX_POPUP1 + 5) {
+            mgr.create_popup1(i as f32, 0.0, i as i32, 0xffff_ffff);
+        }
+        // Ring 1 wraps back to slot 0 after 720 entries.
+        assert_eq!(mgr.popups[0].digit_count, (MAX_POPUP1 + 4).to_string().len());
+        assert_eq!(mgr.next_idx1, 5);
+        for i in 0..(MAX_POPUP2 + 2) {
+            mgr.create_popup2(0.0, 0.0, 100 + i as i32, 0xffff_ffff);
+        }
+        assert_eq!(mgr.next_idx2, 2);
+        assert_eq!(mgr.popups[MAX_POPUP1].digits[0], 3); // 103
+        // `effectiveFramerateMultiplier` scales the upward drift.
+        let before_y = mgr.popups[MAX_POPUP1].y;
+        mgr.update(0.5);
+        assert!((mgr.popups[MAX_POPUP1].y - (before_y - 0.25)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn popup_alpha_matches_distance_formula() {
+        let mut p = ScorePopup::empty();
+        p.x = 0.0;
+        p.y = 0.0;
+        assert_eq!(p.alpha_for_player(0.0, 0.0), 80);
+        assert_eq!(p.alpha_for_player(32.0, 0.0), 80); // 1024 -> 80
+        assert_eq!(p.alpha_for_player(0.0, 40.0), 104); // (1600-1024)*128/3072+80
+        assert_eq!(p.alpha_for_player(64.0 + 1.0, 0.0), 208); // > 4096
     }
 }

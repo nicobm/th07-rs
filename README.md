@@ -56,6 +56,7 @@ It preserves:
 | Asset & binary parsers | `Th07.dat` PBG4 archive, LZSS codec, `.anm` v2, `.std`, `.ecl`, `.msg`, `thbgm.fmt` | Complete |
 | ANM v2 script VM | Full opcode set: sprite / transform / colour / UV-scroll, `ANM_JUMP` & `ANM_DEC_JUMP` with real byte offsets + script time, `ANM_WAIT`, all five interpolation channels (pos / colour / alpha / rotation / scale with `ANM_EASE_*`), int/float arithmetic & RNG (`10000..=10009` var banks), conditional jumps (67–78), blend/z-write/camera-mode flags, `ANM_STOP` (freezes, keeps velocities, revivable) vs `ANM_EXIT` (terminal), and interrupt labels (`ANM_INTERRUPT_LABEL` 21 + `0xffffffff` default) driven by `ECL_SET_PRIMARY_VM_INTERRUPT`/`ECL_SET_VM_INTERRUPT` (128/129) | Complete |
 | Menus & UI screens | Title, Extra, Phantasm, Practice, Replay, Result, 20-track Music Room, and Options (with live Key Config rebinding) | Complete |
+| Score popups (`AsciiManager`) | Exact `CreatePopup1`/`CreatePopup2` ring pools (720 + 3 slots, arcade-region offset), pause-safe `0.5 * framerateMultiplier` drift, 60-frame expiry, distance-based alpha, digit fade sprites (52/56), and gameplay popups for every item pickup, enemy-clear projectile/trail, point-bullet and cherry/star score path | Complete |
 | `.std` 3D stage backdrop | Position keyframes, `STD_JUMP` (instruction index + time), camera pos / look-at / up / fov interpolation with `StageEaseMode`, tangent/bezier camera channels (14–28, `InterpCubic`), `STD_BG_SCRIPT1/2` (29/30) background VMs drawn through `stg{N}bg.anm` scripts `0x300+n`, `STD_HALT` + `ECL_SET_SCRIPT_WAIT_TIME`, fog | Complete |
 | Lasers | `ECL_SPAWN_LASER_PATTERN_FIXED`/`_MOVING` (82/83) with full `EnemyLaserShooter` layout, three-phase state machine (`spawning` warning ramp → `active` → `despawning` shrink, `flags & 1` alpha fade), `speed1` beam growth with `startLength` clamping, hitbox window, and control opcodes (`84`–`87`, `89`, `152`, `156`–`158`) routed through stable laser IDs | Complete (fixed/moving beams) |
 | ECL enemy VM | Jumps, sub calls, interrupts (108/109), arithmetic, RNG, comparisons, `ECL_SET_WAIT_TIMER`, `ECL_ADD_TIME`, movement modes (`AXIS` / `POLAR` / `ORBIT` / `INTERP` with `ANM_EASE_*`), `ECL_MOVE_POS_TIME` (55), value interpolation (`ECL_INIT_INTERP` 27), movement bounds, exit angles (52/155), `ECL_VEC_FROM_ANGLE_MAG` (151), `ECL_SET_PRIMARY_VM_ROT_Z` (150), bullet/laser spawn (`ECL_SPAWN_PREV_BULLET_PATTERN` 77), damage gating (103/104/116), spellcards, life/timer/periodic callbacks (112–115, 133, 144, 148), per-enemy flags (`noStackRet` 130, `hasNoCollision` 132, `isSurvivalSpellcard` 135, `isProjectile` 136, `despawn_on_oob` 137, `freeze_ecl_during_bomb` 161), boss variable reads/writes (43/44, 145), `ECL_REMOVE_BULLETS_RADIUS` (143), `ECL_SET_BULLET_SOUND` (81), `ECL_SET_DEATH_ANM` (98), `ECL_SET_NUM_BOSS_LIFE_MARKERS` (126), secondary ANM VMs (`ECL_SET_SUB_ANM` 96), and ANM VM interrupts (128/129) | Substantial |
@@ -258,7 +259,7 @@ Safety and code-quality guarantees enforced across the crate (`Cargo.toml`, `src
 cargo clippy --all-targets -- -D warnings
 cargo clippy --no-default-features --all-targets -- -D warnings
 cargo audit
-cargo test                 # 202 unit tests + 5 byte-exact tests
+cargo test                 # 205 unit tests + 5 byte-exact tests
 cargo build --examples     # helper utilities in tools/
 ```
 

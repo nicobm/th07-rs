@@ -358,8 +358,12 @@ impl Supervisor {
                     }
                     let mut game_over = false;
                     let mut stage_done = false;
+                    let mut popup_requests = Vec::new();
+                    let mut framerate_multiplier = 1.0;
                     if let Some(combat) = &mut self.combat {
                         game_over = combat.update(&mut self.player, &mut self.game, bomb, msg_wait);
+                        popup_requests = std::mem::take(&mut combat.pending_popups);
+                        framerate_multiplier = combat.effective_framerate_multiplier;
                         if let Some(msg_id) = combat.pending_msg.take() {
                             // `GuiImpl::MsgRead`: clear bullets, non-boss
                             // enemies and collect items when a dialogue starts.
@@ -373,7 +377,10 @@ impl Supervisor {
                             stage_done = true;
                         }
                     }
-                    self.popups.update();
+                    for request in popup_requests {
+                        self.popups.apply_request(request);
+                    }
+                    self.popups.update(framerate_multiplier);
                     if game_over {
                         if self.replay.is_playing() {
                             self.replay.stop();
@@ -500,7 +507,10 @@ impl Supervisor {
                     combat.draw();
                 }
                 self.player.draw(&self.game, self.frame);
-                self.popups.draw();
+                self.popups.draw(
+                    self.player.x - crate::ui::PLAYFIELD_X,
+                    self.player.y - crate::ui::PLAYFIELD_Y,
+                );
                 if let Some(dlg) = &self.dialogue {
                     dlg.draw();
                 }
