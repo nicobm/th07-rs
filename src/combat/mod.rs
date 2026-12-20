@@ -2610,7 +2610,13 @@ impl CombatWorld {
                         hitbox_end_time: props.hitbox_end_time.max(0),
                         flags: props.flags,
                         hide_warning: 0,
-                        state: LaserState::Spawning,
+                        // `SpawnLaserPattern` (`BulletManager.cpp:713-718`):
+                        // startTime == 0 starts already active.
+                        state: if props.start_time == 0 {
+                            LaserState::Active
+                        } else {
+                            LaserState::Spawning
+                        },
                         sprite: props.sprite,
                         sprite_offset: props.sprite_offset,
                         color: 0xffff_77dd,
@@ -7200,6 +7206,9 @@ impl CombatWorld {
                     }
                     if l.timer < l.start_time {
                         l.timer += 1;
+                        if l.start_offset >= 640.0 {
+                            l.active = false;
+                        }
                         continue;
                     }
                     l.timer = 0;
@@ -7228,6 +7237,9 @@ impl CombatWorld {
                     }
                     if l.timer < l.duration {
                         l.timer += 1;
+                        if l.start_offset >= 640.0 {
+                            l.active = false;
+                        }
                         continue;
                     }
                     l.timer = 0;
@@ -7265,6 +7277,9 @@ impl CombatWorld {
                     }
                     if l.timer < l.end_time {
                         l.timer += 1;
+                        if l.start_offset >= 640.0 {
+                            l.active = false;
+                        }
                         continue;
                     }
                     l.active = false;
@@ -7272,7 +7287,22 @@ impl CombatWorld {
                 }
             }
         }
+        let dead_laser_ids: Vec<u32> = self
+            .lasers
+            .iter()
+            .filter(|l| !l.active)
+            .map(|l| l.id)
+            .collect();
         self.lasers.retain(|l| l.active);
+        if !dead_laser_ids.is_empty() {
+            for e in &mut self.enemies {
+                for id in &mut e.laser_ids {
+                    if *id != 0 && dead_laser_ids.contains(id) {
+                        *id = 0;
+                    }
+                }
+            }
+        }
         if self.screen_clear_time != 0 {
             self.screen_clear_time -= 1;
         }
@@ -9258,6 +9288,60 @@ mod tests {
             world.update(&mut player, &mut state, false, false);
         }
         assert!(world.lasers.is_empty(), "the laser should be gone");
+    }
+
+    #[test]
+    fn laser_start_time_zero_spawns_active_and_expired_slots_clear_ids() {
+        // startTime == 0 -> SpawnLaserPattern starts in LASER_ACTIVE with the
+        // full width (no 1.2px warning frame).
+        let spawn_active = ins(
+            82,
+            0,
+            0,
+            &[
+                0x0000_0000,
+                0.0f32.to_bits() as i32,
+                0.0f32.to_bits() as i32,
+                0.0f32.to_bits() as i32,
+                200.0f32.to_bits() as i32,
+                0.0f32.to_bits() as i32,
+                8.0f32.to_bits() as i32,
+                0,
+                1,
+                1,
+                0,
+                0,
+                0,
+            ],
+        );
+        let mut world = world_with_sub(vec![spawn_active]);
+        world.enemies.push(enemy_running(0));
+        let mut player = Player::new(ShotType::ReimuA);
+        player.x = 1000.0;
+        player.y = 1000.0;
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(world.lasers.len(), 1);
+        assert_eq!(world.lasers[0].state, LaserState::Active);
+        assert_eq!(world.lasers[0].target_width, 8.0);
+        assert_eq!(world.lasers[0].effective_width(), 8.0);
+        assert_eq!(world.lasers[0].timer, 1, "Active branch timer tick");
+
+        // Let the laser expire; enemy.laser_ids slot is cleared so
+        // ECL_TEST_LASER_NOT_IN_USE (88) sees the slot as unused.
+        for _ in 0..3 {
+            world.update(&mut player, &mut state, false, false);
+        }
+        assert!(world.lasers.is_empty());
+        assert_eq!(world.enemies[0].laser_ids[0], 0);
+
+        let test_slot = ins(88, 0, 0, &[0]);
+        let mut probe = world_with_sub(vec![test_slot]);
+        let mut e = enemy_running(0);
+        e.laser_ids[0] = 0;
+        probe.enemies.push(e);
+        probe.update(&mut player, &mut state, false, false);
+        assert!(probe.enemies[0].laser_not_in_use);
     }
 
     #[test]
