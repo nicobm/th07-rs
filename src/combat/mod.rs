@@ -850,6 +850,10 @@ pub struct CombatWorld {
     /// Deferred `AsciiManager::CreatePopup1`/`CreatePopup2` calls produced by
     /// item collection, bullet despawning and enemy clearing this frame.
     pub pending_popups: Vec<PopupRequest>,
+    /// Deferred `Gui::ShowBonusScore(score)`.
+    pub pending_gui_bonus_score: Option<i32>,
+    /// Deferred `Gui::ShowSpellcardBonus(score)`.
+    pub pending_gui_spellcard_bonus: Option<i32>,
 }
 
 /// Deferred `ECL_SPAWN_ENEMY_*` (92/93) spawn: sub id, screen position,
@@ -973,6 +977,8 @@ impl CombatWorld {
             stage_cleared: false,
             clear_timer: 0,
             pending_popups: Vec::new(),
+            pending_gui_bonus_score: None,
+            pending_gui_spellcard_bonus: None,
         }
     }
 
@@ -2685,7 +2691,7 @@ impl CombatWorld {
         if player.border_state == BorderState::Active {
             let bonus = if player.focused { 30 } else { 80 };
             state.increase_cherry_max(bonus);
-            state.add_cherry(bonus);
+            state.increase_cherry(bonus);
         }
     }
 
@@ -5766,9 +5772,11 @@ impl CombatWorld {
                 bonus_score = self.remove_all_enemies(8000, bonus_score);
                 if bonus_score != 0 {
                     state.add_score(bonus_score as u64);
+                    self.pending_gui_bonus_score = Some(bonus_score);
                 }
                 if info.capturing {
                     let capture_bonus = info.capture_score + info.graze_bonus_score;
+                    self.pending_gui_spellcard_bonus = Some(capture_bonus);
                     state.add_score(capture_bonus.max(0) as u64);
                     state.spell_cards_captured += 1;
                 }
@@ -6171,6 +6179,7 @@ impl CombatWorld {
             bonus_score = self.remove_all_enemies(8000, bonus_score);
             if bonus_score != 0 {
                 state.add_score(bonus_score as u64);
+                self.pending_gui_bonus_score = Some(bonus_score);
             }
         }
 
@@ -6552,6 +6561,7 @@ impl CombatWorld {
                                 if !spellcard_active_items {
                                     remove_all_bullets_now = true;
                                 }
+                                state.pending_status_popup = Some((0, 1));
                                 pending_item_effects.extend(despawn_pool_items(&mut pool, idx));
                             }
                             state.add_score(10);
@@ -6602,6 +6612,7 @@ impl CombatWorld {
                                 if !spellcard_active_items {
                                     remove_all_bullets_now = true;
                                 }
+                                state.pending_status_popup = Some((0, 1));
                                 pending_item_effects.extend(despawn_pool_items(&mut pool, idx));
                             }
                             state.add_score(10);
@@ -6631,6 +6642,7 @@ impl CombatWorld {
                     ItemKind::FullPower => {
                         if state.power < 128 {
                             remove_all_bullets_now = true;
+                            state.pending_status_popup = Some((0, 1));
                             if let Ok(snd) = global_sound().lock() {
                                 snd.play_sfx(sfx::POWERUP);
                             }
@@ -9181,6 +9193,8 @@ mod tests {
         assert_eq!(world.items[0].kind, ItemKind::PointBullet);
         assert_eq!(world.pending_popups.len(), 1);
         assert_eq!(world.pending_popups[0].value, 2000);
+        assert_eq!(world.pending_gui_bonus_score, Some(2000));
+        assert_eq!(world.pending_gui_spellcard_bonus, Some(2_000_000));
     }
 
     #[test]

@@ -355,6 +355,7 @@ impl Player {
         self.player_state = PlayerState::Border;
         self.border_timer = state.border_timer.max(1);
         self.invuln_timer = self.border_timer;
+        state.pending_status_popup = Some((0, 2));
         let pos = [self.x - PLAYFIELD_X, self.y - PLAYFIELD_Y];
         let (cam_pos, cam_look) = stage::global_camera();
         let ctx = crate::effect::EffectCtx {
@@ -399,9 +400,10 @@ impl Player {
     /// `Player::BreakBorderNaturally` (`Player.cpp:1973-2025`).
     fn break_border_naturally(&mut self, state: &mut GameState) {
         state.increase_cherry_max(10_000);
-        state.add_cherry(10_000);
+        state.increase_cherry(10_000);
         let cherry_diff = state.cherry.saturating_mul(10);
         state.add_score(cherry_diff.max(0) as u64);
+        state.pending_status_popup = Some((cherry_diff, 4));
         state.cherry_plus = 0;
         if let Ok(snd) = global_sound().lock() {
             snd.play_sfx(sfx::BORDER_BREAK);

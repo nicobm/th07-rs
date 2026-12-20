@@ -55,6 +55,15 @@ pub fn boss_name_sprite_id(name: &str) -> Option<i32> {
     }
 }
 
+/// `GuiFormattedText` (`Gui.hpp:111-117`): transient HUD message state.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct GuiFormattedText {
+    pub pos: [f32; 2],
+    pub fmt_arg: i32,
+    pub display_arg: i32,
+    pub timer: i32,
+}
+
 /// Persistent `GuiImpl::vms0[14]` state for the in-game frame/bezel.
 ///
 /// `front.anm` scripts 0..13 drive the two logo panels (0/1), the sidebar
@@ -68,6 +77,12 @@ pub struct GuiHud {
     pub boss_bar_alpha: u32,
     pub boss_bar: f32,
     pub boss_bar_eased: f32,
+    /// `GuiImpl::bonusScore`.
+    pub bonus_score: GuiFormattedText,
+    /// `GuiImpl::statusPopup`.
+    pub status_popup: GuiFormattedText,
+    /// `GuiImpl::spellCardBonus`.
+    pub spell_card_bonus: GuiFormattedText,
 }
 
 impl Default for GuiHud {
@@ -87,7 +102,40 @@ impl GuiHud {
             boss_bar_alpha: 0,
             boss_bar: 0.0,
             boss_bar_eased: 0.0,
+            bonus_score: GuiFormattedText::default(),
+            status_popup: GuiFormattedText::default(),
+            spell_card_bonus: GuiFormattedText::default(),
         }
+    }
+
+    /// `Gui::ShowBonusScore` (`Gui.cpp:76-83`).
+    pub fn show_bonus_score(&mut self, score: i32) {
+        self.bonus_score = GuiFormattedText {
+            pos: [416.0, 48.0],
+            fmt_arg: score,
+            display_arg: 1,
+            timer: 0,
+        };
+    }
+
+    /// `Gui::ShowStatusPopup` (`Gui.cpp:86-93`).
+    pub fn show_status_popup(&mut self, fmt_arg: i32, popup_type: i32) {
+        self.status_popup = GuiFormattedText {
+            pos: [416.0, 168.0],
+            fmt_arg,
+            display_arg: popup_type,
+            timer: 0,
+        };
+    }
+
+    /// `Gui::ShowSpellcardBonus` (`Gui.cpp:96-103`).
+    pub fn show_spellcard_bonus(&mut self, fmt_arg: i32) {
+        self.spell_card_bonus = GuiFormattedText {
+            pos: [224.0, 16.0],
+            fmt_arg,
+            display_arg: 1,
+            timer: 0,
+        };
     }
 
     /// `Gui::ActualAddedCallback`: initializes the 14 front UI VMs on a fresh
@@ -99,6 +147,9 @@ impl GuiHud {
         self.boss_bar_alpha = 0;
         self.boss_bar = 0.0;
         self.boss_bar_eased = 0.0;
+        self.bonus_score.display_arg = 0;
+        self.status_popup.display_arg = 0;
+        self.spell_card_bonus.display_arg = 0;
         if reinit_vms || self.vms0.len() != 14 {
             let mut vms: Vec<AnmVm> = (0..14)
                 .map(|k| AnmVm::with_script("front.anm", k as u32))
@@ -131,6 +182,36 @@ impl GuiHud {
             if let Ok(mut snd) = global_sound().lock() {
                 snd.play_loaded_audio(0);
             }
+        }
+        if self.bonus_score.display_arg != 0 {
+            if self.bonus_score.timer < 30 {
+                self.bonus_score.pos[0] =
+                    self.bonus_score.timer as f32 * -312.0 / 30.0 + 416.0;
+            } else {
+                self.bonus_score.pos[0] = 104.0;
+            }
+            if self.bonus_score.timer >= 250 {
+                self.bonus_score.display_arg = 0;
+            }
+            self.bonus_score.timer += 1;
+        }
+        if self.status_popup.display_arg != 0 {
+            if self.status_popup.timer < 30 {
+                self.status_popup.pos[0] =
+                    self.status_popup.timer as f32 * -312.0 / 30.0 + 416.0;
+            } else {
+                self.status_popup.pos[0] = 104.0;
+            }
+            if self.status_popup.timer >= 180 {
+                self.status_popup.display_arg = 0;
+            }
+            self.status_popup.timer += 1;
+        }
+        if self.spell_card_bonus.display_arg != 0 {
+            if self.spell_card_bonus.timer >= 280 {
+                self.spell_card_bonus.display_arg = 0;
+            }
+            self.spell_card_bonus.timer += 1;
         }
         self.update_boss_state(boss_present, boss_hp);
     }
@@ -421,6 +502,81 @@ pub fn draw_hud(
         }
     }
     let _ = boss_hp_ratio;
+
+    // `Gui::OnDraw` transient AsciiManager strings (`Gui.cpp:268-335`).
+    if hud.bonus_score.display_arg != 0 {
+        let text = format!("BONUS {:8}", hud.bonus_score.fmt_arg);
+        draw_ascii_string(
+            &anm,
+            &text,
+            hud.bonus_score.pos[0],
+            hud.bonus_score.pos[1],
+            1.0,
+            1.0,
+            14.0,
+            0xffff_ff80,
+        );
+    }
+    match hud.status_popup.display_arg {
+        1 => {
+            draw_ascii_string(
+                &anm,
+                "Full Power Mode!",
+                hud.status_popup.pos[0],
+                hud.status_popup.pos[1],
+                1.0,
+                1.0,
+                14.0,
+                0xffc0_b0ff,
+            );
+        }
+        2 => {
+            draw_ascii_string(
+                &anm,
+                "Supernatural Border!!",
+                hud.status_popup.pos[0],
+                hud.status_popup.pos[1],
+                0.9,
+                1.0,
+                11.0,
+                0xffe0_b0ff,
+            );
+        }
+        3 => {
+            draw_ascii_string(
+                &anm,
+                "CherryPoint Max!",
+                hud.status_popup.pos[0],
+                hud.status_popup.pos[1],
+                1.0,
+                1.0,
+                14.0,
+                0xffc0_b0ff,
+            );
+        }
+        4 => {
+            let text = format!("Border Bonus {:7}", hud.status_popup.fmt_arg);
+            draw_ascii_string(
+                &anm,
+                &text,
+                hud.status_popup.pos[0],
+                hud.status_popup.pos[1],
+                0.9,
+                1.0,
+                11.0,
+                0xffe0_b0ff,
+            );
+        }
+        _ => {}
+    }
+    if hud.spell_card_bonus.display_arg != 0 {
+        let title = "Spell Card Bonus!";
+        let title_x = (384.0 - title.len() as f32 * 16.0) / 2.0 + 32.0;
+        draw_ascii_string(&anm, title, title_x, 80.0, 1.0, 1.0, 14.0, 0xffff_0000);
+        let bonus = format!("+{}", hud.spell_card_bonus.fmt_arg);
+        let bonus_x = (384.0 - bonus.len() as f32 * 32.0) / 2.0 + 32.0;
+        draw_ascii_string(&anm, &bonus, bonus_x, 96.0, 2.0, 2.0, 14.0, 0xffff_8080);
+    }
 }
 
 /// Rasterizes and caches a UTF-8 (Japanese) spellcard name for the playfield
@@ -490,6 +646,48 @@ mod tests {
         assert_eq!(hud.boss_bar_state, 0);
         assert_eq!(hud.boss_bar_alpha, 0);
         assert_eq!(hud.boss_bar_eased, 0.0);
+    }
+
+    #[test]
+    fn gui_formatted_text_slides_in_and_expires_like_gui_cpp() {
+        let mut hud = GuiHud::new();
+        hud.show_bonus_score(123_400);
+        assert_eq!(hud.bonus_score.pos, [416.0, 48.0]);
+        assert_eq!(hud.bonus_score.display_arg, 1);
+        hud.show_status_popup(0, 2);
+        assert_eq!(hud.status_popup.pos, [416.0, 168.0]);
+        hud.show_spellcard_bonus(2_000_000);
+        assert_eq!(hud.spell_card_bonus.display_arg, 1);
+
+        hud.advance(1, false, 0.0);
+        assert_eq!(hud.bonus_score.timer, 1);
+        assert_eq!(hud.bonus_score.pos[0], 416.0);
+        hud.advance(1, false, 0.0);
+        assert!((hud.bonus_score.pos[0] - (416.0 - 312.0 / 30.0)).abs() < 1e-4);
+        for _ in 0..29 {
+            hud.advance(1, false, 0.0);
+        }
+        assert_eq!(hud.bonus_score.pos[0], 104.0);
+        assert_eq!(hud.status_popup.pos[0], 104.0);
+
+        // 31 updates so far; 219 more reach timer 250 with the popup visible,
+        // and the following update hides it.
+        for _ in 0..219 {
+            hud.advance(1, false, 0.0);
+        }
+        assert_eq!(hud.bonus_score.timer, 250);
+        assert_eq!(hud.bonus_score.display_arg, 1);
+        hud.advance(1, false, 0.0);
+        assert_eq!(hud.bonus_score.display_arg, 0);
+        assert_eq!(hud.status_popup.display_arg, 0);
+        assert_eq!(hud.spell_card_bonus.display_arg, 1);
+        for _ in 0..29 {
+            hud.advance(1, false, 0.0);
+        }
+        assert_eq!(hud.spell_card_bonus.timer, 280);
+        assert_eq!(hud.spell_card_bonus.display_arg, 1);
+        hud.advance(1, false, 0.0);
+        assert_eq!(hud.spell_card_bonus.display_arg, 0);
     }
 
     #[test]

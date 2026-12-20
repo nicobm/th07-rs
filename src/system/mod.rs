@@ -395,6 +395,23 @@ impl Supervisor {
                         self.popups.apply_request(request);
                     }
                     self.popups.update(framerate_multiplier);
+                    if let Some((arg, popup_type)) = self.game.pending_status_popup.take() {
+                        self.gui.show_status_popup(arg, popup_type);
+                    }
+                    if let Some(score) = self
+                        .combat
+                        .as_mut()
+                        .and_then(|c| c.pending_gui_bonus_score.take())
+                    {
+                        self.gui.show_bonus_score(score);
+                    }
+                    if let Some(score) = self
+                        .combat
+                        .as_mut()
+                        .and_then(|c| c.pending_gui_spellcard_bonus.take())
+                    {
+                        self.gui.show_spellcard_bonus(score);
+                    }
                     let boss_hp = self
                         .combat
                         .as_ref()

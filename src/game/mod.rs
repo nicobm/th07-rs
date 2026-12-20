@@ -165,6 +165,8 @@ pub struct GameState {
     /// `g_GameManager.globals->spellCardsCaptured` (adds +100 per captured
     /// card to the cherry value of `ITEM_CHERRY` items).
     pub spell_cards_captured: i32,
+    /// Deferred `Gui::ShowStatusPopup(fmtArg, popupType)` call.
+    pub pending_status_popup: Option<(i32, i32)>,
 }
 
 impl Default for GameState {
@@ -201,6 +203,7 @@ impl GameState {
             boss_life_markers: 0,
             power_item_count_for_score: 0,
             spell_cards_captured: 0,
+            pending_status_popup: None,
         }
     }
 
@@ -220,8 +223,20 @@ impl GameState {
         }
     }
 
-    /// Exact port of `GameManager::AddCherry` (`GameManager.cpp:933-945`).
+    /// Exact port of `GameManager::AddCherry` (`GameManager.cpp:933-945`),
+    /// including the `ShowStatusPopup(cherry, 3)` call when it first reaches
+    /// `cherryMax`.
     pub fn add_cherry(&mut self, amount: i32) {
+        let old_cherry = self.cherry;
+        self.cherry = (self.cherry + amount).clamp(0, self.cherry_max);
+        if self.cherry >= self.cherry_max && old_cherry != self.cherry {
+            self.pending_status_popup = Some((self.cherry, 3));
+        }
+    }
+
+    /// Exact port of `GameManager::IncreaseCherry` (`GameManager.cpp:948-958`):
+    /// no status popup is shown.
+    pub fn increase_cherry(&mut self, amount: i32) {
         self.cherry = (self.cherry + amount).clamp(0, self.cherry_max);
     }
 
@@ -233,17 +248,21 @@ impl GameState {
     /// Exact port of `GameManager::AddCherryPlus` (`GameManager.cpp:909-930`).
     /// Returns `true` if Supernatural Border just activated on this call.
     pub fn add_cherry_plus(&mut self, amount: i32) -> bool {
+        let old_cherry = self.cherry;
         self.cherry = (self.cherry + amount).clamp(0, self.cherry_max);
-        if amount <= 0 || self.border_timer > 0 {
-            return false;
+        let mut activated = false;
+        if amount > 0 && self.border_timer == 0 {
+            self.cherry_plus = (self.cherry_plus + amount).clamp(0, CHERRY_PLUS_MAX);
+            if self.cherry_plus >= CHERRY_PLUS_MAX {
+                self.cherry_plus = 0;
+                self.border_timer = BORDER_DURATION_FRAMES;
+                activated = true;
+            }
         }
-        self.cherry_plus = (self.cherry_plus + amount).clamp(0, CHERRY_PLUS_MAX);
-        if self.cherry_plus >= CHERRY_PLUS_MAX {
-            self.cherry_plus = 0;
-            self.border_timer = BORDER_DURATION_FRAMES;
-            return true;
+        if self.cherry >= self.cherry_max && old_cherry != self.cherry {
+            self.pending_status_popup = Some((self.cherry, 3));
         }
-        false
+        activated
     }
 
     /// Exact port of `GameManager::IncreaseSubrank` (`GameManager.cpp:879-891`).
@@ -341,7 +360,7 @@ impl GameState {
             self.border_timer -= 1;
             if self.border_timer == 0 {
                 self.increase_cherry_max(10_000);
-                self.add_cherry(10_000);
+                self.increase_cherry(10_000);
                 let bonus = (self.cherry as u64).saturating_mul(10);
                 self.add_score(bonus);
                 self.cherry_plus = 0;
