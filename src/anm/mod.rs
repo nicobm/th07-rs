@@ -162,7 +162,12 @@ impl AnmVm {
         Self {
             anm_key: anm_key.to_owned(),
             script_id,
-            visible: true,
+            // `AnmManager::SetAndExecuteScript` calls `AnmVm::Initialize`
+            // (`flags = 7` -> visible) and then clears `vm->visible = 0`
+            // before executing the script. Scripts reveal the VM with
+            // `ANM_SET_ACTIVE_SPRITE` (3) or `ANM_SET_VISIBILITY` (28); a
+            // script that skips both must not render a sprite-less quad.
+            visible: false,
             ..Self::default()
         }
     }
@@ -1554,6 +1559,36 @@ mod tests {
         anm.scripts.insert(0, script);
         mgr.loaded.insert("test.anm".to_owned(), anm);
         mgr
+    }
+
+    #[test]
+    fn script_vm_starts_hidden_until_a_sprite_is_set() {
+        let mgr = manager_with_script(vec![
+            instr_at(0, 0, 3, 0, &[7]),  // ANM_SET_ACTIVE_SPRITE 7
+            instr_at(12, 0, 20, 0, &[]), // ANM_STOP
+        ]);
+        let mut vm = AnmVm::with_script("test.anm", 0);
+        assert!(!vm.visible, "SetAndExecuteScript clears visible before running");
+        vm.tick(&mgr);
+        assert_eq!(vm.active_sprite_id, 7);
+        assert!(vm.visible, "ANM_SET_ACTIVE_SPRITE reveals the VM");
+    }
+
+    #[test]
+    fn script_vm_that_skips_sprite_setup_stays_hidden() {
+        // Mirrors `stg1enm.anm` script 11's unreachable-sprite branch: the
+        // jump lands past the ANM_SET_ACTIVE_SPRITE block, so the VM must
+        // stay hidden instead of becoming a sprite-less square.
+        let mgr = manager_with_script(vec![
+            instr_at(0, 0, 4, 0, &[28, 0]), // ANM_JUMP to offset 28
+            instr_at(16, 0, 3, 0, &[7]),     // skipped sprite
+            instr_at(28, 0, 20, 0, &[]),     // ANM_STOP
+        ]);
+        let mut vm = AnmVm::with_script("test.anm", 0);
+        vm.tick(&mgr);
+        assert_eq!(vm.active_sprite_id, -1);
+        assert!(!vm.visible, "no sprite was selected, so nothing is drawn");
+        assert!(vm.stopped);
     }
 
     #[test]

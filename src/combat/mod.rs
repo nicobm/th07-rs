@@ -7,7 +7,7 @@ pub mod bullet_manager;
 pub mod ecl_parser;
 pub mod item_manager;
 
-use crate::anm::{draw_solid_rect, global_anm, AnmManager, AnmVm};
+use crate::anm::{global_anm, AnmManager, AnmVm};
 use crate::core::Rng;
 use crate::game::{GameState, Item, ItemKind, ItemState};
 use crate::player::{BorderState, Player};
@@ -7726,20 +7726,9 @@ impl CombatWorld {
                 }
                 item.y
             };
-            let drew = anm_guard
+            let _ = anm_guard
                 .as_ref()
                 .is_some_and(|anm| anm.draw_vm_screen_at(&item.sprite, item.x, draw_y));
-            if !drew {
-                let col = match item.kind {
-                    ItemKind::Power | ItemKind::BigPower | ItemKind::FullPower => 0xffff_4444,
-                    ItemKind::Point => 0xff44_88ff,
-                    ItemKind::Bomb => 0xff44_ff66,
-                    ItemKind::Life => 0xffff_44cc,
-                    ItemKind::Cherry | ItemKind::CherrySmall => 0xffff_aadd,
-                    ItemKind::PointBullet | ItemKind::Star => 0xffff_ee88,
-                };
-                draw_solid_rect(item.x - 4.0, draw_y - 4.0, 8.0, 8.0, col, false);
-            }
         }
 
         for e in &self.enemies {
@@ -7753,16 +7742,9 @@ impl CombatWorld {
             // `trailFlags & 16` hides the head sprite; the trail remains.
             if e.trail_flags & 16 == 0 && !e.invisible_on_bomb && e.vm.visible {
                 let (x, y, rot, scale, color) = enemy_primary_draw_state(e);
-                let drew = anm_guard.as_ref().is_some_and(|anm| {
+                let _ = anm_guard.as_ref().is_some_and(|anm| {
                     anm.draw_vm_screen_transformed(&e.vm, x, y, rot, scale, color)
                 });
-                if !drew {
-                    if e.is_boss {
-                        draw_solid_rect(x - 18.0, y - 22.0, 36.0, 44.0, 0xffff_77cc, false);
-                    } else {
-                        draw_solid_rect(x - 10.0, y - 10.0, 20.0, 20.0, 0xff77_bbff, false);
-                    }
-                }
             }
 
             if e.trail_flags != 0 && e.trail_count > 1 {
@@ -7863,12 +7845,9 @@ impl CombatWorld {
                     continue;
                 }
                 let (x, y, rot, scale, color) = enemy_sub_vm_draw_state(e, slot, vm);
-                let drew = anm_guard.as_ref().is_some_and(|anm| {
+                let _ = anm_guard.as_ref().is_some_and(|anm| {
                     anm.draw_vm_screen_transformed(vm, x, y, rot, scale, color)
                 });
-                if !drew {
-                    draw_solid_rect(x - 6.0, y - 6.0, 12.0, 12.0, 0xffff_aa66, true);
-                }
             }
         }
 
@@ -7898,7 +7877,7 @@ impl CombatWorld {
                 anm.get_entry_sprite("etama.anm", 0, beam_sprite_id)
                     .map(|sp| (sp.width.max(1.0), sp.height.max(1.0)))
             });
-            let drew_beam = anm_guard.as_ref().is_some_and(|anm| {
+            let _ = anm_guard.as_ref().is_some_and(|anm| {
                 let (sw, sh) = beam_size.unwrap_or((16.0, 16.0));
                 anm.draw_entry_sprite(
                     "etama.anm",
@@ -7913,19 +7892,6 @@ impl CombatWorld {
                     additive,
                 )
             });
-            if !drew_beam {
-                let w = width.max(0.5);
-                let steps = (len / 10.0).ceil().max(1.0) as usize;
-                for i in 0..steps {
-                    let d = l.start_offset + i as f32 * 10.0;
-                    if d >= l.end_offset {
-                        break;
-                    }
-                    let px = l.x + cosine * d;
-                    let py = l.y + sine * d;
-                    draw_solid_rect(px - w * 0.5, py - w * 0.5, w, w, l.color, true);
-                }
-            }
             if (l.start_offset < 16.0 || l.speed == 0.0)
                 && (l.hide_warning == 0 || l.state != LaserState::Spawning)
             {
@@ -7940,7 +7906,7 @@ impl CombatWorld {
                     scale = l.width / 10.0;
                 }
                 let orb_color = (beam_color & 0x00ff_ffff) | 0xff00_0000;
-                let drew_orb = anm_guard.as_ref().is_some_and(|anm| {
+                let _ = anm_guard.as_ref().is_some_and(|anm| {
                     anm.draw_entry_sprite(
                         "etama.anm",
                         0,
@@ -7954,10 +7920,6 @@ impl CombatWorld {
                         true,
                     )
                 });
-                if !drew_orb {
-                    let w = scale * 10.0;
-                    draw_solid_rect(px - w * 0.5, py - w * 0.5, w, w, orb_color, true);
-                }
             }
         }
 
@@ -7977,7 +7939,7 @@ impl CombatWorld {
                     };
                     let scale = b.vm.scale;
                     let color = (b.vm.color & 0xff00_0000) | 0x00ff_ffff;
-                    let drew = anm_guard.as_ref().is_some_and(|anm| {
+                    let _ = anm_guard.as_ref().is_some_and(|anm| {
                         anm.draw_entry_sprite(
                             "etama.anm",
                             b.anm_entry,
@@ -7991,19 +7953,6 @@ impl CombatWorld {
                             b.vm.additive,
                         )
                     });
-                    if !drew {
-                        let r = b.radius * scale[0];
-                        let d = r * 2.0;
-                        draw_solid_rect(b.x + shx - r, b.y + shy - r, d, d, b.color, true);
-                        draw_solid_rect(
-                            b.x + shx - 2.0,
-                            b.y + shy - 2.0,
-                            4.0,
-                            4.0,
-                            0xffff_ffff,
-                            true,
-                        );
-                    }
                 }
                 BulletSpawnState::SpawningFast
                 | BulletSpawnState::SpawningNormal
@@ -8016,7 +7965,7 @@ impl CombatWorld {
                     };
                     let Some(vm) = vm else { continue };
                     let color = (vm.color & 0xff00_0000) | 0x00ff_ffff;
-                    let drew = anm_guard.as_ref().is_some_and(|anm| {
+                    let _ = anm_guard.as_ref().is_some_and(|anm| {
                         anm.draw_vm_screen_transformed(
                             vm,
                             b.x + shx,
@@ -8026,19 +7975,6 @@ impl CombatWorld {
                             color,
                         )
                     });
-                    if !drew {
-                        let scale = vm.scale[0].max(0.0);
-                        let r = b.radius * scale.max(1.0);
-                        let d = r * 2.0;
-                        draw_solid_rect(
-                            b.x + shx - r,
-                            b.y + shy - r,
-                            d,
-                            d,
-                            color,
-                            vm.additive,
-                        );
-                    }
                 }
             }
         }
