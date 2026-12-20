@@ -4,9 +4,10 @@ pub mod ascii_manager;
 pub mod dialogue;
 pub mod msg_parser;
 
-use crate::anm::{draw_solid_rect, global_anm};
-use crate::game::{Difficulty, GameState, CHERRY_PLUS_MAX};
-use ascii_manager::{draw_text_centered, draw_text_shadow};
+use crate::anm::{draw_colored_quad, global_anm, AnmManager, AnmVm};
+use crate::game::GameState;
+use crate::sound::global_sound;
+use ascii_manager::{draw_ascii_string, draw_text_shadow};
 
 pub const PLAYFIELD_X: f32 = 32.0;
 pub const PLAYFIELD_Y: f32 = 16.0;
@@ -54,222 +55,372 @@ pub fn boss_name_sprite_id(name: &str) -> Option<i32> {
     }
 }
 
-/// Draws the Touhou 07 arcade frame, sidebar HUD, Cherry/Border gauge,
-/// boss HP bar, spellcard timer, and bottom boss position marker.
+/// Persistent `GuiImpl::vms0[14]` state for the in-game frame/bezel.
+///
+/// `front.anm` scripts 0..13 drive the two logo panels (0/1), the sidebar
+/// labels (2..8), life/bomb icons (9/10), the boss name banner (11), the
+/// tiled purple backdrop (12), and the 128x16 border strip (13).
+pub struct GuiHud {
+    pub vms0: Vec<AnmVm>,
+    pub frame_counter: i32,
+    pub boss_present: bool,
+    pub boss_bar_state: i32,
+    pub boss_bar_alpha: u32,
+    pub boss_bar: f32,
+    pub boss_bar_eased: f32,
+}
+
+impl Default for GuiHud {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl GuiHud {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            vms0: Vec::new(),
+            frame_counter: 0,
+            boss_present: false,
+            boss_bar_state: 0,
+            boss_bar_alpha: 0,
+            boss_bar: 0.0,
+            boss_bar_eased: 0.0,
+        }
+    }
+
+    /// `Gui::ActualAddedCallback`: initializes the 14 front UI VMs on a fresh
+    /// stage load and always resets the boss-bar + frame-counter state.
+    pub fn reset_for_stage(&mut self, reinit_vms: bool, anm: Option<&AnmManager>) {
+        self.frame_counter = 0;
+        self.boss_present = false;
+        self.boss_bar_state = 0;
+        self.boss_bar_alpha = 0;
+        self.boss_bar = 0.0;
+        self.boss_bar_eased = 0.0;
+        if reinit_vms || self.vms0.len() != 14 {
+            let mut vms: Vec<AnmVm> = (0..14)
+                .map(|k| AnmVm::with_script("front.anm", k as u32))
+                .collect();
+            if let Some(mgr) = anm {
+                for vm in &mut vms {
+                    // `SetAndExecuteScript`: starts hidden, then executes the
+                    // first frame's instructions immediately.
+                    vm.visible = false;
+                    vm.tick(mgr);
+                }
+            }
+            self.vms0 = vms;
+        }
+    }
+
+    /// `Gui::UpdateGui`: executes all `vms0` scripts once per frame.
+    pub fn tick_vms(&mut self, anm: &AnmManager) {
+        for vm in &mut self.vms0 {
+            vm.tick(anm);
+        }
+    }
+
+    /// Per-frame GUI bookkeeping: stage-6 delayed theme, boss bar easing.
+    pub fn advance(&mut self, stage: i32, boss_present: bool, boss_hp: f32) {
+        self.frame_counter += 1;
+        if stage == 6 && self.frame_counter == 300 {
+            // `Gui.cpp:138-141`: Stage 6 starts silent and starts its stage
+            // theme (loaded slot 0) once the opening reaches frame 300.
+            if let Ok(mut snd) = global_sound().lock() {
+                snd.play_loaded_audio(0);
+            }
+        }
+        self.update_boss_state(boss_present, boss_hp);
+    }
+
+    fn update_boss_state(&mut self, present: bool, hp_ratio: f32) {
+        self.boss_present = present;
+        if present {
+            if self.boss_bar_state == 0 {
+                if let Some(vm) = self.vms0.get_mut(11) {
+                    vm.pending_interrupt = 1;
+                }
+                self.boss_bar_state = 1;
+                self.boss_bar_alpha = 0;
+            } else {
+                if self.vms0.get(11).is_some_and(|vm| vm.stopped) {
+                    self.boss_bar_state = 2;
+                }
+                if self.boss_bar_alpha < 252 {
+                    self.boss_bar_alpha += 4;
+                } else {
+                    self.boss_bar_alpha = 255;
+                }
+            }
+        } else if self.boss_bar_state != 0 {
+            if self.boss_bar_state <= 2 {
+                if let Some(vm) = self.vms0.get_mut(11) {
+                    vm.pending_interrupt = 2;
+                }
+                self.boss_bar_state = 3;
+            }
+            self.boss_bar_alpha = self.boss_bar_alpha.saturating_sub(4);
+            if self.vms0.get(11).is_some_and(|vm| vm.stopped) {
+                self.boss_bar_state = 0;
+                self.boss_bar_eased = 0.0;
+                self.boss_bar_alpha = 0;
+            }
+        }
+        if self.boss_bar_state >= 2 {
+            if hp_ratio > self.boss_bar_eased {
+                self.boss_bar_eased = (self.boss_bar_eased + 0.01).min(hp_ratio);
+            } else if hp_ratio < self.boss_bar_eased {
+                self.boss_bar_eased = (self.boss_bar_eased - 0.02).max(hp_ratio);
+            }
+        }
+        if present {
+            self.boss_bar = hp_ratio;
+        }
+    }
+}
+
+/// Draws the Touhou 07 in-game frame/bezel and HUD from `front.anm`,
+/// matching `Gui::DrawGameScene` + `Gui::DrawStageElements` (`Gui.cpp`).
 pub fn draw_hud(
+    hud: &GuiHud,
     state: &GameState,
+    boss_present: bool,
     boss_name: Option<&str>,
     boss_hp_ratio: Option<f32>,
-    boss_x: Option<f32>,
     spellcard_name: Option<&str>,
     spellcard_secs: Option<i32>,
-    fps: f32,
 ) {
-    // Frame borders around the 384x448 playfield (official `front.anm` background
-    // texture tinted dark violet with clean solid fallback)
-    let frame_col = 0xff16_0c24;
-    draw_solid_rect(0.0, 0.0, 640.0, PLAYFIELD_Y, frame_col, false);
-    draw_solid_rect(
-        0.0,
-        PLAYFIELD_Y + PLAYFIELD_H,
-        640.0,
-        480.0 - (PLAYFIELD_Y + PLAYFIELD_H),
-        frame_col,
-        false,
-    );
-    draw_solid_rect(0.0, 0.0, PLAYFIELD_X, 480.0, frame_col, false);
-    draw_solid_rect(
-        PLAYFIELD_X + PLAYFIELD_W,
-        0.0,
-        640.0 - (PLAYFIELD_X + PLAYFIELD_W),
-        480.0,
-        frame_col,
-        false,
-    );
-    if let Ok(anm) = global_anm().lock() {
-        let _ = anm.draw_entry_sprite("front.anm", 0, 0, 528.0, 240.0, 1.75, 1.88, 0.0, 0x55aa_88cc, false);
+    let Ok(anm) = global_anm().lock() else {
+        return;
+    };
+    if hud.vms0.len() < 14 {
+        return;
     }
+    let vms = &hud.vms0;
 
-    // Subtle cherry-blossom accent line around playfield
-    let border_col = if state.border_timer > 0 {
-        0xffff_88cc
-    } else {
-        0xff6b_3f7c
-    };
-    draw_solid_rect(PLAYFIELD_X - 1.0, PLAYFIELD_Y - 1.0, PLAYFIELD_W + 2.0, 1.0, border_col, false);
-    draw_solid_rect(PLAYFIELD_X - 1.0, PLAYFIELD_Y + PLAYFIELD_H, PLAYFIELD_W + 2.0, 1.0, border_col, false);
-    draw_solid_rect(PLAYFIELD_X - 1.0, PLAYFIELD_Y, 1.0, PLAYFIELD_H, border_col, false);
-    draw_solid_rect(PLAYFIELD_X + PLAYFIELD_W, PLAYFIELD_Y, 1.0, PLAYFIELD_H, border_col, false);
-
-    // Right sidebar (x = 432..628)
-    let sx = 432.0;
-
-    // Difficulty badge
-    let (diff_label, diff_col) = match state.difficulty {
-        Difficulty::Easy => ("EASY", 0xff66_ff88),
-        Difficulty::Normal => ("NORMAL", 0xff66_ccff),
-        Difficulty::Hard => ("HARD", 0xffff_aa44),
-        Difficulty::Lunatic => ("LUNATIC", 0xffff_55aa),
-        Difficulty::Extra => ("EXTRA", 0xffcc_77ff),
-        Difficulty::Phantasm => ("PHANTASM", 0xffff_66dd),
-    };
-    draw_text_centered(diff_label, 528.0, 22.0, 2.0, diff_col);
-
-    // Scores
-    draw_text_shadow("HiScore", sx, 54.0, 1.5, 0xffdd_bbff);
-    draw_text_shadow(&format!("{:09}", state.hi_score), sx + 74.0, 54.0, 1.5, 0xffff_ffff);
-
-    draw_text_shadow("Score", sx, 76.0, 1.5, 0xffdd_bbff);
-    draw_text_shadow(&format!("{:09}", state.score), sx + 74.0, 76.0, 1.5, 0xffff_ffff);
-
-    // Lives & Bombs (Player / Spell) using real `front.anm` star icons (sp 10 & 11)
-    draw_text_shadow("Player", sx, 110.0, 1.5, 0xffff_aacc);
-    for i in 0..state.lives.min(8) {
-        let ix = sx + 78.0 + i as f32 * 16.0;
-        let drew = global_anm().lock().ok().is_some_and(|anm| {
-            anm.draw_entry_sprite("front.anm", 0, 10, ix, 115.0, 1.0, 1.0, 0.0, 0xffff_ffff, false)
-        });
-        if !drew {
-            draw_solid_rect(ix - 5.0, 110.0, 10.0, 10.0, 0xffff_55aa, false);
+    // `Gui::DrawGameScene` (`Gui.cpp:1456-1490`): tiled 32x32 backdrop
+    // (vms0[12], front.anm sprite 12) and 128x16 top/bottom border strips
+    // (vms0[13], sprite 13).
+    let vm12 = &vms[12];
+    let mut y = 0.0f32;
+    while y < 464.0 {
+        let _ = anm.draw_vm_screen_at(vm12, 0.0, y);
+        y += 32.0;
+    }
+    let mut x = 416.0f32;
+    while x < 624.0 {
+        let mut yy = 16.0f32;
+        while yy < 464.0 {
+            let _ = anm.draw_vm_screen_at(vm12, x, yy);
+            yy += 32.0;
         }
+        x += 32.0;
+    }
+    let vm13 = &vms[13];
+    let mut x = 0.0f32;
+    while x < 624.0 {
+        let _ = anm.draw_vm_screen_at(vm13, x, 0.0);
+        let _ = anm.draw_vm_screen_at(vm13, x, 464.0);
+        x += 128.0;
+    }
+    let _ = anm.draw_vm(&vms[0]);
+    let _ = anm.draw_vm(&vms[1]);
+    for vm in &vms[2..=8] {
+        let _ = anm.draw_vm(vm);
     }
 
-    draw_text_shadow("Spell", sx, 134.0, 1.5, 0xffaa_ffaa);
-    for i in 0..state.bombs.min(8) {
-        let ix = sx + 78.0 + i as f32 * 16.0;
-        let drew = global_anm().lock().ok().is_some_and(|anm| {
-            anm.draw_entry_sprite("front.anm", 0, 11, ix, 139.0, 1.0, 1.0, 0.0, 0xffff_ffff, false)
-        });
-        if !drew {
-            draw_solid_rect(ix - 5.0, 134.0, 10.0, 10.0, 0xff55_ff88, false);
-        }
+    // Sidebar item-row backdrop strips and bottom panel accent.
+    for row_y in [48.0f32, 64.0, 96.0, 112.0, 144.0, 160.0, 176.0] {
+        let _ = anm.draw_vm_screen_at(vm13, 496.0, row_y);
+    }
+    let _ = anm.draw_vm_screen_at(vm13, 512.0, 464.0);
+
+    // Life / bomb icons (vms0[9]/[10]).
+    let lives = state.lives.max(0);
+    for i in 0..lives {
+        let _ = anm.draw_vm_screen_at(&vms[9], 496.0 + i as f32 * 16.0, 96.0);
+    }
+    let bombs = state.bombs.max(0);
+    for i in 0..bombs {
+        let _ = anm.draw_vm_screen_at(&vms[10], 496.0 + i as f32 * 16.0, 112.0);
+    }
+    for x in [32.0f32, 160.0, 288.0] {
+        let _ = anm.draw_vm_screen_at(vm13, x, 464.0);
     }
 
-    // Power / Graze / Point
-    let power_str = if state.power >= 128 {
-        "MAX".to_owned()
+    // Score / HiScore (`Gui.cpp:1561-1606`).
+    const WHITE: u32 = 0xffff_ffff;
+    let score = state.score;
+    if score < 100_000_000 {
+        draw_ascii_string(
+            &anm,
+            &format!("{score:08}"),
+            496.0,
+            64.0,
+            1.0,
+            1.0,
+            14.0,
+            WHITE,
+        );
+        draw_ascii_string(&anm, "0", 608.0, 64.0, 1.0, 1.0, 14.0, WHITE);
     } else {
-        format!("{}", state.power)
-    };
-    draw_text_shadow("Power", sx, 168.0, 1.5, 0xffff_8866);
-    draw_text_shadow(&power_str, sx + 74.0, 168.0, 1.5, 0xffff_ffff);
+        draw_ascii_string(
+            &anm,
+            &format!("{:09}", score.min(999_999_999)),
+            496.0,
+            64.0,
+            0.9,
+            1.0,
+            14.0,
+            WHITE,
+        );
+        draw_ascii_string(&anm, "0", 609.4, 64.0, 1.0, 1.0, 14.0, WHITE);
+    }
+    let hi = state.hi_score;
+    if hi < 100_000_000 {
+        draw_ascii_string(
+            &anm,
+            &format!("{hi:08}"),
+            496.0,
+            48.0,
+            1.0,
+            1.0,
+            14.0,
+            WHITE,
+        );
+        draw_ascii_string(&anm, "0", 608.0, 48.0, 1.0, 1.0, 14.0, WHITE);
+    } else {
+        draw_ascii_string(
+            &anm,
+            &format!("{:09}", hi.min(999_999_999)),
+            496.0,
+            48.0,
+            0.9,
+            1.0,
+            14.0,
+            WHITE,
+        );
+        draw_ascii_string(&anm, "0", 609.4, 48.0, 1.0, 1.0, 14.0, WHITE);
+    }
 
-    draw_text_shadow("Graze", sx, 190.0, 1.5, 0xffcc_ccff);
-    draw_text_shadow(&format!("{}", state.graze), sx + 74.0, 190.0, 1.5, 0xffff_ffff);
-
-    draw_text_shadow("Point", sx, 212.0, 1.5, 0xff88_ccff);
-    draw_text_shadow(
+    // Graze and point items (`Gui.cpp:1607-1622`).
+    draw_ascii_string(
+        &anm,
+        &format!("{}", state.graze),
+        496.0,
+        160.0,
+        1.0,
+        1.0,
+        14.0,
+        WHITE,
+    );
+    draw_ascii_string(
+        &anm,
         &format!("{}/{}", state.point_items, state.next_extend_points),
-        sx + 74.0,
-        212.0,
-        1.5,
-        0xffff_ffff,
+        496.0,
+        176.0,
+        1.0,
+        1.0,
+        14.0,
+        WHITE,
     );
 
-    // Cherry & Supernatural Border Gauge (signature TH07 mechanic!)
-    draw_text_shadow("Cherry", sx, 246.0, 1.5, 0xffff_bbee);
-    draw_text_shadow(&format!("{}", state.cherry), sx + 74.0, 246.0, 1.5, 0xffff_ddff);
-    draw_text_shadow("Max", sx, 266.0, 1.3, 0xffcc_99cc);
-    draw_text_shadow(&format!("{}", state.cherry_max), sx + 74.0, 266.0, 1.3, 0xffee_ccff);
-
-    // Cherry+ bar (0..50000)
-    let bar_x = sx;
-    let bar_y = 288.0;
-    let bar_w = 184.0;
-    let bar_h = 12.0;
-    draw_solid_rect(bar_x, bar_y, bar_w, bar_h, 0xff2c_1838, false);
-    if state.border_timer > 0 {
-        let ratio = (state.border_timer as f32 / 600.0).clamp(0.0, 1.0);
-        draw_solid_rect(bar_x, bar_y, bar_w * ratio, bar_h, 0xffff_66cc, false);
-        draw_text_centered("SUPERNATURAL BORDER!", bar_x + bar_w * 0.5, bar_y + 18.0, 1.2, 0xffff_ccff);
-    } else {
-        let ratio = (state.cherry_plus as f32 / CHERRY_PLUS_MAX as f32).clamp(0.0, 1.0);
-        draw_solid_rect(bar_x, bar_y, bar_w * ratio, bar_h, 0xffff_99cc, false);
-        draw_text_shadow(
-            &format!("+{} / {}", state.cherry_plus, CHERRY_PLUS_MAX),
-            bar_x,
-            bar_y + 17.0,
-            1.2,
-            0xffff_ccee,
+    // Power bar + label (`Gui.cpp:1624-1678`).
+    if state.power > 0 {
+        draw_colored_quad(
+            496.0,
+            144.0,
+            496.0 + state.power as f32,
+            160.0,
+            0xe0e0_e0ff,
+            0xe0e0_e0ff,
+            0x80e0_e0ff,
+            0x80e0_e0ff,
         );
     }
-
-    // Stage & Character badge
-    draw_text_centered(
-        &format!("STAGE {}", state.stage_label()),
-        528.0,
-        344.0,
-        1.8,
-        0xffff_eeff,
-    );
-    draw_text_centered(state.shot_type.label(), 528.0, 370.0, 1.3, 0xffcc_bbff);
-    let drew_logo = global_anm().lock().ok().is_some_and(|anm| {
-        anm.draw_entry_sprite("front.anm", 0, 1, 528.0, 424.0, 0.9, 0.9, 0.0, 0xddff_ffff, false)
-    });
-    if !drew_logo {
-        draw_text_centered("PERFECT CHERRY BLOSSOM", 528.0, 404.0, 1.1, 0xaaee_aacc);
+    if state.power < 128 {
+        draw_ascii_string(
+            &anm,
+            &format!("{}", state.power),
+            496.0,
+            144.0,
+            1.0,
+            1.0,
+            14.0,
+            WHITE,
+        );
+    } else {
+        draw_ascii_string(&anm, "MAX", 496.0, 144.0, 1.0, 1.0, 14.0, WHITE);
     }
-    draw_text_shadow(&format!("{fps:4.1}fps"), 560.0, 460.0, 1.2, 0xffcc_ddff);
 
-    // Boss HP bar & Spellcard banner inside playfield top
-    if let Some(hp_ratio) = boss_hp_ratio {
-        let bx = PLAYFIELD_X + 12.0;
-        let by = PLAYFIELD_Y + 8.0;
-        let bw = PLAYFIELD_W - 24.0;
-        draw_solid_rect(bx, by, bw, 6.0, 0xaa22_0022, false);
-        draw_solid_rect(bx, by, bw * hp_ratio.clamp(0.0, 1.0), 6.0, 0xffff_66aa, false);
-        if let Some(name) = boss_name {
-            let drew_name = boss_name_sprite_id(name).is_some_and(|sp_id| {
-                global_anm().lock().ok().is_some_and(|anm| {
-                    let _ = anm.draw_entry_sprite(
-                        "front.anm",
-                        0,
-                        9,
-                        bx + 64.0,
-                        by + 16.0,
-                        1.0,
-                        1.0,
-                        0.0,
-                        0xccff_ffff,
-                        false,
-                    );
-                    anm.draw_entry_sprite(
-                        "front.anm",
-                        1,
-                        sp_id,
-                        bx + 64.0,
-                        by + 16.0,
-                        1.0,
-                        1.0,
-                        0.0,
-                        0xffff_ffff,
-                        false,
-                    )
-                })
-            });
-            if !drew_name {
-                draw_text_shadow(name, bx, by + 10.0, 1.3, 0xffff_eeff);
+    // Boss health bar, life markers, name strip and timer
+    // (`Gui.cpp:1832-1914`).
+    if (boss_present || hud.boss_bar_state > 0) && (boss_hp_ratio.is_some() || hud.boss_bar_state > 0) {
+        let alpha = hud.boss_bar_alpha;
+        let right = 64.0 + hud.boss_bar_eased * 320.0;
+        if right > 64.0 {
+            let c1 = (alpha << 24) | 0x00ff_ffff;
+            let c2 = (alpha << 24) | 0x0020_2060;
+            draw_colored_quad(64.0, 19.0, right, 23.0, c1, c1, c2, c2);
+        }
+        let markers = state.boss_life_markers.max(0);
+        if markers > 0 {
+            let marker_gap = i32::from(markers <= 5) + 1;
+            for j in 0..markers {
+                let left = j as f32 * 26.0 / markers as f32 + 35.0;
+                let right_m = (j + 1) as f32 * 26.0 / markers as f32 + 35.0
+                    - marker_gap as f32;
+                let shade = (0x00ff_ffffu32).saturating_sub((j as u32) * 255 / 9);
+                let c1 = (alpha << 24) | shade;
+                let c2 = (alpha << 24) | 0x0020_2020;
+                draw_colored_quad(left, 19.0, right_m, 23.0, c1, c1, c2, c2);
+            }
+        }
+        if let Some(vm11) = vms.get(11) {
+            if vm11.visible {
+                let _ = anm.draw_vm(vm11);
+                if let Some(name) = boss_name {
+                    if let Some(sp_id) = boss_name_sprite_id(name) {
+                        let _ = anm.draw_entry_sprite(
+                            "front.anm",
+                            1,
+                            sp_id,
+                            vm11.pos[0] + 64.0,
+                            vm11.pos[1] + 8.0,
+                            1.0,
+                            1.0,
+                            0.0,
+                            vm11.color,
+                            false,
+                        );
+                    }
+                }
             }
         }
         if let Some(secs) = spellcard_secs {
-            let col = spellcard_timer_color(secs);
-            draw_text_shadow(&format!("{secs:02}"), bx + bw - 26.0, by + 10.0, 1.6, col);
-        }
-        if let Some(sc) = spellcard_name {
-            if sc.is_ascii() {
-                draw_text_shadow(sc, bx, by + 26.0, 1.2, 0xffff_ccff);
-            } else {
-                draw_spellcard_banner(sc, bx, by + 24.0);
-            }
+            let time_color = (alpha << 24) | (spellcard_timer_color(secs) & 0x00ff_ffff);
+            draw_ascii_string(
+                &anm,
+                &format!("{:02}", secs.min(99)),
+                384.0,
+                16.0,
+                1.0,
+                1.0,
+                14.0,
+                time_color,
+            );
         }
     }
-
-    // Bottom boss position marker (introduced in TH07!)
-    if let Some(bx) = boss_x {
-        let clamped = bx.clamp(PLAYFIELD_X + 8.0, PLAYFIELD_X + PLAYFIELD_W - 8.0);
-        draw_solid_rect(clamped - 14.0, PLAYFIELD_Y + PLAYFIELD_H + 3.0, 28.0, 8.0, 0xffff_66aa, false);
-        draw_text_centered("ENEMY", clamped, PLAYFIELD_Y + PLAYFIELD_H + 4.0, 0.9, 0xffff_ffff);
+    if let Some(sc) = spellcard_name {
+        if sc.is_ascii() {
+            draw_text_shadow(sc, PLAYFIELD_X + 12.0, PLAYFIELD_Y + 26.0, 1.2, 0xffff_ccff);
+        } else {
+            draw_spellcard_banner(sc, PLAYFIELD_X + 12.0, PLAYFIELD_Y + 24.0);
+        }
     }
+    let _ = boss_hp_ratio;
 }
 
 /// Rasterizes and caches a UTF-8 (Japanese) spellcard name for the playfield
@@ -316,7 +467,30 @@ fn draw_spellcard_banner(text: &str, x: f32, y: f32) {
 
 #[cfg(test)]
 mod tests {
-    use super::{boss_name_sprite_id, spellcard_timer_color, SPELLCARD_TIME_COLORS};
+    use super::{
+        boss_name_sprite_id, spellcard_timer_color, GuiHud, SPELLCARD_TIME_COLORS,
+    };
+
+    #[test]
+    fn gui_hud_initializes_fourteen_front_vms_and_resets_boss_state() {
+        let mut hud = GuiHud::new();
+        hud.reset_for_stage(true, None);
+        assert_eq!(hud.vms0.len(), 14);
+        for (i, vm) in hud.vms0.iter().enumerate() {
+            assert_eq!(vm.anm_key, "front.anm");
+            assert_eq!(vm.script_id, i as u32);
+        }
+        hud.frame_counter = 42;
+        hud.boss_bar_state = 2;
+        hud.boss_bar_alpha = 200;
+        hud.boss_bar_eased = 0.5;
+        hud.reset_for_stage(false, None);
+        assert_eq!(hud.vms0.len(), 14);
+        assert_eq!(hud.frame_counter, 0);
+        assert_eq!(hud.boss_bar_state, 0);
+        assert_eq!(hud.boss_bar_alpha, 0);
+        assert_eq!(hud.boss_bar_eased, 0.0);
+    }
 
     #[test]
     fn spellcard_timer_uses_gui_cpp_palette() {

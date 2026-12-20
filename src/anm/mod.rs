@@ -1423,6 +1423,51 @@ pub fn draw_solid_rect(x: f32, y: f32, w: f32, h: f32, color: u32, additive: boo
     let _ = (x, y, w, h, color, additive);
 }
 
+/// Submits a solid colored quad with per-corner ARGB colors (matching
+/// `ScreenEffect::DrawColoredQuad` / the colored power/boss-bar vertices).
+#[allow(clippy::too_many_arguments)]
+pub fn draw_colored_quad(
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    top_left: u32,
+    top_right: u32,
+    bottom_left: u32,
+    bottom_right: u32,
+) {
+    #[cfg(feature = "vulkan")]
+    {
+        use crate::platform::{decode_argb, DrawQuad, GpuVertex, PipelineKey, TextureKey};
+        let pts = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)];
+        let cols = [top_left, top_right, bottom_left, bottom_right];
+        let mut verts = [GpuVertex::default(); 4];
+        for i in 0..4 {
+            verts[i] = GpuVertex {
+                clip_pos: to_ndc(pts[i].0, pts[i].1),
+                uv: [0.5, 0.5],
+                color: decode_argb(cols[i]),
+                fog_color_op: [0.0, 0.0, 0.0, 0.0],
+                fog_factor: 1.0,
+                _pad: 0.0,
+            };
+        }
+        crate::platform::queue_quad(DrawQuad {
+            vertices: verts,
+            texture: TextureKey::SolidWhite,
+            pipeline: PipelineKey {
+                additive: false,
+                z_write: false,
+                z_test: false,
+            },
+            is_3d: false,
+            viewport: [0.0, 0.0, 640.0, 480.0, 0.0, 1.0],
+        });
+    }
+    #[cfg(not(feature = "vulkan"))]
+    let _ = (x0, y0, x1, y1, top_left, top_right, bottom_left, bottom_right);
+}
+
 pub fn global_anm() -> &'static Mutex<AnmManager> {
     static ANM: OnceLock<Mutex<AnmManager>> = OnceLock::new();
     ANM.get_or_init(|| Mutex::new(AnmManager::new()))

@@ -146,6 +146,50 @@ pub fn draw_text_centered(text: &str, center_x: f32, y: f32, scale: f32, color: 
 pub const MAX_POPUP1: usize = 720;
 /// `MAX_POPUP2` from `AsciiManager.hpp` (`3`), used for point-bullet popups.
 pub const MAX_POPUP2: usize = 3;
+/// `AsciiManager::DrawStrings` (`AsciiManager.cpp:261-330`): draws an ASCII
+/// string with the real `ascii.anm` 16x16 glyph sprites, anchored top-left at
+/// `(x, y)`, advancing by `font_spacing * scale_x` per character.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_ascii_string(
+    anm: &crate::anm::AnmManager,
+    text: &str,
+    x: f32,
+    y: f32,
+    scale_x: f32,
+    scale_y: f32,
+    font_spacing: f32,
+    color: u32,
+) {
+    let mut px = x;
+    let mut py = y;
+    let char_width = font_spacing * scale_x;
+    for byte in text.bytes() {
+        if byte == b'\n' {
+            py += 16.0 * scale_y;
+            px = x;
+        } else if byte == b' ' {
+            px += char_width;
+        } else if (33..127).contains(&byte) {
+            let sp_id = i32::from(byte) - 1;
+            let _ = anm.draw_entry_sprite(
+                "ascii.anm",
+                0,
+                sp_id,
+                px + 8.0 * scale_x,
+                py + 8.0 * scale_y,
+                scale_x,
+                scale_y,
+                0.0,
+                color,
+                false,
+            );
+            px += char_width;
+        } else {
+            px += char_width;
+        }
+    }
+}
+
 /// Maximum number of floating score popups (`AsciiManager.cpp::MAX_POPUP1 + MAX_POPUP2`).
 pub const MAX_SCORE_POPUPS: usize = MAX_POPUP1 + MAX_POPUP2;
 

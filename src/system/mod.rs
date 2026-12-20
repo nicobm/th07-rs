@@ -15,7 +15,7 @@ use crate::screens::{EndingScreen, MainMenu, MenuAction, ScoreData};
 use crate::sound::{global_sound, sfx};
 use crate::ui::ascii_manager::{draw_text_centered, PopupManager};
 use crate::ui::dialogue::DialogueVm;
-use crate::ui::draw_hud;
+use crate::ui::{draw_hud, GuiHud};
 
 /// Official Japanese window title (rendered natively via pure-Rust `ab_glyph`
 /// with automatic CJK+Latin font selection on GNOME/Adwaita Wayland CSD).
@@ -44,6 +44,7 @@ pub struct Supervisor {
     pub config: Th07Config,
     pub replay: ReplayController,
     pub popups: PopupManager,
+    pub gui: GuiHud,
     pub prev_input: u16,
     pub prev_game_input: u16,
     pub pause_cursor: usize,
@@ -74,6 +75,7 @@ impl Supervisor {
             config: Th07Config::default(),
             replay: ReplayController::new(),
             popups: PopupManager::new(),
+            gui: GuiHud::new(),
             prev_input: 0,
             prev_game_input: 0,
             pause_cursor: 0,
@@ -146,6 +148,10 @@ impl Supervisor {
         self.combat = Some(combat);
         self.dialogue = Some(DialogueVm::load(stage_num, shot_type));
         self.popups.clear();
+        {
+            let anm = crate::anm::global_anm().lock().ok();
+            self.gui.reset_for_stage(true, anm.as_deref());
+        }
         self.replay.begin_recording(difficulty, shot_type, self.config);
         self.replay.begin_stage_recording(stage_num, &self.game, seed);
         self.prev_game_input = 0;
@@ -183,6 +189,10 @@ impl Supervisor {
         self.combat = Some(combat);
         self.dialogue = Some(DialogueVm::load(stage_num, shot_type));
         self.popups.clear();
+        {
+            let anm = crate::anm::global_anm().lock().ok();
+            self.gui.reset_for_stage(true, anm.as_deref());
+        }
         self.prev_game_input = 0;
         self.state = SupervisorState::InGame;
     }
@@ -253,6 +263,10 @@ impl Supervisor {
         self.combat = Some(combat);
         self.dialogue = Some(DialogueVm::load(next, self.game.shot_type));
         self.popups.clear();
+        {
+            let anm = crate::anm::global_anm().lock().ok();
+            self.gui.reset_for_stage(false, anm.as_deref());
+        }
         self.stage_fade_frames = 45;
         self.replay.begin_stage_recording(next, &self.game, seed);
     }
@@ -381,6 +395,15 @@ impl Supervisor {
                         self.popups.apply_request(request);
                     }
                     self.popups.update(framerate_multiplier);
+                    let boss_hp = self
+                        .combat
+                        .as_ref()
+                        .and_then(|c| c.active_boss())
+                        .map(|b| b.hp as f32 / b.max_hp.max(1) as f32);
+                    self.gui.advance(self.game.stage, boss_hp.is_some(), boss_hp.unwrap_or(0.0));
+                    if let Ok(anm) = crate::anm::global_anm().lock() {
+                        self.gui.tick_vms(&anm);
+                    }
                     if game_over {
                         if self.replay.is_playing() {
                             self.replay.stop();
@@ -523,7 +546,7 @@ impl Supervisor {
                     .combat
                     .as_ref()
                     .is_some_and(|c| c.spellcard_active());
-                let (b_name, b_hp, b_x, sc_name, sc_secs) = match self
+                let (b_name, b_hp, sc_name, sc_secs) = match self
                     .combat
                     .as_ref()
                     .and_then(|c| c.active_boss())
@@ -531,14 +554,21 @@ impl Supervisor {
                     Some(boss) => (
                         Some(boss.name),
                         Some(boss.hp as f32 / boss.max_hp.max(1) as f32),
-                        Some(boss.x),
                         boss.spellcard.as_deref().filter(|_| spellcard_active),
                         spellcard_active
                             .then_some(((boss.max_timer - boss.timer).max(0)) / 60),
                     ),
-                    None => (None, None, None, None, None),
+                    None => (None, None, None, None),
                 };
-                draw_hud(&self.game, b_name, b_hp, b_x, sc_name, sc_secs, self.fps);
+                draw_hud(
+                    &self.gui,
+                    &self.game,
+                    b_hp.is_some(),
+                    b_name,
+                    b_hp,
+                    sc_name,
+                    sc_secs,
+                );
                 if self.replay.is_playing() {
                     draw_text_centered("REPLAY", 76.0, 26.0, 1.3, 0xffaa_eeff);
                 }
