@@ -1283,10 +1283,42 @@ impl CombatWorld {
         ];
         if player.pending_break_border {
             player.pending_break_border = false;
-            if let Ok(mut fx) = crate::effect::global_effects().lock() {
-                fx.spawn_special_effect(28, pos, 4, 0xffff_ffff, &ctx, mgr);
-            }
+            let effect_slot = if let Ok(mut fx) = crate::effect::global_effects().lock() {
+                let slot = fx.spawn_special_effect(28, pos, 4, 0xffff_ffff, &ctx, mgr);
+                if let Some(slot) = slot {
+                    if let Some(effect) = fx.effect_mut(slot) {
+                        let vm = &mut effect.vm;
+                        vm.interp_start[4] = 0;
+                        vm.interp_end[4] = 30;
+                        vm.interp_ease[4] = 0;
+                        vm.scale_interp_initial = [1.0 / 16.0, 1.0 / 16.0];
+                        vm.scale_interp_final = [1.3, 1.3];
+                        vm.interp_start[2] = 0;
+                        vm.interp_end[2] = 30;
+                        vm.interp_ease[2] = 1;
+                        let alpha = (vm.color >> 24) & 0xff;
+                        vm.color_interp_initial =
+                            (vm.color & 0x00ff_ffff) | (alpha << 24);
+                        vm.color_interp_final = vm.color & 0x00ff_ffff;
+                        vm.vars_i[0] = 30;
+                    }
+                }
+                for i in 0..32 {
+                    let angle = -std::f32::consts::PI
+                        + i as f32 * std::f32::consts::PI / 16.0;
+                    if let Some(slot) = fx.spawn_effect(29, pos, 1, 0xffff_ffff, &ctx, mgr) {
+                        if let Some(effect) = fx.effect_mut(slot) {
+                            effect.direction = [angle.cos(), angle.sin(), 0.0];
+                        }
+                    }
+                }
+                slot
+            } else {
+                None
+            };
+            player.border_effect = effect_slot;
             if let Ok(snd) = global_sound().lock() {
+                snd.play_sfx(sfx::BOMB_MARISA_A_FOCUS);
                 snd.play_sfx(sfx::BORDER_BREAK);
             }
         }
@@ -5082,17 +5114,6 @@ impl CombatWorld {
         // Bomb damage/cancellation now comes from `BombData::Bomb*Calc`
         // opening real `bomb_damage_regions` and `bomb_cancel_regions`.
         let _ = bomb_activated;
-
-        if state.tick_border() {
-            player.invuln_timer = player.invuln_timer.max(40);
-            player.border_state = BorderState::None;
-            player.player_state = PlayerState::Invulnerable;
-            player.border_invulnerability_time = 40;
-            self.cancel_all_bullets(state);
-            if let Ok(snd) = global_sound().lock() {
-                snd.play_sfx(sfx::BORDER_BREAK);
-            }
-        }
 
         // Exactly ONE `global_anm()` lock for the whole frame. `run_enemy_ecl`,
         // `make_enemy` and `AnmVm::tick` all borrow this guard: taking the

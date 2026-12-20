@@ -56,6 +56,10 @@ pub struct Player {
     pub anm_key: String,
     pub player_state: PlayerState,
     pub border_state: BorderState,
+    /// `Player::borderTimer` current (set to 540 on activation, kept constant
+    /// while `invulnerabilityTimer` counts down for the cherry+ ratio).
+    pub border_timer: i32,
+    pub border_effect: Option<usize>,
     pub respawn_timer: i32,
     pub border_invulnerability_time: i32,
     pub bullet_grace_period: i32,
@@ -173,6 +177,8 @@ impl Player {
             anm_key,
             player_state: PlayerState::Spawning,
             border_state: BorderState::None,
+            border_timer: 0,
+            border_effect: None,
             respawn_timer,
             border_invulnerability_time: 0,
             bullet_grace_period: 0,
@@ -242,6 +248,8 @@ impl Player {
         self.bomb_particle_time = 0;
         self.player_state = PlayerState::Spawning;
         self.border_state = BorderState::None;
+        self.border_timer = 0;
+        self.border_effect = None;
         self.respawn_timer = self
             .sht_header
             .as_ref()
@@ -306,7 +314,13 @@ impl Player {
 
     /// `Player::BreakBorder` (`Player.cpp:2130-2185`).
     pub fn break_border(&mut self, state: &mut GameState, manual_bomb: bool) {
+        if let Some(slot) = self.border_effect.take() {
+            if let Ok(mut fx) = crate::effect::global_effects().lock() {
+                fx.clear_effect(slot);
+            }
+        }
         self.border_state = BorderState::None;
+        self.border_timer = 0;
         self.player_state = PlayerState::Invulnerable;
         self.invuln_timer = 40;
         self.border_invulnerability_time = 40;
@@ -320,22 +334,115 @@ impl Player {
         }
     }
 
-    fn sync_border_state(&mut self, state: &GameState) {
+    /// `Player::ActivateBorder` (`Player.cpp:2078-2128`).
+    fn activate_border(&mut self, state: &mut GameState) {
+        if let Some(slot) = self.border_effect.take() {
+            if let Ok(mut fx) = crate::effect::global_effects().lock() {
+                fx.clear_effect(slot);
+            }
+        }
+        if let Some(slot) = self.effect.take() {
+            if let Ok(mut fx) = crate::effect::global_effects().lock() {
+                fx.clear_effect(slot);
+            }
+        }
+        self.border_state = BorderState::Active;
+        self.player_state = PlayerState::Border;
+        self.border_timer = state.border_timer.max(1);
+        self.invuln_timer = self.border_timer;
+        let pos = [self.x - PLAYFIELD_X, self.y - PLAYFIELD_Y];
+        let (cam_pos, cam_look) = stage::global_camera();
+        let ctx = crate::effect::EffectCtx {
+            cam_pos,
+            cam_look,
+            player_pos: [pos[0], pos[1], 0.0],
+            cherry: state.cherry,
+            cherry_max: state.cherry_max,
+        };
+        let guard = global_anm().lock().ok();
+        let slot = if let Ok(mut fx) = crate::effect::global_effects().lock() {
+            let slot = fx.spawn_special_effect(
+                28,
+                [pos[0], pos[1], 0.0],
+                4,
+                0xffff_ffff,
+                &ctx,
+                guard.as_deref(),
+            );
+            if let Some(slot) = slot {
+                if let Some(effect) = fx.effect_mut(slot) {
+                    let vm = &mut effect.vm;
+                    vm.interp_start[4] = 0;
+                    vm.interp_end[4] = self.invuln_timer;
+                    vm.interp_ease[4] = 0;
+                    vm.scale_interp_initial = [1.0, 1.0];
+                    vm.scale_interp_final = [0.25, 0.25];
+                    vm.vars_i[0] = self.invuln_timer;
+                    vm.angle_vel[2] *= -1.0;
+                }
+            }
+            slot
+        } else {
+            None
+        };
+        self.border_effect = slot;
+        if let Ok(snd) = global_sound().lock() {
+            snd.play_sfx(sfx::BORDER_ACTIVATE2);
+        }
+    }
+
+    /// `Player::BreakBorderNaturally` (`Player.cpp:1973-2025`).
+    fn break_border_naturally(&mut self, state: &mut GameState) {
+        state.increase_cherry_max(10_000);
+        state.add_cherry(10_000);
+        let cherry_diff = state.cherry.saturating_mul(10);
+        state.add_score(cherry_diff.max(0) as u64);
+        state.cherry_plus = 0;
+        if let Ok(snd) = global_sound().lock() {
+            snd.play_sfx(sfx::BORDER_BREAK);
+        }
+        if self.player_state == PlayerState::Spawning {
+            self.player_vm.scale = [1.0, 1.0];
+            self.player_vm.color = 0xffff_ffff;
+            self.player_vm.additive = false;
+            self.player_vm.blend_mode = 0;
+            self.invuln_timer = 240;
+            self.respawn_timer = self
+                .sht_header
+                .as_ref()
+                .map_or(15, |h| h.initial_respawn_timer);
+        }
+        self.player_state = PlayerState::Invulnerable;
+        self.invuln_timer = 40;
+        self.border_invulnerability_time = 40;
+        self.border_state = BorderState::None;
+        self.border_timer = 0;
+        state.border_timer = 0;
+        if let Some(slot) = self.border_effect.take() {
+            if let Ok(mut fx) = crate::effect::global_effects().lock() {
+                fx.clear_effect(slot);
+            }
+        }
+    }
+
+    fn sync_border_state(&mut self, state: &mut GameState) {
         if state.border_timer > 0 {
             if self.border_state == BorderState::None {
-                self.border_state = BorderState::Active;
+                if matches!(self.player_state, PlayerState::Alive | PlayerState::Border) {
+                    self.activate_border(state);
+                } else {
+                    self.border_state = BorderState::Ready;
+                }
+            } else if self.border_state == BorderState::Ready
+                && self.player_state == PlayerState::Alive
+            {
+                self.activate_border(state);
             }
-            if self.player_state == PlayerState::Alive && self.border_state == BorderState::Active {
-                self.player_state = PlayerState::Border;
-                self.invuln_timer = state.border_timer;
-            }
-        } else if self.border_state == BorderState::Active {
+        } else if self.border_state != BorderState::None
+            && self.player_state != PlayerState::Border
+        {
             self.border_state = BorderState::None;
-            if self.player_state == PlayerState::Border {
-                self.player_state = PlayerState::Invulnerable;
-                self.invuln_timer = self.invuln_timer.max(40);
-                self.border_invulnerability_time = 40;
-            }
+            self.border_timer = 0;
         }
     }
 
@@ -635,8 +742,23 @@ impl Player {
                 }
             }
             PlayerState::Border => {
-                self.invuln_timer = state.border_timer;
-                if state.border_timer % 4 < 2 {
+                let total = self.border_timer.max(1);
+                state.cherry_plus =
+                    (self.invuln_timer.max(0).saturating_mul(50_000)) / total;
+                if let Some(slot) = self.border_effect {
+                    if let Ok(mut fx) = crate::effect::global_effects().lock() {
+                        fx.set_effect_pos(
+                            slot,
+                            [self.x - PLAYFIELD_X, self.y - PLAYFIELD_Y, 0.0],
+                        );
+                    }
+                }
+                self.invuln_timer -= 1;
+                state.border_timer = self.invuln_timer.max(0);
+                if self.invuln_timer <= 0 {
+                    self.player_vm.color = 0xffff_ffff;
+                    self.break_border_naturally(state);
+                } else if self.invuln_timer % 4 < 2 {
                     self.player_vm.color = 0xffff_0000;
                 } else {
                     self.player_vm.color = 0xffff_ffff;
@@ -1415,6 +1537,64 @@ mod tests {
         assert_eq!(st.cherry_plus, 0);
         assert!(p.pending_break_border);
         assert!(p.pending_remove_all_items);
+    }
+
+    #[test]
+    fn border_activates_with_effect_and_breaks_naturally() {
+        let mut p = player_with_sht();
+        let mut st = GameState {
+            cherry: 50_000,
+            cherry_max: 50_000,
+            border_timer: 540,
+            ..GameState::default()
+        };
+        p.player_state = PlayerState::Alive;
+        p.invuln_timer = 0;
+        p.respawn_timer = 15;
+        p.update(0, 0, &mut st);
+        assert_eq!(p.border_state, BorderState::Active);
+        assert_eq!(p.player_state, PlayerState::Border);
+        assert_eq!(p.border_timer, 540);
+        assert_eq!(p.invuln_timer, 539);
+        assert_eq!(st.border_timer, 539);
+        assert_eq!(st.cherry_plus, 50_000);
+        assert!(p.border_effect.is_some());
+
+        let mut guard = 0;
+        while p.border_state == BorderState::Active && guard < 600 {
+            p.update(0, 0, &mut st);
+            guard += 1;
+        }
+        assert_eq!(p.border_state, BorderState::None);
+        assert_eq!(p.player_state, PlayerState::Invulnerable);
+        assert_eq!(p.invuln_timer, 40);
+        assert_eq!(p.border_invulnerability_time, 40);
+        assert_eq!(st.border_timer, 0);
+        assert_eq!(st.cherry_max, 60_000);
+        assert_eq!(st.cherry, 60_000);
+        assert_eq!(st.score, 600_000);
+        assert_eq!(st.cherry_plus, 0);
+    }
+
+    #[test]
+    fn border_waits_while_player_is_invulnerable() {
+        let mut p = player_with_sht();
+        let mut st = GameState {
+            border_timer: 540,
+            ..GameState::default()
+        };
+        p.player_state = PlayerState::Invulnerable;
+        p.invuln_timer = 2;
+        p.update(0, 0, &mut st);
+        assert_eq!(p.border_state, BorderState::Ready);
+        assert_eq!(st.border_timer, 540);
+        assert_eq!(p.invuln_timer, 1);
+        p.update(0, 0, &mut st);
+        assert_eq!(p.player_state, PlayerState::Alive);
+        p.update(0, 0, &mut st);
+        assert_eq!(p.border_state, BorderState::Active);
+        assert_eq!(p.player_state, PlayerState::Border);
+        assert!(st.border_timer < 540);
     }
 
     #[test]

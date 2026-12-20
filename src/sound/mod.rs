@@ -30,6 +30,7 @@ pub mod sfx {
     pub const POWERUP: usize = 31;
     pub const BORDER_ACTIVATE: usize = 32;
     pub const BORDER_BREAK: usize = 33;
+    pub const BORDER_ACTIVATE2: usize = 36;
     pub const PAUSED: usize = 37;
 }
 
