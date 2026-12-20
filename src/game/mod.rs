@@ -2,7 +2,8 @@
 //! mechanics, items, sakura petal effects, and the 20-track Music Room.
 
 pub const CHERRY_PLUS_MAX: i32 = 50_000;
-pub const BORDER_DURATION_FRAMES: i32 = 600;
+/// Supernatural Border duration (`Player.cpp:2103`: `540` frames = 9 seconds).
+pub const BORDER_DURATION_FRAMES: i32 = 540;
 
 /// Official `g_RankArray[6][3]` (`GameManager.cpp:20-27`): `[default, min, max]`.
 pub const RANK_ARRAY: [[i32; 3]; 6] = [
@@ -324,14 +325,16 @@ impl GameState {
     }
 
     /// Ticks Supernatural Border timer; returns `true` if the border finished
-    /// cleanly (awarding Cherry Bonus + bullet cancel).
+    /// naturally (`Player::BreakBorderNaturally`, `Player.cpp:1994-2005`).
     pub fn tick_border(&mut self) -> bool {
         if self.border_timer > 0 {
             self.border_timer -= 1;
             if self.border_timer == 0 {
-                let bonus = (self.cherry_max as u64).saturating_mul(2);
-                self.add_score(bonus);
                 self.increase_cherry_max(10_000);
+                self.add_cherry(10_000);
+                let bonus = (self.cherry as u64).saturating_mul(10);
+                self.add_score(bonus);
+                self.cherry_plus = 0;
                 return true;
             }
         }
@@ -383,7 +386,15 @@ mod tests {
         assert!(!st.add_cherry_plus(49_999));
         assert_eq!(st.border_timer, 0);
         assert!(st.add_cherry_plus(1));
-        assert_eq!(st.border_timer, BORDER_DURATION_FRAMES);
+        assert_eq!(st.border_timer, 540);
+        assert_eq!(st.cherry_plus, 0);
+        for _ in 0..539 {
+            assert!(!st.tick_border());
+        }
+        assert!(st.tick_border());
+        assert_eq!(st.cherry_max, 60_000);
+        assert_eq!(st.cherry, 60_000);
+        assert_eq!(st.score, 600_000);
         assert_eq!(st.cherry_plus, 0);
     }
 

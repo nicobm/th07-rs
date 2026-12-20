@@ -4319,6 +4319,7 @@ impl CombatWorld {
         }
 
         if state.tick_border() {
+            player.invuln_timer = player.invuln_timer.max(40);
             self.cancel_all_bullets(state);
             if let Ok(snd) = global_sound().lock() {
                 snd.play_sfx(sfx::BORDER_BREAK);
@@ -4986,7 +4987,8 @@ impl CombatWorld {
         if hit_player {
             if state.border_timer > 0 {
                 state.border_timer = 0;
-                player.invuln_timer = 120;
+                state.cherry_plus = 0;
+                player.invuln_timer = 40;
                 self.cancel_all_bullets(state);
                 if let Ok(snd) = global_sound().lock() {
                     snd.play_sfx(sfx::BORDER_BREAK);
