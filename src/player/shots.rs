@@ -8,7 +8,7 @@
 use crate::anm::{AnmManager, AnmVm};
 use crate::core::rng::Rng;
 use crate::core::zun_math::{reduce_angle_add, ZUN_PI};
-use crate::game::ShotType;
+use crate::game::{GameState, ShotType};
 use crate::sound::global_sound;
 use crate::ui::{PLAYFIELD_H, PLAYFIELD_W, PLAYFIELD_X, PLAYFIELD_Y};
 
@@ -1076,6 +1076,184 @@ impl Player {
         0
     }
 
+    /// `Player::hitboxSize` (`Player.cpp:2427-2428`): the half-extent used by
+    /// `CalcKillboxCollision` is `shooterData->hitboxRadius / 2`.
+    #[must_use]
+    pub fn hitbox_half_size(&self) -> [f32; 2] {
+        let half = self
+            .sht_header
+            .as_ref()
+            .map_or(2.0, |h| h.hitbox_radius / 2.0);
+        [half, half]
+    }
+
+    /// `Player::grazeSize` (`Player.cpp:2430-2431`): the graze box half-extent
+    /// is `shooterData->grabItemRadius / 2`.
+    #[must_use]
+    pub fn graze_half_size(&self) -> [f32; 2] {
+        let half = self
+            .sht_header
+            .as_ref()
+            .map_or(12.0, |h| h.grab_item_radius / 2.0);
+        [half, half]
+    }
+
+    /// `Player::grabItemSize` (`Player.cpp:2433-2434`): fixed 12 px half-size
+    /// added to the item box in `CalcItemBoxCollision`.
+    pub const GRAB_ITEM_HALF_SIZE: f32 = 12.0;
+
+    /// `Player::CalcKillboxCollision` (`Player.cpp:995-1034`).
+    /// Returns `1` (`PLAYER_COLLISION_HIT`) or `2` (`PLAYER_COLLISION_BOMB`).
+    pub fn calc_killbox_collision(
+        &mut self,
+        state: &mut GameState,
+        rng: &mut Rng,
+        center: [f32; 2],
+        size: [f32; 2],
+    ) -> i32 {
+        self.item_type = 6; // ITEM_POINT_BULLET
+        if self.calc_bomb_collision(center, size) != 0 {
+            return 2;
+        }
+        let half = self.hitbox_half_size();
+        let left = center[0] - size[0] / 2.0;
+        let right = center[0] + size[0] / 2.0;
+        let top = center[1] - size[1] / 2.0;
+        let bottom = center[1] + size[1] / 2.0;
+        if self.x - half[0] > right
+            || self.y - half[1] > bottom
+            || self.x + half[0] < left
+            || self.y + half[1] < top
+        {
+            return 0;
+        }
+        if self.player_state == PlayerState::Border {
+            self.break_border(state, false);
+            return 1;
+        }
+        if self.player_state != PlayerState::Alive {
+            return 1;
+        }
+        reroll_rng(rng);
+        self.die();
+        1
+    }
+
+    /// `Player::CheckGraze` (`Player.cpp:1036-1069`). Returns `0` (none),
+    /// `1` (`PLAYER_COLLISION_HIT`, the caller must call `ScoreGraze`) or `2`
+    /// (`PLAYER_COLLISION_BOMB`, with `self.item_type` set by the region).
+    pub fn check_graze(&mut self, center: [f32; 2], size: [f32; 2]) -> i32 {
+        self.item_type = 6; // ITEM_POINT_BULLET
+        if self.calc_bomb_collision(center, size) != 0 {
+            return 2;
+        }
+        let half = self.graze_half_size();
+        let left = center[0] - size[0] / 2.0 - 20.0;
+        let top = center[1] - size[1] / 2.0 - 20.0;
+        let right = center[0] + size[0] / 2.0 + 20.0;
+        let bottom = center[1] + size[1] / 2.0 + 20.0;
+        if matches!(self.player_state, PlayerState::Dead | PlayerState::Spawning) {
+            return 0;
+        }
+        if self.x - half[0] > right
+            || self.x + half[0] < left
+            || self.y - half[1] > bottom
+            || self.y + half[1] < top
+        {
+            return 0;
+        }
+        1
+    }
+
+    /// `Player::CalcItemBoxCollision` (`Player.cpp:1072-1097`).
+    pub fn calc_item_box_collision(&self, center: [f32; 2], size: [f32; 2]) -> i32 {
+        if !matches!(
+            self.player_state,
+            PlayerState::Alive | PlayerState::Invulnerable | PlayerState::Border
+        ) {
+            return 0;
+        }
+        let left = center[0] - size[0] / 2.0;
+        let right = center[0] + size[0] / 2.0;
+        let top = center[1] - size[1] / 2.0;
+        let bottom = center[1] + size[1] / 2.0;
+        let half = Self::GRAB_ITEM_HALF_SIZE;
+        if self.x - half > right
+            || self.x + half < left
+            || self.y - half > bottom
+            || self.y + half < top
+        {
+            return 0;
+        }
+        1
+    }
+
+    /// `Player::CalcLaserHitbox` (`Player.cpp:1099-1166`). Returns `0`
+    /// (none), `1` (`PLAYER_COLLISION_HIT`) or `2` (`PLAYER_COLLISION_BOMB`;
+    /// the caller runs `ScoreGraze`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn calc_laser_hitbox(
+        &mut self,
+        state: &mut GameState,
+        rng: &mut Rng,
+        center: [f32; 2],
+        size: [f32; 2],
+        origin: [f32; 2],
+        rotation: f32,
+        can_graze: bool,
+    ) -> i32 {
+        // `Rotate` rotates the player position around the laser origin.
+        let rel_x = self.x - origin[0];
+        let rel_y = self.y - origin[1];
+        let (sin, cos) = rotation.sin_cos();
+        let rotated_x = cos * rel_x + sin * rel_y + origin[0];
+        let rotated_y = cos * rel_y - sin * rel_x + origin[1];
+        let half = self.hitbox_half_size();
+        let player_left = rotated_x - half[0];
+        let player_right = rotated_x + half[0];
+        let player_top = rotated_y - half[1];
+        let player_bottom = rotated_y + half[1];
+
+        let l_left = center[0] - size[0] / 2.0;
+        let l_right = center[0] + size[0] / 2.0;
+        let l_top = center[1] - size[1] / 2.0;
+        let l_bottom = center[1] + size[1] / 2.0;
+        if !(player_left > l_right
+            || player_right < l_left
+            || player_top > l_bottom
+            || player_bottom < l_top)
+        {
+            if self.player_state == PlayerState::Border {
+                self.break_border(state, false);
+                return 1;
+            }
+            if self.player_state != PlayerState::Alive {
+                return 0;
+            }
+            reroll_rng(rng);
+            self.die();
+            return 1;
+        }
+        if !can_graze {
+            return 0;
+        }
+        let g_left = l_left - 48.0;
+        let g_top = l_top - 48.0;
+        let g_right = l_right + 48.0;
+        let g_bottom = l_bottom + 48.0;
+        if player_left > g_right
+            || player_right < g_left
+            || player_top > g_bottom
+            || player_bottom < g_top
+        {
+            return 0;
+        }
+        if matches!(self.player_state, PlayerState::Dead | PlayerState::Spawning) {
+            return 0;
+        }
+        2
+    }
+
     /// `Player::UpdateBombProjectiles` (`Player.cpp:1650-1665`): clears bomb
     /// damage-region widths and advances the cancel regions.
     pub(crate) fn clear_bomb_damage_regions(&mut self) {
@@ -1091,6 +1269,18 @@ impl Player {
                 region.radius += region.radius_growth;
             }
         }
+    }
+}
+
+/// `GameManager::RerollRng` (`GameManager.hpp:68-78`) consumes five uint32
+/// and three float draws from `g_Rng` at `+6543`; the checksum fields it fills
+/// are not part of gameplay state in this port, but the RNG stream is kept exact.
+fn reroll_rng(rng: &mut Rng) {
+    for _ in 0..5 {
+        let _ = rng.get_random_u32_in_range(100_000).wrapping_add(6543);
+    }
+    for _ in 0..3 {
+        let _ = rng.get_random_f32_in_range(100_000.0) + 6543.0;
     }
 }
 

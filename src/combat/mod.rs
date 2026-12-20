@@ -10,7 +10,7 @@ pub mod item_manager;
 use crate::anm::{draw_solid_rect, global_anm, AnmManager, AnmVm};
 use crate::core::Rng;
 use crate::game::{GameState, Item, ItemKind, ItemState};
-use crate::player::{BorderState, Player, PlayerState};
+use crate::player::{BorderState, Player};
 use crate::sound::{global_sound, sfx};
 use crate::ui::ascii_manager::PopupRequest;
 use crate::ui::{PLAYFIELD_H, PLAYFIELD_W, PLAYFIELD_X, PLAYFIELD_Y};
@@ -179,6 +179,8 @@ pub struct EnemyBullet {
     pub ex_flags: u32,
     /// `Bullet::moreFlags` — the pattern's `flags` argument.
     pub more_flags: u32,
+    /// `Bullet::timer2`: collision/graze age gate (`CheckGraze` requires >= 16).
+    pub timer2: i32,
     /// `Bullet::spawnDelay`: frames the bullet stays inert and uncollidable.
     pub spawn_delay: i32,
     /// `Bullet::state` spawning animation phase (`flags & 2 / 4 / 8`).
@@ -197,6 +199,8 @@ pub struct EclGlobals {
     pub ints: [i32; 4],
     pub floats: [f32; 4],
     pub spellcard_active: bool,
+    /// `g_EnemyManager.spellcardInfo.grazeBonusScore` (`Player::ScoreGraze`).
+    pub graze_bonus_score: i32,
 }
 
 /// Shared, interior-mutable handle to [`EclGlobals`]. Every enemy of a stage
@@ -852,6 +856,7 @@ static NEXT_ENEMY_UID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU
 static NEXT_LASER_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
 
 /// Shortest squared distance from point `(px, py)` to segment `(x0, y0)-(x1, y1)`.
+#[cfg(test)]
 fn point_to_segment_dist_sq(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32) -> f32 {
     let dx = x1 - x0;
     let dy = y1 - y0;
@@ -2363,6 +2368,7 @@ impl CombatWorld {
                     cur_cmd: 0,
                     ex_flags: 0,
                     more_flags: props.flags,
+                    timer2: 0,
                     spawn_delay: 0,
                     spawn_state,
                     spawn_timer: 0,
@@ -2525,6 +2531,84 @@ impl CombatWorld {
             player_pos: [player_x - PLAYFIELD_X, player_y - PLAYFIELD_Y, 0.0],
             cherry: state.cherry,
             cherry_max: state.cherry_max,
+        }
+    }
+
+    /// `Player::ScoreGraze` (`Player.cpp:1169-1225`).
+    fn score_graze(
+        player: &mut Player,
+        state: &mut GameState,
+        mgr: Option<&AnmManager>,
+        ecl_globals: &EclGlobalsHandle,
+        pos: [f32; 2],
+    ) {
+        if !player.is_bombing() && state.graze < 999_999 {
+            state.graze += 1;
+        }
+        // `grazePos = (player.pos + pos) / 2`, converted back to local space
+        // for the effect manager.
+        let gx = (player.x + pos[0]) * 0.5 - PLAYFIELD_X;
+        let gy = (player.y + pos[1]) * 0.5 - PLAYFIELD_Y;
+        let (count, color) = if player.border_state == BorderState::Active {
+            if player.focused {
+                (1, 0xffff_ffff)
+            } else {
+                (3, 0xffff_8080)
+            }
+        } else {
+            (1, 0xffff_ffff)
+        };
+        let ctx = Self::effect_ctx(player.x, player.y, state);
+        if let Ok(mut fx) = crate::effect::global_effects().lock() {
+            fx.spawn_effect(8, [gx, gy, 0.0], count, color, &ctx, mgr);
+        }
+        state.increase_subrank(6);
+        if let Ok(snd) = global_sound().lock() {
+            snd.play_sfx(sfx::GRAZE);
+        }
+        if let Ok(mut globals) = ecl_globals.lock() {
+            globals.graze_bonus_score += 2500 + (state.cherry / 1500) * 20;
+        }
+        state.add_score(2_000);
+        if player.border_state == BorderState::Active {
+            let bonus = if player.focused { 30 } else { 80 };
+            state.increase_cherry_max(bonus);
+            state.add_cherry(bonus);
+        }
+    }
+
+    /// `Enemy::CheckBulletPlayerCollision` (`EnemyManager.cpp:576-595`).
+    /// Returns the damage dealt to the enemy (`10` for body contact with a
+    /// regular non-boss enemy, otherwise `0`).
+    #[allow(clippy::too_many_arguments)]
+    fn enemy_contact_collision(
+        player: &mut Player,
+        state: &mut GameState,
+        rng: &mut Rng,
+        mgr: Option<&AnmManager>,
+        ecl_globals: &EclGlobalsHandle,
+        is_projectile: bool,
+        can_die: bool,
+        is_boss: bool,
+        timer: i32,
+        center: [f32; 2],
+        size: [f32; 2],
+    ) -> i32 {
+        if is_projectile && timer % 6 == 0 {
+            let graze_size = [size[0] / 0.7, size[1] / 0.7];
+            if player.check_graze(center, graze_size) == 1 {
+                Self::score_graze(player, state, mgr, ecl_globals, center);
+            }
+        }
+        let hit_size = [size[0] / 1.5, size[1] / 1.5];
+        if player.calc_killbox_collision(state, rng, center, hit_size) == 1
+            && can_die
+            && !is_boss
+            && !is_projectile
+        {
+            10
+        } else {
+            0
         }
     }
 
@@ -5194,11 +5278,6 @@ impl CombatWorld {
 
         self.step_ecl_timeline(msg_wait, state.shot_type, mgr);
 
-        // Contact damage (`CheckBulletPlayerCollision` with the enemy hitbox)
-        // is collected while the enemies are updated and folded into the
-        // player-hit check below.
-        let mut contact_hit = false;
-
         // `ECL_GET_BOSS_INT` / `_FLOAT` (43/44) read another enemy's variables;
         // snapshot the bosses once per frame so the VM can consult them.
         let boss_views: Vec<Option<EclVarsView>> = {
@@ -5222,6 +5301,7 @@ impl CombatWorld {
                 ecl,
                 enm_anm,
                 rng,
+                ecl_globals,
                 ..
             } = self;
             for e in enemies.iter_mut() {
@@ -5400,47 +5480,58 @@ impl CombatWorld {
                     }
                 }
 
-                // Enemy body contact damage (`CheckBulletPlayerCollision`).
-                // `ECL_SET_HAS_NO_COLLISION` (132) removes the enemy from every
-                // collision. `ECL_SET_IS_PROJECTILE` (136) makes it behave like a
-                // bullet: it grazes every 6 frames and the player hitbox costs
-                // it 10 life instead of killing the player.
+                // Enemy body contact damage (`Enemy::CheckBulletPlayerCollision`,
+                // `EnemyManager.cpp:576-595`). The hitbox is passed as full
+                // size; projectiles use size/0.7 for CheckGraze and size/1.5
+                // for CalcKillboxCollision, regular bodies use size/1.5.
                 if !e.has_no_collision && e.can_die && e.has_contact_hitbox {
-                    let r = e.hitbox[0].max(e.hitbox[1]).max(0.1);
-                    let dx = player.x - e.x;
-                    let dy = player.y - e.y;
-                    let dist_sq = dx * dx + dy * dy;
-                    if e.is_projectile {
-                        if e.timer % 6 == 0 {
-                            let graze_r = (r / 0.7).max(0.1);
-                            if dist_sq <= graze_r * graze_r {
-                                state.graze += 1;
-                            }
-                        }
-                        if dist_sq <= r * r {
-                            e.hp -= 10;
-                            e.last_damage = 10.0;
-                        }
-                    } else if dist_sq <= r * r {
-                        contact_hit = true;
+                    let base_box = [e.hitbox[0], e.hitbox[1]];
+                    let loss = Self::enemy_contact_collision(
+                        player,
+                        state,
+                        rng,
+                        mgr,
+                        ecl_globals,
+                        e.is_projectile,
+                        e.can_die,
+                        e.is_boss,
+                        e.timer,
+                        [e.x, e.y],
+                        base_box,
+                    );
+                    if loss > 0 {
+                        e.hp -= loss;
                     }
-
-                    // Trail hitboxes (`ECL_SET_TRAIL`): every 6th node up to
-                    // `trailInterval`, optionally tapering with `flags & 2`.
-                    if !e.is_projectile && e.trail_flags != 0 && e.trail_interval > 1 {
-                        let mut hit = r;
+                    if e.trail_flags != 0 && e.trail_interval > 1 {
                         let mut j = 1usize;
-                        while j < e.trail_interval as usize && j < e.enemy_history.len() {
-                            if e.trail_flags & 2 != 0 {
-                                hit = r - r * (j as f32 / e.trail_interval as f32);
-                            }
+                        while j < e.trail_interval as usize
+                            && j < e.enemy_history.len()
+                        {
+                            let box_now = if e.trail_flags & 2 != 0 {
+                                let frac = j as f32 / e.trail_interval as f32;
+                                [
+                                    base_box[0] - base_box[0] * frac,
+                                    base_box[1] - base_box[1] * frac,
+                                ]
+                            } else {
+                                base_box
+                            };
                             let p = e.enemy_history[j].pos;
-                            let nx = p[0] + PLAYFIELD_X;
-                            let ny = p[1] + PLAYFIELD_Y;
-                            let tdx = player.x - nx;
-                            let tdy = player.y - ny;
-                            if tdx * tdx + tdy * tdy <= hit * hit {
-                                contact_hit = true;
+                            let loss = Self::enemy_contact_collision(
+                                player,
+                                state,
+                                rng,
+                                mgr,
+                                ecl_globals,
+                                e.is_projectile,
+                                e.can_die,
+                                e.is_boss,
+                                e.timer,
+                                [p[0] + PLAYFIELD_X, p[1] + PLAYFIELD_Y],
+                                box_now,
+                            );
+                            if loss > 0 {
+                                e.hp -= loss;
                             }
                             j += 6;
                         }
@@ -5591,6 +5682,7 @@ impl CombatWorld {
             if !active || !can_die || !is_hittable || has_no_collision {
                 continue;
             }
+            e.last_damage = 0.0;
             // `EnemyManager.cpp:776-793`: hitbox then graze-size
             // `Player::CalcDamageToEnemy` calls with chef collisionOut.
             let bomb_in_use = player.bomb_timer > 0;
@@ -5845,190 +5937,275 @@ impl CombatWorld {
         });
 
         // Update bullets, lasers, graze, and player hit detection
-        let mut hit_player = contact_hit;
-        for b in &mut self.bullets {
-            if !b.active {
-                continue;
-            }
-            // Spawning animation states (`flags & 2 / 4 / 8`): advance at
-            // fractional speed without colliding until the spawn effect ends.
-            match b.spawn_state {
-                BulletSpawnState::SpawningFast => {
-                    b.x += b.vx / 2.0;
-                    b.y += b.vy / 2.0;
-                    b.spawn_timer += 1;
-                    if b.spawn_timer >= 8 {
-                        b.spawn_state = BulletSpawnState::Normal;
-                        b.spawn_timer = 0;
-                    }
+        {
+            let Self {
+                bullets,
+                items,
+                rng,
+                ecl_globals,
+                ..
+            } = self;
+            for b in bullets.iter_mut() {
+                if !b.active {
                     continue;
                 }
-                BulletSpawnState::SpawningNormal => {
-                    b.x += b.vx / 2.5;
-                    b.y += b.vy / 2.5;
-                    b.spawn_timer += 1;
-                    if b.spawn_timer >= 12 {
-                        b.spawn_state = BulletSpawnState::Normal;
-                        b.spawn_timer = 0;
+                // Spawning animation states (`flags & 2 / 4 / 8`): move at
+                // fractional speed while the spawn effect plays, then fall
+                // through to the normal update on the completion frame, as in
+                // `BulletManager::OnUpdate`.
+                let mut spawn_done = true;
+                match b.spawn_state {
+                    BulletSpawnState::SpawningFast => {
+                        b.timer2 -= 1;
+                        b.x += b.vx / 2.0;
+                        b.y += b.vy / 2.0;
+                        b.spawn_timer += 1;
+                        if b.spawn_timer >= 8 {
+                            b.spawn_state = BulletSpawnState::Normal;
+                            b.spawn_timer = 0;
+                        } else {
+                            spawn_done = false;
+                        }
                     }
+                    BulletSpawnState::SpawningNormal => {
+                        b.timer2 -= 1;
+                        b.x += b.vx / 2.5;
+                        b.y += b.vy / 2.5;
+                        b.spawn_timer += 1;
+                        if b.spawn_timer >= 12 {
+                            b.spawn_state = BulletSpawnState::Normal;
+                            b.spawn_timer = 0;
+                        } else {
+                            spawn_done = false;
+                        }
+                    }
+                    BulletSpawnState::SpawningSlow => {
+                        b.timer2 -= 1;
+                        b.x += b.vx / 3.0;
+                        b.y += b.vy / 3.0;
+                        b.spawn_timer += 1;
+                        if b.spawn_timer >= 16 {
+                            b.spawn_state = BulletSpawnState::Normal;
+                            b.spawn_timer = 0;
+                        } else {
+                            spawn_done = false;
+                        }
+                    }
+                    BulletSpawnState::Normal => {}
+                }
+                if !spawn_done {
+                    // C++ decrements timer2 in the spawning case but jumps to
+                    // `update_timers`, which increments it again on the same
+                    // frame (net zero while the spawn animation plays).
+                    b.timer2 += 1;
                     continue;
                 }
-                BulletSpawnState::SpawningSlow => {
-                    b.x += b.vx / 3.0;
-                    b.y += b.vy / 3.0;
-                    b.spawn_timer += 1;
-                    if b.spawn_timer >= 16 {
-                        b.spawn_state = BulletSpawnState::Normal;
-                        b.spawn_timer = 0;
-                    }
+                // Per-bullet commands (`ECL_INIT_BULLET_CMD`): activate the next
+                // pending command, then run whichever handlers are active.
+                Self::run_bullet_commands(b);
+                Self::update_bullet_commands(b, player.x, player.y);
+                if b.spawn_delay > 0 {
+                    b.spawn_delay -= 1;
+                }
+                b.x += b.vx;
+                b.y += b.vy;
+                if b.spawn_delay > 0 {
+                    // `spawnDelay` bullets are inert: no bounds cull, no collision.
+                    b.timer2 += 1;
                     continue;
                 }
-                BulletSpawnState::Normal => {}
-            }
-            // Per-bullet commands (`ECL_INIT_BULLET_CMD`): activate the next
-            // pending command, then run whichever handlers are active.
-            Self::run_bullet_commands(b);
-            Self::update_bullet_commands(b, player.x, player.y);
-            if b.spawn_delay > 0 {
-                b.spawn_delay -= 1;
-            }
-            b.x += b.vx;
-            b.y += b.vy;
-            if b.spawn_delay > 0 {
-                // `spawnDelay` bullets are inert: no bounds cull, no collision.
-                continue;
-            }
-            if b.x < PLAYFIELD_X - 16.0
-                || b.x > PLAYFIELD_X + PLAYFIELD_W + 16.0
-                || b.y < PLAYFIELD_Y - 16.0
-                || b.y > PLAYFIELD_Y + PLAYFIELD_H + 16.0
-            {
-                b.active = false;
-                continue;
-            }
-            // `Player::CalcBombCollision` inside `CheckGraze`: cancelled
-            // bullets become the region's item type (bomb-resistant bullets
-            // with `moreFlags & 0x1000` survive).
-            let size = [b.radius * 2.0, b.radius * 2.0];
-            if player.calc_bomb_collision([b.x, b.y], size) != 0
-                && b.more_flags & 0x1000 == 0
-            {
-                b.active = false;
-                let kind = ItemKind::from_id(player.item_type);
-                self.items.push(Self::make_auto_item(kind, b.x, b.y));
-                continue;
-            }
-            let dx = b.x - player.x;
-            let dy = b.y - player.y;
-            let dist_sq = dx * dx + dy * dy;
-            if !b.grazed && dist_sq < 24.0 * 24.0 {
-                b.grazed = true;
-                state.graze += 1;
-                state.increase_subrank(6);
-                state.add_score(2_000);
-                if state.border_timer > 0 {
-                    let bonus = if player.focused { 30 } else { 80 };
-                    state.increase_cherry_max(bonus);
-                    state.add_cherry(bonus);
-                } else {
-                    state.add_cherry(150);
-                    if state.add_cherry_plus(250) {
-                        if let Ok(snd) = global_sound().lock() {
-                            snd.play_sfx(sfx::BORDER_ACTIVATE);
+                if b.x < PLAYFIELD_X - 16.0
+                    || b.x > PLAYFIELD_X + PLAYFIELD_W + 16.0
+                    || b.y < PLAYFIELD_Y - 16.0
+                    || b.y > PLAYFIELD_Y + PLAYFIELD_H + 16.0
+                {
+                    b.active = false;
+                    continue;
+                }
+                // `grazeSize` is the full box size (`4x4`, `6x6`, ...), not a
+                // radius: `Player::CheckGraze` / `CalcKillboxCollision` halve it.
+                let bullet_size = [b.radius, b.radius];
+                let mut run_killbox = true;
+                let mut remove = false;
+                let mut spawn_item = false;
+                if !b.grazed && b.timer2 >= 16 {
+                    let res = player.check_graze([b.x, b.y], bullet_size);
+                    if res == 1 {
+                        b.grazed = true;
+                        Self::score_graze(player, state, mgr, ecl_globals, [b.x, b.y]);
+                    } else if res == 2 {
+                        if b.more_flags & 0x1000 == 0 {
+                            remove = true;
+                            spawn_item = true;
+                        }
+                        run_killbox = false;
+                    } else {
+                        run_killbox = false;
+                    }
+                }
+                if run_killbox && !remove {
+                    let res = player.calc_killbox_collision(
+                        state,
+                        rng,
+                        [b.x, b.y],
+                        bullet_size,
+                    );
+                    if res != 0 && (res != 2 || b.more_flags & 0x1000 == 0) {
+                        remove = true;
+                        if res == 2 {
+                            spawn_item = true;
                         }
                     }
                 }
-                if let Ok(snd) = global_sound().lock() {
-                    snd.play_sfx(sfx::GRAZE);
+                if remove {
+                    if spawn_item {
+                        let kind = ItemKind::from_id(player.item_type);
+                        items.push(Self::make_auto_item(kind, b.x, b.y));
+                    }
+                    b.active = false;
                 }
-            }
-            let player_hitbox_r = player.sht_header.as_ref().map_or(2.2, |h| h.hitbox_radius);
-            let hit_r = b.radius + player_hitbox_r;
-            if player.can_be_hit() && dist_sq < hit_r * hit_r {
-                b.active = false;
-                hit_player = true;
+                b.timer2 += 1;
             }
         }
         self.bullets.retain(|b| b.active);
 
-        for l in &mut self.lasers {
-            if !l.active {
-                continue;
-            }
-            // `Laser::OnUpdate`: the beam's far end advances, and `startLength`
-            // keeps a maximum length by pushing the near end along.
-            l.end_offset += l.speed;
-            if l.start_length > 0.0 && l.start_length < l.end_offset - l.start_offset {
-                l.start_offset = l.end_offset - l.start_length;
-            }
-            if l.start_offset < 0.0 {
-                l.start_offset = 0.0;
-            }
+        {
+            let Self {
+                lasers,
+                rng,
+                ecl_globals,
+                ..
+            } = self;
+            for l in lasers.iter_mut() {
+                if !l.active {
+                    continue;
+                }
+                // `Laser::OnUpdate`: the beam's far end advances, and
+                // `startLength` keeps a maximum length by pushing the near end.
+                l.end_offset += l.speed;
+                if l.start_length > 0.0 && l.start_length < l.end_offset - l.start_offset {
+                    l.start_offset = l.end_offset - l.start_length;
+                }
+                if l.start_offset < 0.0 {
+                    l.start_offset = 0.0;
+                }
+                let length = l.end_offset - l.start_offset;
+                let laser_center = [l.start_offset + length / 2.0 + l.x, l.y];
+                let hitbox_y = l.width / 2.0;
+                let mut hitbox_x = length;
 
-            // Phase transitions (the C++ `switch` falls through, so a phase
-            // that ends this frame also runs the next one's logic).
-            if l.state == LaserState::Spawning && l.timer >= l.start_time {
-                l.state = LaserState::Active;
-                l.timer = 0;
-                l.target_width = l.width;
-            }
-            if l.state == LaserState::Active && l.timer >= l.duration {
-                l.state = LaserState::Despawning;
-                l.timer = 0;
-                if l.end_time == 0 {
+                // The original `switch` falls through: a state that finishes
+                // this frame also runs the next state's hitbox check.
+                if l.state == LaserState::Spawning {
+                    let width = l.effective_width();
+                    if l.flags & 1 == 0 {
+                        l.target_width = width;
+                        hitbox_x = width / 2.0;
+                    }
+                    if l.timer >= l.hitbox_start_time {
+                        let can_graze = l.timer % 12 == 0;
+                        let res = player.calc_laser_hitbox(
+                            state,
+                            rng,
+                            laser_center,
+                            [hitbox_x, hitbox_y],
+                            [l.x, l.y],
+                            l.angle,
+                            can_graze,
+                        );
+                        if res == 2 {
+                            Self::score_graze(
+                                player,
+                                state,
+                                mgr,
+                                ecl_globals,
+                                [player.x, player.y],
+                            );
+                        }
+                    }
+                    if l.timer < l.start_time {
+                        l.timer += 1;
+                        continue;
+                    }
+                    l.timer = 0;
+                    l.state = LaserState::Active;
+                    l.target_width = l.width;
+                }
+                if l.state == LaserState::Active {
+                    let can_graze = l.timer % 12 == 0;
+                    let res = player.calc_laser_hitbox(
+                        state,
+                        rng,
+                        laser_center,
+                        [hitbox_x, hitbox_y],
+                        [l.x, l.y],
+                        l.angle,
+                        can_graze,
+                    );
+                    if res == 2 {
+                        Self::score_graze(
+                            player,
+                            state,
+                            mgr,
+                            ecl_globals,
+                            [player.x, player.y],
+                        );
+                    }
+                    if l.timer < l.duration {
+                        l.timer += 1;
+                        continue;
+                    }
+                    l.timer = 0;
+                    l.state = LaserState::Despawning;
+                    if l.end_time == 0 {
+                        l.active = false;
+                        continue;
+                    }
+                }
+                if l.state == LaserState::Despawning {
+                    if l.flags & 1 == 0 && l.end_time > 0 {
+                        let width = l.effective_width();
+                        hitbox_x = width / 2.0;
+                    }
+                    if l.timer < l.hitbox_end_time {
+                        let can_graze = l.timer % 12 == 0;
+                        let res = player.calc_laser_hitbox(
+                            state,
+                            rng,
+                            laser_center,
+                            [hitbox_x, hitbox_y],
+                            [l.x, l.y],
+                            l.angle,
+                            can_graze,
+                        );
+                        if res == 2 {
+                            Self::score_graze(
+                                player,
+                                state,
+                                mgr,
+                                ecl_globals,
+                                [player.x, player.y],
+                            );
+                        }
+                    }
+                    if l.timer < l.end_time {
+                        l.timer += 1;
+                        continue;
+                    }
                     l.active = false;
                     continue;
                 }
             }
-            if l.state == LaserState::Despawning && l.timer >= l.end_time {
-                l.active = false;
-                continue;
-            }
-
-            let width = l.effective_width();
-            let hitbox_on = match l.state {
-                LaserState::Spawning => l.timer >= l.hitbox_start_time,
-                LaserState::Active => true,
-                LaserState::Despawning => l.timer < l.hitbox_end_time,
-            };
-            if hitbox_on {
-                let (sine, cosine) = l.angle.sin_cos();
-                let x0 = l.x + cosine * l.start_offset;
-                let y0 = l.y + sine * l.start_offset;
-                let x1 = l.x + cosine * l.end_offset;
-                let y1 = l.y + sine * l.end_offset;
-                let d_sq = point_to_segment_dist_sq(player.x, player.y, x0, y0, x1, y1);
-                let graze_r = width * 0.5 + 16.0;
-                if !l.grazed && d_sq < graze_r * graze_r {
-                    l.grazed = true;
-                    state.graze += 1;
-                    state.add_score(500);
-                }
-                // `CalcLaserHitbox` treats half the beam width as the radius.
-                let hit_r = (width * 0.5).max(2.5);
-                if player.can_be_hit() && d_sq < hit_r * hit_r {
-                    hit_player = true;
-                }
-            }
-            l.timer += 1;
         }
         self.lasers.retain(|l| l.active);
-
-        if hit_player {
-            if player.border_state == BorderState::Active || state.border_timer > 0 {
-                player.break_border(state, false);
-            } else if player.player_state == PlayerState::Alive {
-                player.die();
-            }
-            self.apply_player_events(player, state, mgr);
-        }
+        self.apply_player_events(player, state, mgr);
 
         // `ItemManager::OnUpdate` (`ItemManager.cpp:104-486`).
         let header = player.sht_header.as_ref();
         let poc_local_y = header.map_or(128.0, |h| h.poc_y);
         let poc_y = PLAYFIELD_Y + poc_local_y;
         let collect_speed = header.map_or(8.0, |h| h.item_collect_speed);
-        let collect_half = 12.0 + header.map_or(20.0, |h| h.item_collect_radius) * 0.5;
+        let item_collect_radius = header.map_or(20.0, |h| h.item_collect_radius);
         let border_active = state.border_timer > 0;
         let player_local_y = player.y - PLAYFIELD_Y;
         let at_poc = (state.power >= 128
@@ -6104,13 +6281,10 @@ impl CombatWorld {
             // `Player::CalcItemBoxCollision`: only alive/invulnerable/border
             // states collect; the grab box is ±12 px and the item box is
             // ±itemCollectRadius / 2.
-            let can_collect = matches!(
-                player.player_state,
-                PlayerState::Alive | PlayerState::Invulnerable | PlayerState::Border
-            );
-            let collided = can_collect
-                && (item.x - player.x).abs() <= collect_half
-                && (item.y - player.y).abs() <= collect_half;
+            let collided = player.calc_item_box_collision(
+                [item.x, item.y],
+                [item_collect_radius, item_collect_radius],
+            ) == 1;
             if collided {
                 let item_below_poc = item.y < poc_y;
                 let kind = item.kind;
@@ -6596,7 +6770,7 @@ mod tests {
     use super::*;
     use crate::combat::ecl_parser::EclInstr;
     use crate::game::{Difficulty, ShotType};
-    use crate::player::PlayerBullet;
+    use crate::player::{PlayerBullet, PlayerState};
     use std::sync::mpsc;
     use std::time::Duration;
 
@@ -7305,6 +7479,7 @@ mod tests {
             cur_cmd: 0,
             ex_flags: 0,
             more_flags: 0,
+            timer2: 0,
             spawn_delay: 0,
             spawn_state: BulletSpawnState::Normal,
             spawn_timer: 0,
@@ -8582,6 +8757,120 @@ mod tests {
     }
 
     #[test]
+    fn bullet_graze_uses_player_box_and_score_graze_rules() {
+        let mut player = Player::new(ShotType::ReimuA);
+        player.player_state = PlayerState::Alive;
+        player.sht_header = None;
+        player.x = PLAYFIELD_X + 192.0;
+        player.y = PLAYFIELD_Y + 300.0;
+
+        // timer2 < 16 disables CheckGraze; the bullet only runs killbox.
+        let mut world = world_with_sub(vec![]);
+        let mut b = make_test_bullet(0, 0, player.x + 20.0, player.y, 0.0, 0.0);
+        b.timer2 = 15;
+        world.bullets.push(b);
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(state.graze, 0);
+        assert_eq!(state.score, 0);
+        assert!(world.bullets[0].active);
+
+        // timer2 >= 16 grazes at the 35 px graze box but not the 4 px hitbox.
+        let mut world = world_with_sub(vec![]);
+        let mut b = make_test_bullet(0, 0, player.x + 20.0, player.y, 0.0, 0.0);
+        b.timer2 = 16;
+        world.bullets.push(b);
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(state.graze, 1);
+        assert_eq!(state.score, 2_000);
+        assert_eq!(state.subrank, 6);
+        // No border active: ScoreGraze does not add cherry or cherryPlus.
+        assert_eq!(state.cherry, 0);
+        assert_eq!(state.cherry_plus, 0);
+        assert!(world.bullets[0].grazed);
+        assert!(world.bullets[0].active);
+        assert!(world
+            .ecl_globals
+            .lock()
+            .is_ok_and(|g| g.graze_bonus_score == 2500));
+
+        // While bombing graze count is not incremented, but score still is.
+        let mut world = world_with_sub(vec![]);
+        let mut b = make_test_bullet(0, 0, player.x + 20.0, player.y, 0.0, 0.0);
+        b.timer2 = 16;
+        world.bullets.push(b);
+        player.bomb_timer = 10;
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(state.graze, 0);
+        assert_eq!(state.score, 2_000);
+        player.bomb_timer = 0;
+
+        // Border active: focused graze raises cherryMax/cherry by 30.
+        let mut world = world_with_sub(vec![]);
+        let mut b = make_test_bullet(0, 0, player.x + 20.0, player.y, 0.0, 0.0);
+        b.timer2 = 16;
+        world.bullets.push(b);
+        player.player_state = PlayerState::Border;
+        player.border_state = BorderState::Active;
+        player.focused = true;
+        let mut state = GameState {
+            cherry: 1_000,
+            cherry_max: 50_000,
+            ..GameState::default()
+        };
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(state.cherry, 1_030);
+        assert_eq!(state.cherry_max, 50_030);
+    }
+
+    #[test]
+    fn enemy_contact_uses_scaled_boxes_and_loses_ten_life() {
+        let mut world = world_with_sub(vec![]);
+        let mut player = Player::new(ShotType::ReimuA);
+        player.player_state = PlayerState::Alive;
+        player.invuln_timer = 0;
+        let mut e = enemy_running(0);
+        e.sub_id = None;
+        e.has_contact_hitbox = true;
+        e.can_die = true;
+        e.hitbox = [30.0, 30.0, 0.0];
+        e.hp = 100;
+        e.x = player.x;
+        e.y = player.y;
+        world.enemies.push(e);
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(player.player_state, PlayerState::Dead);
+        assert_eq!(world.enemies[0].hp, 90, "regular body contact costs 10 life");
+
+        // Projectile enemies graze every 6 frames and do not lose life;
+        // their killbox still hurts the player.
+        let mut world = world_with_sub(vec![]);
+        let mut player = Player::new(ShotType::ReimuA);
+        player.player_state = PlayerState::Alive;
+        player.invuln_timer = 0;
+        let mut e = enemy_running(0);
+        e.sub_id = None;
+        e.has_contact_hitbox = true;
+        e.can_die = true;
+        e.is_projectile = true;
+        e.hitbox = [30.0, 30.0, 0.0];
+        e.hp = 100;
+        e.timer = 5; // incremented to 6 by update -> timer % 6 == 0
+        e.x = player.x;
+        e.y = player.y;
+        world.enemies.push(e);
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(player.player_state, PlayerState::Dead);
+        assert_eq!(world.enemies[0].hp, 100, "projectile contact does not lose life");
+        assert_eq!(state.graze, 1);
+        assert_eq!(state.score, 2_000);
+    }
+
+    #[test]
     fn bomb_cancel_region_converts_bullets_to_items() {
         let mut world = world_with_sub(vec![]);
         let mut player = Player::new(ShotType::ReimuA);
@@ -8796,6 +9085,7 @@ mod tests {
             cur_cmd: 0,
             ex_flags: 0,
             more_flags: 0,
+            timer2: 0,
             spawn_delay: 0,
             spawn_state: BulletSpawnState::Normal,
             spawn_timer: 0,

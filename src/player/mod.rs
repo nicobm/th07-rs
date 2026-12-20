@@ -1627,6 +1627,108 @@ mod tests {
     }
 
     #[test]
+    fn player_collision_boxes_match_sht_header_and_cpp_rules() {
+        let mut p = player_with_sht();
+        let mut st = GameState::default();
+        let mut rng = Rng::new(123);
+        p.player_state = PlayerState::Alive;
+        p.x = 100.0;
+        p.y = 100.0;
+
+        // ShtHeader: hitboxRadius 2.0 -> half extent 1.0; grabItemRadius 24 -> 12.
+        assert_eq!(p.hitbox_half_size(), [1.0, 1.0]);
+        assert_eq!(p.graze_half_size(), [12.0, 12.0]);
+        // Killbox is the bullet box [4x4] against player box [2x2].
+        assert_eq!(p.calc_killbox_collision(&mut st, &mut rng, [95.0, 100.0], [4.0, 4.0]), 0);
+        assert_eq!(p.player_state, PlayerState::Alive);
+        let before_gen = rng.generation_count;
+        assert_eq!(p.calc_killbox_collision(&mut st, &mut rng, [102.0, 100.0], [4.0, 4.0]), 1);
+        assert_eq!(p.player_state, PlayerState::Dead);
+        // RerollRng consumes 5 u32 + 3 f32 draws = 16 u16 generations.
+        assert_eq!(rng.generation_count, before_gen + 16);
+
+        // Graze box is grazeHalf(12) + bulletHalf(2) + 20 = 34 from center.
+        let mut p = player_with_sht();
+        p.player_state = PlayerState::Alive;
+        p.x = 100.0;
+        p.y = 100.0;
+        assert_eq!(p.check_graze([133.0, 100.0], [4.0, 4.0]), 1);
+        assert_eq!(p.check_graze([135.0, 100.0], [4.0, 4.0]), 0);
+        p.player_state = PlayerState::Spawning;
+        assert_eq!(p.check_graze([100.0, 100.0], [4.0, 4.0]), 0);
+
+        // Bomb regions take priority over the killbox and keep their item type.
+        let mut p = player_with_sht();
+        p.player_state = PlayerState::Alive;
+        p.x = 100.0;
+        p.y = 100.0;
+        p.spawn_cancel_region_circle(100.0, 100.0, 32.0, 0.0, 5, 8);
+        assert_eq!(p.calc_killbox_collision(&mut st, &mut rng, [102.0, 100.0], [4.0, 4.0]), 2);
+        assert_eq!(p.item_type, 8);
+        assert_eq!(p.player_state, PlayerState::Alive);
+
+        // Border contact breaks the border instead of dying.
+        let mut p = player_with_sht();
+        p.player_state = PlayerState::Border;
+        p.border_state = BorderState::Active;
+        p.x = 100.0;
+        p.y = 100.0;
+        assert_eq!(p.calc_killbox_collision(&mut st, &mut rng, [100.0, 100.0], [4.0, 4.0]), 1);
+        assert_eq!(p.player_state, PlayerState::Invulnerable);
+        assert!(p.pending_break_border);
+
+        // Invulnerable states still consume bullets (HIT) without dying.
+        // Move away from the cancel region created by BreakBorder.
+        p.player_state = PlayerState::Invulnerable;
+        p.x = 200.0;
+        p.y = 200.0;
+        assert_eq!(p.calc_killbox_collision(&mut st, &mut rng, [200.0, 200.0], [4.0, 4.0]), 1);
+        assert_eq!(p.player_state, PlayerState::Invulnerable);
+    }
+
+    #[test]
+    fn laser_hitbox_rotates_player_and_has_48px_graze_margin() {
+        let mut p = player_with_sht();
+        let mut st = GameState::default();
+        let mut rng = Rng::new(7);
+        p.x = 100.0;
+        p.y = 150.0;
+        p.player_state = PlayerState::Alive;
+
+        // Horizontal beam centered at (150,150): hitbox y = 5 -> 5 px half.
+        assert_eq!(
+            p.calc_laser_hitbox(&mut st, &mut rng, [150.0, 150.0], [100.0, 10.0], [100.0, 150.0], 0.0, false),
+            1
+        );
+        assert_eq!(p.player_state, PlayerState::Dead);
+
+        // Rotating the player around the laser origin moves them off the beam.
+        let mut p = player_with_sht();
+        p.player_state = PlayerState::Alive;
+        p.x = 150.0;
+        p.y = 100.0;
+        assert_eq!(
+            p.calc_laser_hitbox(&mut st, &mut rng, [150.0, 100.0], [100.0, 10.0], [100.0, 100.0], std::f32::consts::FRAC_PI_2, false),
+            0
+        );
+        assert_eq!(p.player_state, PlayerState::Alive);
+
+        // Graze margin expands the rectangle by 48 px and is gated by canGraze.
+        let mut p = player_with_sht();
+        p.player_state = PlayerState::Alive;
+        p.x = 150.0;
+        p.y = 150.0;
+        assert_eq!(
+            p.calc_laser_hitbox(&mut st, &mut rng, [150.0, 100.0], [100.0, 10.0], [100.0, 100.0], 0.0, false),
+            0
+        );
+        assert_eq!(
+            p.calc_laser_hitbox(&mut st, &mut rng, [150.0, 100.0], [100.0, 10.0], [100.0, 100.0], 0.0, true),
+            2
+        );
+    }
+
+    #[test]
     fn player_movement_and_bullets_stay_inside_playfield() {
         let mut p = player_with_sht();
         let mut st = GameState::new(crate::game::Difficulty::Normal, ShotType::ReimuA, 1, false);
