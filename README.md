@@ -62,6 +62,7 @@ It preserves:
 | ECL variable space | Local int/float banks (`LOCAL_INT3`/`FLOAT3`), stage-wide `g_GlobalEclVars` (`GLOBAL_INT_1..4` / `GLOBAL_FLOAT_1..4`), and engine-backed fields (`POS_X/Y`, `ANGLE`, `ANGULAR_VELOCITY`, `SPEED`, `ACCELERATION`, `ORBIT_*`, `MOVE_INTERP_*`, `LIFE`, `CUR_TIME`, `LAST_DAMAGE`, `BOSS_ID`, `DELTA_POS_*`, `ITEMDROP`, `SCORE`, boss life thresholds) readable **and writable** | Complete |
 | Bullet engine | `SpawnBulletPattern`/`SpawnSingleBullet` layout, accurate `etama.anm` entry/sprite mapping (including butterflies, knives, and 64px bubbles), all 9 aim modes, `count2` speed layering, rank-scaled counts/speeds, `ECL_SET_SHOOT_INTERVAL` (+rand), shoot offset, bullet enable/disable, sprite-height hitboxes, fast/normal/slow spawn animations (`flags & 2/4/8`), and per-bullet command list (`ECL_INIT_BULLET_CMD` 79: burst speed, target velocity, angle accel, relative/absolute/aimed direction change, spawn delay, wall bounce `0x400`/`0x800`) | Complete |
 | Enemy collision | Player shots (`hitboxSize` + half-damage `grazeSize`), contact hitboxes, `canDie`/`isHittable`, `hasNoCollision` (132), and projectile enemy behaviour (136: graze every 6 frames, 10 life per contact, no player damage) | Substantial |
+| Item system | `ItemManager` ring-buffer spawning, power-to-cherry conversion at max power, `MoveRandom` 60-frame interpolation, PoC/grab-box collection from `.sht` headers, full-power score sequence, all 10 item types (`PointBullet`/`CherrySmall`/`Star` included), cherry/cherry-plus gains, despawn-to-cherry, auto-collect and point extends | Substantial |
 | Effects | `EffectManager` pool (400 normal + 8 special slots, 34-type `g_EffectMapping`), burst/gather/orbit/weather physics, camera- and player-following effects, ECL opcodes 100/117/118/140/149, spell ring (90/91), `ModifyEffect1eAcceleration`, playfield `ScreenEffect` shake & pulse overlays, and camera-projected 3D weather billboards (layer 1) | Complete |
 | Enemy trails | `ECL_SET_TRAIL` (138): 96-node position/velocity/angle history, history-keeping OOB despawn, trail hitboxes every 6th node with `flags & 2` taper and `flags & 16` head-hide, rendered as continuous tapered triangle-strip ribbon meshes | Complete |
 | EX instructions (`EnemyEclInstr.cpp`) | Complete 24-entry table (`0..=23`) with `ECL_RUN_EX_INS` (121) / `ECL_SET_EX_INS` (122) dispatch: boss sync, Alice curve & split patterns, Prismriver laser reflections & along-laser shots, Youmu slow-motion game speed / curve / redirect, Yuyuko butterfly count / transform / enemy spawn / Resurrection Butterfly BGM, screen flash/shake, and Ran/Yukari dir-change emitters | Complete |
@@ -255,7 +256,7 @@ Safety and code-quality guarantees enforced across the crate (`Cargo.toml`, `src
 cargo clippy --all-targets -- -D warnings
 cargo clippy --no-default-features --all-targets -- -D warnings
 cargo audit
-cargo test                 # 187 unit tests + 5 byte-exact tests
+cargo test                 # 192 unit tests + 5 byte-exact tests
 cargo build --examples     # helper utilities in tools/
 ```
 

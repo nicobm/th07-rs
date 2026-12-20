@@ -9,7 +9,7 @@ pub mod item_manager;
 
 use crate::anm::{draw_solid_rect, global_anm, AnmManager, AnmVm};
 use crate::core::Rng;
-use crate::game::{GameState, Item, ItemKind};
+use crate::game::{GameState, Item, ItemKind, ItemState};
 use crate::player::Player;
 use crate::sound::{global_sound, sfx};
 use crate::ui::{PLAYFIELD_H, PLAYFIELD_W, PLAYFIELD_X, PLAYFIELD_Y};
@@ -724,6 +724,9 @@ pub struct Enemy {
     pub clear_minions: bool,
     /// `Enemy::lastDamage` (`ECL_VAR_LAST_DAMAGE`).
     pub last_damage: f32,
+    /// `collisionOut` from this frame's `Player::CalcDamageToEnemy` calls
+    /// (1 = hit by a bomb damage region), used as the item drop state.
+    pub last_collision_out: i32,
     /// `Enemy::bossId` (`ECL_SET_BOSS` 99, `ECL_VAR_BOSS_ID`).
     pub boss_id: i32,
     /// `Enemy::deltaPos` (`ECL_VAR_DELTA_POS_*`).
@@ -766,10 +769,13 @@ const fn item_sprite(kind: ItemKind) -> (i32, u32) {
         ItemKind::Bomb => (7, 0xffff_ffff),
         ItemKind::FullPower => (8, 0xffff_ffff),
         ItemKind::Life => (9, 0xffff_ffff),
-        // The port uses `Star` for the score/cherry point-bullet item
-        // (`ITEM_POINT_BULLET`, script 34: sprite 10, alpha 192).
-        ItemKind::Star => (10, 0xc0ff_ffff),
+        // Script 34 (`ITEM_POINT_BULLET`): sprite 10 with alpha 192.
+        ItemKind::PointBullet => (10, 0xc0ff_ffff),
         ItemKind::Cherry => (11, 0xffff_ffff),
+        // Script 36 (`ITEM_CHERRY_SMALL`): sprite 12.
+        ItemKind::CherrySmall => (12, 0xffff_ffff),
+        // Script 37 (`ITEM_STAR`): sprite 11 with alpha 192.
+        ItemKind::Star => (11, 0xc0ff_ffff),
     }
 }
 
@@ -853,6 +859,27 @@ fn point_to_segment_dist_sq(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32
     let cx = x0 + dx * t;
     let cy = y0 + dy * t;
     (px - cx) * (px - cx) + (py - cy) * (py - cy)
+}
+
+/// `ItemManager::DespawnAllItems` over a local item pool: power/big-power
+/// items become cherries (returning effect-0 positions in playfield-local
+/// coordinates).
+fn despawn_pool_items(pool: &mut [Item], skip_item_idx: usize) -> Vec<[f32; 3]> {
+    let mut effect_positions = Vec::new();
+    for (i, item) in pool.iter_mut().enumerate() {
+        if !item.active || i == skip_item_idx {
+            continue;
+        }
+        if matches!(item.kind, ItemKind::Power | ItemKind::BigPower) {
+            if item.vy > -0.5 {
+                item.vx = 0.0;
+                item.vy = -0.5;
+            }
+            effect_positions.push([item.x - PLAYFIELD_X, item.y - PLAYFIELD_Y, 0.0]);
+            item.kind = ItemKind::Cherry;
+        }
+    }
+    effect_positions
 }
 
 impl CombatWorld {
@@ -1025,6 +1052,7 @@ impl CombatWorld {
             life_cb_subs: [0; 4],
             clear_minions: false,
             last_damage: 0.0,
+            last_collision_out: 0,
             boss_id: -1,
             delta_pos: [0.0; 3],
             ecl_globals: std::sync::Arc::default(),
@@ -1042,6 +1070,64 @@ impl CombatWorld {
         }
     }
 
+    /// Builds an item like `ItemManager::SpawnItem`: power items become
+    /// cherries at max power, and `MoveRandom` stores the start position in
+    /// velocity with a random screen-space target.
+    fn make_item(
+        kind: ItemKind,
+        x: f32,
+        y: f32,
+        state: ItemState,
+        power: i32,
+        rng: &mut Rng,
+    ) -> Item {
+        let mut kind = kind;
+        if power >= 128 && matches!(kind, ItemKind::Power | ItemKind::BigPower) {
+            kind = ItemKind::Cherry;
+        }
+        let mut item = Item::new(kind, x, y);
+        item.state = state;
+        if state == ItemState::MoveRandom {
+            item.target_x = PLAYFIELD_X + rng.get_random_f32_in_range(288.0) + 48.0;
+            item.target_y = PLAYFIELD_Y + rng.get_random_f32_in_range(192.0) - 64.0;
+            item.vx = x;
+            item.vy = y;
+        }
+        item
+    }
+
+    fn make_auto_item(kind: ItemKind, x: f32, y: f32) -> Item {
+        let mut item = Item::new(kind, x, y);
+        item.state = ItemState::AutoCollect;
+        item
+    }
+
+    /// `ItemManager::RemoveAllItems` (`ItemManager.cpp:490-507`).
+    pub fn remove_all_items(&mut self) {
+        for item in &mut self.items {
+            if !item.active {
+                continue;
+            }
+            item.state = ItemState::AutoCollect;
+            item.vx = 0.0;
+            item.vy = -0.5;
+        }
+    }
+
+    /// `ItemManager::ActivateAllItems` (`ItemManager.cpp:538-558`).
+    pub fn activate_all_items(&mut self) {
+        for item in &mut self.items {
+            if !item.active {
+                continue;
+            }
+            if item.state == ItemState::AutoCollect {
+                item.state = ItemState::Default;
+                item.vx = 0.0;
+                item.vy = -0.9;
+            }
+        }
+    }
+
     /// `GuiImpl::MsgRead` side effects: remove all bullets/lasers, mark all
     /// active non-boss enemies for removal and make existing items collect.
     /// `EnemyManager::RemoveAllEnemies` (`EnemyManager.cpp:1458-1531`):
@@ -1056,14 +1142,11 @@ impl CombatWorld {
             }
             e.hp = 0;
             if e.is_projectile {
-                self.items.push(Item {
-                    kind: ItemKind::Star,
-                    x: e.x,
-                    y: e.y,
-                    vy: -1.5,
-                    auto_collect: true,
-                    active: true,
-                });
+                self.items.push(Self::make_auto_item(
+                    ItemKind::PointBullet,
+                    e.x,
+                    e.y,
+                ));
                 total_score += popup_score;
                 popup_score = (popup_score + 30).min(score_max);
                 if e.trail_flags != 0 {
@@ -1072,14 +1155,11 @@ impl CombatWorld {
                     let mut j = 0usize;
                     while j < count {
                         let p = e.enemy_history[j].pos;
-                        self.items.push(Item {
-                            kind: ItemKind::Star,
-                            x: p[0] + PLAYFIELD_X,
-                            y: p[1] + PLAYFIELD_Y,
-                            vy: -1.5,
-                            auto_collect: true,
-                            active: true,
-                        });
+                        self.items.push(Self::make_auto_item(
+                            ItemKind::PointBullet,
+                            p[0] + PLAYFIELD_X,
+                            p[1] + PLAYFIELD_Y,
+                        ));
                         total_score += popup_score;
                         popup_score = (popup_score + 30).min(score_max);
                         j += 6;
@@ -1101,30 +1181,37 @@ impl CombatWorld {
                 e.hp = 0;
             }
         }
-        for item in &mut self.items {
-            if item.active {
-                item.auto_collect = true;
-            }
-        }
+        self.remove_all_items();
     }
 
-    /// Cancels all enemy bullets into auto-collecting Star / Cherry items.
+    /// `BulletManager::RemoveAllBullets(ITEM_STATE_AUTOCOLLECT)`: every active
+    /// bullet becomes an auto-collecting point-bullet item, and lasers spawn
+    /// point bullets every 32 px along the beam.
     pub fn cancel_all_bullets(&mut self, _state: &mut GameState) {
-        for b in &mut self.bullets {
+        let mut spawned = Vec::new();
+        for b in &self.bullets {
             if b.active {
-                b.active = false;
-                self.items.push(Item {
-                    kind: ItemKind::Star,
-                    x: b.x,
-                    y: b.y,
-                    vy: -1.5,
-                    auto_collect: true,
-                    active: true,
-                });
+                spawned.push(Self::make_auto_item(ItemKind::PointBullet, b.x, b.y));
+            }
+        }
+        for l in &self.lasers {
+            if !l.active || l.state == LaserState::Despawning {
+                continue;
+            }
+            let (sine, cosine) = l.angle.sin_cos();
+            let mut offset = l.start_offset;
+            while l.end_offset > offset {
+                spawned.push(Self::make_auto_item(
+                    ItemKind::PointBullet,
+                    l.x + cosine * offset,
+                    l.y + sine * offset,
+                ));
+                offset += 32.0;
             }
         }
         self.bullets.clear();
         self.lasers.clear();
+        self.items.extend(spawned);
     }
 
     fn step_ecl_timeline(
@@ -4753,14 +4840,14 @@ impl CombatWorld {
                         } else {
                             ItemKind::Point
                         };
-                        out.new_items.push(Item {
+                        out.new_items.push(Self::make_item(
                             kind,
-                            x: e.x + ox,
-                            y: e.y + oy,
-                            vy: -2.2,
-                            auto_collect: false,
-                            active: true,
-                        });
+                            e.x + ox,
+                            e.y + oy,
+                            ItemState::Default,
+                            state.power,
+                            rng,
+                        ));
                     }
                 }
                 154 => {
@@ -4770,37 +4857,27 @@ impl CombatWorld {
                     for _ in 0..num_items {
                         let ox = rng.get_random_f32_in_range(128.0) - 64.0;
                         let oy = rng.get_random_f32_in_range(128.0) - 64.0;
-                        out.new_items.push(Item {
-                            kind: ItemKind::Point,
-                            x: e.x + ox,
-                            y: e.y + oy,
-                            vy: -2.2,
-                            auto_collect: false,
-                            active: true,
-                        });
+                        out.new_items.push(Self::make_item(
+                            ItemKind::Point,
+                            e.x + ox,
+                            e.y + oy,
+                            ItemState::Default,
+                            state.power,
+                            rng,
+                        ));
                     }
                 }
                 124 => {
                     // ECL_SPAWN_ITEM: single item at the enemy position.
-                    let kind = match resolve_i(e, 0, rng) {
-                        0 => ItemKind::Power,
-                        1 => ItemKind::Point,
-                        2 => ItemKind::BigPower,
-                        3 => ItemKind::Bomb,
-                        4 => ItemKind::FullPower,
-                        5 => ItemKind::Life,
-                        6 | 9 => ItemKind::Star,
-                        7 | 8 => ItemKind::Cherry,
-                        _ => ItemKind::Cherry,
-                    };
-                    out.new_items.push(Item {
+                    let kind = ItemKind::from_id(resolve_i(e, 0, rng));
+                    out.new_items.push(Self::make_item(
                         kind,
-                        x: e.x,
-                        y: e.y,
-                        vy: -2.2,
-                        auto_collect: false,
-                        active: true,
-                    });
+                        e.x,
+                        e.y,
+                        ItemState::Default,
+                        state.power,
+                        rng,
+                    ));
                 }
                 143 => {
                     // ECL_REMOVE_BULLETS_RADIUS: every bullet inside the circle
@@ -5273,14 +5350,7 @@ impl CombatWorld {
                 }
             });
             for (x, y) in cleared {
-                self.items.push(Item {
-                    kind: ItemKind::Star,
-                    x,
-                    y,
-                    vy: -1.5,
-                    auto_collect: true,
-                    active: true,
-                });
+                self.items.push(Self::make_auto_item(ItemKind::PointBullet, x, y));
             }
         }
         // `ECL_SET_BOSS_RUN_INTERRUPT` (145): arm a matching boss's interrupt.
@@ -5433,6 +5503,7 @@ impl CombatWorld {
                     }
                 }
             }
+            e.last_collision_out = collision_out;
             if raw_damage <= 0 {
                 continue;
             }
@@ -5538,28 +5609,24 @@ impl CombatWorld {
                 _ => {}
             }
             if death_type != 3 {
+                let drop_state = if e.last_collision_out != 0 {
+                    ItemState::AutoCollect
+                } else {
+                    ItemState::Default
+                };
                 if e.item_drop >= 0 {
                     // `EnemyManager.cpp:975-984`: drop effect + one item.
-                    let kind = match e.item_drop {
-                        0 => ItemKind::Power,
-                        1 => ItemKind::Point,
-                        2 => ItemKind::BigPower,
-                        3 => ItemKind::Bomb,
-                        4 => ItemKind::FullPower,
-                        5 => ItemKind::Life,
-                        6 | 9 => ItemKind::Star,
-                        7 | 8 => ItemKind::Cherry,
-                        _ => ItemKind::Cherry,
-                    };
+                    let kind = ItemKind::from_id(e.item_drop);
                     pending_death_effects.push((e.death_anm[1] + 4, pos, 3));
-                    self.items.push(Item {
+                    let item = Self::make_item(
                         kind,
-                        x: e.x,
-                        y: e.y,
-                        vy: -2.2,
-                        auto_collect: false,
-                        active: true,
-                    });
+                        e.x,
+                        e.y,
+                        drop_state,
+                        state.power,
+                        &mut self.rng,
+                    );
+                    self.items.push(item);
                 } else if e.item_drop == -1 {
                     // `EnemyManager.cpp:985-998`: every third random-drop
                     // enemy spawns an item from `g_ItemDropTable`.
@@ -5567,20 +5634,17 @@ impl CombatWorld {
                         pending_death_effects.push((e.death_anm[1] + 4, pos, 6));
                         let table_len = item_manager::ITEM_DROP_TABLE.len();
                         let idx = usize::from(self.random_item_table_idx) % table_len;
-                        let kind = match item_manager::ITEM_DROP_TABLE[idx] {
-                            0 => ItemKind::Power,
-                            1 => ItemKind::Point,
-                            2 => ItemKind::BigPower,
-                            _ => ItemKind::Cherry,
-                        };
-                        self.items.push(Item {
+                        let kind =
+                            ItemKind::from_id(i32::from(item_manager::ITEM_DROP_TABLE[idx]));
+                        let item = Self::make_item(
                             kind,
-                            x: e.x,
-                            y: e.y,
-                            vy: -2.2,
-                            auto_collect: false,
-                            active: true,
-                        });
+                            e.x,
+                            e.y,
+                            drop_state,
+                            state.power,
+                            &mut self.rng,
+                        );
+                        self.items.push(item);
                         self.random_item_table_idx =
                             ((idx + 1) % table_len) as u16;
                     }
@@ -5822,53 +5886,113 @@ impl CombatWorld {
             }
         }
 
-        // Update items & Point-of-Collection auto-collect (ItemManager.cpp:152)
-        let poc_y = player
-            .sht_header
-            .as_ref()
-            .map_or(PLAYFIELD_Y + 116.0, |h| PLAYFIELD_Y + h.poc_y);
-        let at_poc = item_manager::should_poc_autocollect(
-            state.power,
-            state.difficulty,
-            player.y,
-            poc_y,
-            state.border_timer > 0,
-        );
-        let item_grab_r = player
-            .sht_header
-            .as_ref()
-            .map_or(22.0, |h| h.grab_item_radius.max(22.0));
-        let item_grab_r_sq = item_grab_r * item_grab_r;
-        let collect_speed = player
-            .sht_header
-            .as_ref()
-            .map_or(7.5, |h| h.item_collect_speed.max(1.0));
-        for item in &mut self.items {
-            if !item.active {
+        // `ItemManager::OnUpdate` (`ItemManager.cpp:104-486`).
+        let header = player.sht_header.as_ref();
+        let poc_local_y = header.map_or(128.0, |h| h.poc_y);
+        let poc_y = PLAYFIELD_Y + poc_local_y;
+        let collect_speed = header.map_or(8.0, |h| h.item_collect_speed);
+        let collect_half = 12.0 + header.map_or(20.0, |h| h.item_collect_radius) * 0.5;
+        let border_active = state.border_timer > 0;
+        let player_local_y = player.y - PLAYFIELD_Y;
+        let at_poc = (state.power >= 128
+            || matches!(
+                state.difficulty,
+                crate::game::Difficulty::Extra | crate::game::Difficulty::Phantasm
+            ))
+            && player_local_y < poc_local_y;
+        let player_spawning = false;
+        let spellcard_active_items = self.spellcard_active();
+
+        let mut pool = std::mem::take(&mut self.items);
+        let mut item_acquired = false;
+        let mut remove_all_bullets_now = false;
+        let mut border_activated = false;
+        let mut pending_item_effects: Vec<[f32; 3]> = Vec::new();
+        let mut idx = 0usize;
+        while idx < pool.len() {
+            if !pool[idx].active {
+                idx += 1;
                 continue;
             }
-            if at_poc {
-                item.auto_collect = true;
+            let mut item = pool[idx].clone();
+            let mut check_collision = false;
+
+            if item.state == ItemState::MoveRandom {
+                if item.timer < 60 {
+                    let t = item.timer as f32 / 60.0;
+                    item.x = item.target_x * t + item.vx * (1.0 - t);
+                    item.y = item.target_y * t + item.vy * (1.0 - t);
+                    check_collision = true;
+                } else if item.timer == 60 {
+                    item.vx = 0.0;
+                    item.vy = 0.0;
+                    item.state = ItemState::Default;
+                }
             }
-            if item.auto_collect {
-                let ang = (player.y - item.y).atan2(player.x - item.x);
-                item.x += ang.cos() * collect_speed;
-                item.y += ang.sin() * collect_speed;
-            } else {
+            if !check_collision {
+                if item.state == ItemState::AutoCollect || at_poc || border_active {
+                    if !player_spawning {
+                        let angle = (player.y - item.y).atan2(player.x - item.x);
+                        item.vx = angle.cos() * collect_speed;
+                        item.vy = angle.sin() * collect_speed;
+                        item.state = ItemState::AutoCollect;
+                        if border_active {
+                            item.auto_collect = true;
+                        }
+                    } else {
+                        item.vy = -0.5;
+                        item.state = ItemState::Default;
+                    }
+                } else {
+                    item.vx = 0.0;
+                    if item.vy < -2.2 {
+                        item.vy = -2.2;
+                    }
+                }
+                item.x += item.vx;
                 item.y += item.vy;
-                item.vy = (item.vy + 0.03).min(3.0);
+                if item.y >= PLAYFIELD_Y + PLAYFIELD_H + 16.0 {
+                    state.decrease_subrank(3);
+                    pool[idx].active = false;
+                    idx += 1;
+                    continue;
+                }
+                if item.vy < 3.0 {
+                    item.vy += 0.03;
+                } else {
+                    item.vy = 3.0;
+                }
             }
-            let dx = item.x - player.x;
-            let dy = item.y - player.y;
-            if dx * dx + dy * dy < item_grab_r_sq {
-                item.active = false;
-                match item.kind {
+
+            // `Player::CalcItemBoxCollision`: player grab box is ±12 px and
+            // the item box is ±itemCollectRadius / 2.
+            let collided = (item.x - player.x).abs() <= collect_half
+                && (item.y - player.y).abs() <= collect_half;
+            if collided {
+                let item_below_poc = (item.y - PLAYFIELD_Y) < 128.0;
+                let kind = item.kind;
+                let in_bomb = player.bomb_timer > 0;
+                match kind {
                     ItemKind::Power => {
                         if state.power >= 128 {
-                            state.add_score(item_manager::full_power_bonus(0) as u64);
+                            state.power_item_count_for_score += 1;
+                            state.power_item_count_for_score =
+                                state.power_item_count_for_score.min(30);
+                            let score = item_manager::full_power_bonus(
+                                state.power_item_count_for_score as usize,
+                            );
+                            state.add_score(score as u64);
                         } else {
                             let prev_tier = item_manager::power_tier(state.power);
+                            state.power_item_count_for_score = 0;
                             state.power = (state.power + 1).min(128);
+                            if state.power >= 128 {
+                                state.power = 128;
+                                if !spellcard_active_items {
+                                    remove_all_bullets_now = true;
+                                }
+                                pending_item_effects.extend(despawn_pool_items(&mut pool, idx));
+                            }
                             state.add_score(10);
                             if item_manager::power_tier(state.power) != prev_tier {
                                 if let Ok(snd) = global_sound().lock() {
@@ -5878,31 +6002,8 @@ impl CombatWorld {
                         }
                         state.increase_subrank(1);
                     }
-                    ItemKind::BigPower => {
-                        if state.power >= 128 {
-                            state.add_score(item_manager::full_power_bonus(10) as u64);
-                        } else {
-                            let prev_tier = item_manager::power_tier(state.power);
-                            state.power = (state.power + 8).min(128);
-                            state.add_score(10);
-                            if item_manager::power_tier(state.power) != prev_tier {
-                                if let Ok(snd) = global_sound().lock() {
-                                    snd.play_sfx(sfx::POWERUP);
-                                }
-                            }
-                        }
-                    }
-                    ItemKind::FullPower => {
-                        if state.power < 128 {
-                            if let Ok(snd) = global_sound().lock() {
-                                snd.play_sfx(sfx::POWERUP);
-                            }
-                        }
-                        state.power = 128;
-                        state.add_score(1_000);
-                    }
                     ItemKind::Point => {
-                        let subrank_gain = if item.y < PLAYFIELD_Y + 128.0 { 10 } else { 3 };
+                        let subrank_gain = if item_below_poc { 10 } else { 3 };
                         state.increase_subrank(subrank_gain);
                         let pts = item_manager::point_item_score(
                             item.y,
@@ -5917,8 +6018,29 @@ impl CombatWorld {
                             }
                         }
                     }
+                    ItemKind::BigPower => {
+                        if state.power < 128 {
+                            let prev_tier = item_manager::power_tier(state.power);
+                            state.power = (state.power + 8).min(128);
+                            if state.power >= 128 {
+                                state.power = 128;
+                                if !spellcard_active_items {
+                                    remove_all_bullets_now = true;
+                                }
+                                pending_item_effects.extend(despawn_pool_items(&mut pool, idx));
+                            }
+                            state.add_score(10);
+                            if item_manager::power_tier(state.power) != prev_tier {
+                                if let Ok(snd) = global_sound().lock() {
+                                    snd.play_sfx(sfx::POWERUP);
+                                }
+                            }
+                        }
+                    }
                     ItemKind::Bomb => {
-                        state.bombs = (state.bombs + 1).min(8);
+                        if state.bombs < 8 {
+                            state.bombs += 1;
+                        }
                         state.increase_subrank(5);
                     }
                     ItemKind::Life => {
@@ -5927,6 +6049,42 @@ impl CombatWorld {
                                 snd.play_sfx(sfx::EXTEND);
                             }
                         }
+                    }
+                    ItemKind::FullPower => {
+                        if state.power < 128 {
+                            remove_all_bullets_now = true;
+                            if let Ok(snd) = global_sound().lock() {
+                                snd.play_sfx(sfx::POWERUP);
+                            }
+                            pending_item_effects.extend(despawn_pool_items(&mut pool, idx));
+                        }
+                        state.power = 128;
+                        state.add_score(1_000);
+                    }
+                    ItemKind::PointBullet => {
+                        let score = if in_bomb {
+                            100
+                        } else {
+                            ((state.graze / 40) * 10 + 300).max(10)
+                        };
+                        state.add_score(score as u64);
+                        if !in_bomb {
+                            if state.add_cherry_plus(20) {
+                                border_activated = true;
+                            }
+                        } else if idx.is_multiple_of(2) {
+                            if state.add_cherry_plus(10) {
+                                border_activated = true;
+                            }
+                        } else {
+                            state.add_cherry(10);
+                        }
+                    }
+                    ItemKind::CherrySmall => {
+                        if state.add_cherry_plus(30) {
+                            border_activated = true;
+                        }
+                        state.add_cherry(70);
                     }
                     ItemKind::Cherry => {
                         if state.cherry >= state.cherry_max {
@@ -5937,40 +6095,52 @@ impl CombatWorld {
                             );
                             state.add_score(pts as u64);
                         }
-                        if state.add_cherry_plus(1_000) {
-                            if let Ok(snd) = global_sound().lock() {
-                                snd.play_sfx(sfx::BORDER_ACTIVATE);
-                            }
+                        let bonus = 1_000 + state.spell_cards_captured * 100;
+                        if state.add_cherry_plus(bonus) {
+                            border_activated = true;
                         }
                     }
                     ItemKind::Star => {
-                        let bombing = player.bomb_timer > 0;
-                        let pts = if bombing {
-                            100
-                        } else {
-                            ((state.graze / 40) * 10 + 300).max(10)
-                        };
-                        state.add_score(pts as u64);
-                        if !bombing {
-                            if state.add_cherry_plus(20) {
-                                if let Ok(snd) = global_sound().lock() {
-                                    snd.play_sfx(sfx::BORDER_ACTIVATE);
-                                }
-                            }
-                        } else {
-                            state.add_cherry(10);
+                        let score = ((state.graze / 40) * 10 + 300).max(10);
+                        state.add_score(score as u64);
+                        if state.add_cherry_plus(100) {
+                            border_activated = true;
                         }
                     }
                 }
-                if let Ok(snd) = global_sound().lock() {
-                    snd.play_sfx(sfx::ITEM_GET);
-                }
-            } else if item.y > PLAYFIELD_Y + PLAYFIELD_H + 16.0 {
+                pool[idx].active = false;
+                item_acquired = true;
                 item.active = false;
-                state.decrease_subrank(3);
+                idx += 1;
+                continue;
+            }
+            item.timer += 1;
+            pool[idx] = item;
+            idx += 1;
+        }
+        pool.retain(|i| i.active);
+        self.items = pool;
+
+        if item_acquired {
+            if let Ok(snd) = global_sound().lock() {
+                snd.play_sfx(sfx::ITEM_GET);
             }
         }
-        self.items.retain(|i| i.active);
+        if border_activated {
+            if let Ok(snd) = global_sound().lock() {
+                snd.play_sfx(sfx::BORDER_ACTIVATE);
+            }
+        }
+        if remove_all_bullets_now {
+            self.cancel_all_bullets(state);
+        }
+        if !pending_item_effects.is_empty() {
+            if let Ok(mut fx) = crate::effect::global_effects().lock() {
+                for pos in pending_item_effects {
+                    fx.spawn_effect(0, pos, 1, 0xffff_ffff, &shot_ctx, mgr);
+                }
+            }
+        }
 
         if !self.stage_cleared && !msg_wait && self.pending_msg.is_none() {
             let timeline_done = self.ecl.as_ref().is_some_and(|ecl| {
@@ -6011,10 +6181,21 @@ impl CombatWorld {
         let anm_guard = global_anm().lock().ok();
 
         for item in &self.items {
+            if !item.active {
+                continue;
+            }
             // `etama.anm` entry 1 local item sprites (scripts 28..37).
             let (local_sp, tint) = item_sprite(item.kind);
+            let local_y = item.y - PLAYFIELD_Y;
+            let (draw_y, alpha) = if local_y < -8.0 {
+                let a = (255.0 - (8.0 - local_y) * 255.0 / 128.0).max(64.0) as u32;
+                (PLAYFIELD_Y + 8.0, a)
+            } else {
+                (item.y, 255)
+            };
+            let color = (tint & 0x00ff_ffff) | (alpha << 24);
             let drew = anm_guard.as_ref().is_some_and(|anm| {
-                anm.draw_entry_sprite("etama.anm", 1, local_sp, item.x, item.y, 1.0, 1.0, 0.0, tint, false)
+                anm.draw_entry_sprite("etama.anm", 1, local_sp, item.x, draw_y, 1.0, 1.0, 0.0, color, false)
             });
             if !drew {
                 let col = match item.kind {
@@ -6022,10 +6203,10 @@ impl CombatWorld {
                     ItemKind::Point => 0xff44_88ff,
                     ItemKind::Bomb => 0xff44_ff66,
                     ItemKind::Life => 0xffff_44cc,
-                    ItemKind::Cherry => 0xffff_aadd,
-                    ItemKind::Star => 0xffff_ee88,
+                    ItemKind::Cherry | ItemKind::CherrySmall => 0xffff_aadd,
+                    ItemKind::PointBullet | ItemKind::Star => 0xffff_ee88,
                 };
-                draw_solid_rect(item.x - 4.0, item.y - 4.0, 8.0, 8.0, col, false);
+                draw_solid_rect(item.x - 4.0, draw_y - 4.0, 8.0, 8.0, col, false);
             }
         }
 
@@ -7792,7 +7973,8 @@ mod tests {
             world
                 .items
                 .iter()
-                .any(|i| i.kind == ItemKind::Star && i.auto_collect),
+                .any(|i| i.kind == ItemKind::PointBullet
+                    && i.state == ItemState::AutoCollect),
             "the cleared bullet must become an auto-collected point-bullet item"
         );
     }
@@ -7843,8 +8025,10 @@ mod tests {
         assert_eq!(item_sprite(ItemKind::Bomb), (7, 0xffff_ffff));
         assert_eq!(item_sprite(ItemKind::FullPower), (8, 0xffff_ffff));
         assert_eq!(item_sprite(ItemKind::Life), (9, 0xffff_ffff));
-        assert_eq!(item_sprite(ItemKind::Star), (10, 0xc0ff_ffff));
+        assert_eq!(item_sprite(ItemKind::PointBullet), (10, 0xc0ff_ffff));
         assert_eq!(item_sprite(ItemKind::Cherry), (11, 0xffff_ffff));
+        assert_eq!(item_sprite(ItemKind::CherrySmall), (12, 0xffff_ffff));
+        assert_eq!(item_sprite(ItemKind::Star), (11, 0xc0ff_ffff));
     }
 
     #[test]
@@ -7906,7 +8090,10 @@ mod tests {
         // One item at the enemy + nodes 0 and 6 of the trail; score starts at
         // 2000 and increases by 30 per popped item (capped at 8000).
         assert_eq!(world.items.len(), 3);
-        assert!(world.items.iter().all(|i| i.kind == ItemKind::Star && i.auto_collect));
+        assert!(world
+            .items
+            .iter()
+            .all(|i| i.kind == ItemKind::PointBullet && i.state == ItemState::AutoCollect));
         assert_eq!(score, 2000 + 2030 + 2060);
     }
 
@@ -7937,6 +8124,171 @@ mod tests {
         assert_eq!(world.items[0].kind, ItemKind::Cherry);
         assert_eq!(world.random_item_spawn_idx, 1);
         assert_eq!(world.random_item_table_idx, 8);
+    }
+
+    #[test]
+    fn item_collect_box_uses_item_collect_radius_and_poc() {
+        let mut world = world_with_sub(vec![]);
+        let mut player = Player::new(ShotType::ReimuA);
+        player.sht_header = None;
+        player.x = PLAYFIELD_X + 192.0;
+        player.y = PLAYFIELD_Y + 100.0;
+        let mut state = GameState {
+            power: 128,
+            ..GameState::default()
+        };
+        world
+            .items
+            .push(Item::new(ItemKind::Point, player.x + 21.0, player.y));
+
+        world.update(&mut player, &mut state, false, false);
+        assert!(world.items.is_empty(), "item inside the 22px grab box is collected");
+        assert_eq!(state.point_items, 1);
+        assert_eq!(state.score, 50_000, "PoC point item awards 50,000");
+
+        let mut world = world_with_sub(vec![]);
+        let mut player = Player::new(ShotType::ReimuA);
+        player.sht_header = None;
+        player.x = PLAYFIELD_X + 192.0;
+        player.y = PLAYFIELD_Y + 100.0;
+        let mut state = GameState {
+            power: 64,
+            ..GameState::default()
+        };
+        world
+            .items
+            .push(Item::new(ItemKind::Point, player.x + 23.0, player.y));
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(world.items.len(), 1, "just outside the grab box is not collected");
+    }
+
+    #[test]
+    fn max_power_items_use_full_power_bonus_sequence() {
+        let mut world = world_with_sub(vec![]);
+        let mut player = Player::new(ShotType::ReimuA);
+        player.sht_header = None;
+        player.x = PLAYFIELD_X + 192.0;
+        player.y = PLAYFIELD_Y + 300.0;
+        let mut state = GameState {
+            power: 128,
+            ..GameState::default()
+        };
+        world
+            .items
+            .push(Item::new(ItemKind::Power, player.x, player.y));
+        world
+            .items
+            .push(Item::new(ItemKind::Power, player.x, player.y));
+
+        world.update(&mut player, &mut state, false, false);
+        assert!(world.items.is_empty());
+        // g_FullPowerScoreBonus[1] + [2] = 20 + 30.
+        assert_eq!(state.power_item_count_for_score, 2);
+        assert_eq!(state.score, 50);
+        assert_eq!(state.subrank, 2);
+    }
+
+    #[test]
+    fn reaching_max_power_despawns_power_items_and_clears_bullets() {
+        let mut world = world_with_sub(vec![]);
+        let mut player = Player::new(ShotType::ReimuA);
+        player.sht_header = None;
+        player.x = PLAYFIELD_X + 192.0;
+        player.y = PLAYFIELD_Y + 300.0;
+        let mut state = GameState {
+            power: 127,
+            ..GameState::default()
+        };
+        world
+            .items
+            .push(Item::new(ItemKind::Power, player.x, player.y));
+        world
+            .items
+            .push(Item::new(ItemKind::BigPower, player.x + 60.0, player.y));
+        world.bullets.push(make_test_bullet(
+            0,
+            0,
+            PLAYFIELD_X + 50.0,
+            PLAYFIELD_Y + 50.0,
+            0.0,
+            0.0,
+        ));
+
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(state.power, 128);
+        assert!(
+            world
+                .items
+                .iter()
+                .any(|i| i.kind == ItemKind::Cherry),
+            "remaining power items become cherries"
+        );
+        assert!(world.bullets.is_empty());
+        assert!(world
+            .items
+            .iter()
+            .any(|i| i.kind == ItemKind::PointBullet && i.state == ItemState::AutoCollect));
+    }
+
+    #[test]
+    fn move_random_items_interpolate_for_sixty_frames() {
+        let mut world = world_with_sub(vec![]);
+        let mut player = Player::new(ShotType::ReimuA);
+        player.sht_header = None;
+        player.x = 1000.0;
+        player.y = 1000.0;
+        let mut state = GameState::default();
+        let mut item = Item::new(ItemKind::Point, 100.0, 100.0);
+        item.state = ItemState::MoveRandom;
+        item.vx = 100.0;
+        item.vy = 100.0;
+        item.target_x = 200.0;
+        item.target_y = 200.0;
+        world.items.push(item);
+
+        for _ in 0..60 {
+            world.update(&mut player, &mut state, false, false);
+        }
+        assert_eq!(world.items[0].state, ItemState::MoveRandom);
+        assert_eq!(world.items[0].timer, 60);
+        assert!((world.items[0].x - 199.3).abs() < 2.0);
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(world.items[0].state, ItemState::Default);
+        assert_eq!(world.items[0].vx, 0.0);
+    }
+
+    #[test]
+    fn point_bullet_and_cherry_items_award_cherry_values() {
+        let mut world = world_with_sub(vec![]);
+        let mut player = Player::new(ShotType::ReimuA);
+        player.sht_header = None;
+        player.x = PLAYFIELD_X + 192.0;
+        player.y = PLAYFIELD_Y + 300.0;
+        player.bomb_timer = 10;
+        let mut state = GameState {
+            graze: 400,
+            ..GameState::default()
+        };
+        world
+            .items
+            .push(Item::new(ItemKind::PointBullet, player.x, player.y));
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(state.score, 100, "bombing point bullet scores 100");
+        assert_eq!(state.cherry, 10);
+        assert_eq!(state.cherry_plus, 10);
+
+        let mut world = world_with_sub(vec![]);
+        let mut player = Player::new(ShotType::ReimuA);
+        player.sht_header = None;
+        player.x = PLAYFIELD_X + 192.0;
+        player.y = PLAYFIELD_Y + 300.0;
+        let mut state = GameState::default();
+        world
+            .items
+            .push(Item::new(ItemKind::CherrySmall, player.x, player.y));
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(state.cherry, 100);
+        assert_eq!(state.cherry_plus, 30);
     }
 
     #[test]

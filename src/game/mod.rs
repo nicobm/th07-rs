@@ -159,6 +159,12 @@ pub struct GameState {
     pub stage_frame: i32,
     /// `g_Gui.bossLifeMarkers` (`ECL_SET_NUM_BOSS_LIFE_MARKERS`, 126).
     pub boss_life_markers: i32,
+    /// `GameManager::powerItemCountForScore` (index into
+    /// `g_FullPowerScoreBonus` for power items collected at max power).
+    pub power_item_count_for_score: i32,
+    /// `g_GameManager.globals->spellCardsCaptured` (adds +100 per captured
+    /// card to the cherry value of `ITEM_CHERRY` items).
+    pub spell_cards_captured: i32,
 }
 
 impl Default for GameState {
@@ -193,6 +199,8 @@ impl GameState {
             practice,
             stage_frame: 0,
             boss_life_markers: 0,
+            power_item_count_for_score: 0,
+            spell_cards_captured: 0,
         }
     }
 
@@ -344,6 +352,7 @@ impl GameState {
     }
 }
 
+/// `enum ItemType` (`ItemManager.hpp:7-20`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ItemKind {
     Power,
@@ -352,18 +361,93 @@ pub enum ItemKind {
     Bomb,
     FullPower,
     Life,
+    PointBullet,
     Cherry,
+    CherrySmall,
     Star,
 }
 
+impl ItemKind {
+    /// Maps an ECL / drop-table item type id (`0..=9`) to an item kind.
+    #[must_use]
+    pub const fn from_id(id: i32) -> Self {
+        match id {
+            0 => Self::Power,
+            1 => Self::Point,
+            2 => Self::BigPower,
+            3 => Self::Bomb,
+            4 => Self::FullPower,
+            5 => Self::Life,
+            6 => Self::PointBullet,
+            7 => Self::Cherry,
+            8 => Self::CherrySmall,
+            _ => Self::Star,
+        }
+    }
+
+    /// Numeric item type used by item scripts (`ANM_SCRIPT_BULLETS_ITEM_*`).
+    #[must_use]
+    pub const fn id(self) -> i32 {
+        match self {
+            Self::Power => 0,
+            Self::Point => 1,
+            Self::BigPower => 2,
+            Self::Bomb => 3,
+            Self::FullPower => 4,
+            Self::Life => 5,
+            Self::PointBullet => 6,
+            Self::Cherry => 7,
+            Self::CherrySmall => 8,
+            Self::Star => 9,
+        }
+    }
+}
+
+/// `enum ItemState` (`ItemManager.hpp:22-29`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ItemState {
+    Default,
+    AutoCollect,
+    MoveRandom,
+}
+
+/// Port of `struct Item` (`ItemManager.hpp:31-58`), using screen-space `(x, y)`.
 #[derive(Clone, Debug)]
 pub struct Item {
     pub kind: ItemKind,
     pub x: f32,
     pub y: f32,
+    pub vx: f32,
     pub vy: f32,
+    pub target_x: f32,
+    pub target_y: f32,
+    pub timer: i32,
+    pub state: ItemState,
+    /// `Item::autoCollect` (set while the Supernatural Border drains items).
     pub auto_collect: bool,
+    pub is_onscreen: bool,
     pub active: bool,
+}
+
+impl Item {
+    /// Fresh item slot with `ItemManager::SpawnItem`'s initial velocity.
+    #[must_use]
+    pub fn new(kind: ItemKind, x: f32, y: f32) -> Self {
+        Self {
+            kind,
+            x,
+            y,
+            vx: 0.0,
+            vy: -2.2,
+            target_x: 0.0,
+            target_y: 0.0,
+            timer: 0,
+            state: ItemState::Default,
+            auto_collect: false,
+            is_onscreen: true,
+            active: true,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
