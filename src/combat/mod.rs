@@ -688,6 +688,13 @@ pub struct Enemy {
     /// `Enemy::hasNoCollision` (`ECL_SET_HAS_NO_COLLISION`, 132). The original
     /// skips contact damage, player-shot hits and the collision z-layers.
     pub has_no_collision: bool,
+    /// `Enemy::invisibleOnBomb` (`EclManager.cpp:2265-2281`): Extra/Phantasm
+    /// bosses become uncollidable and hide their main sprite while a bomb is
+    /// active during boss spellcards from `SPELLCARD_EX_BOSS_1` onward.
+    pub invisible_on_bomb: bool,
+    /// `Enemy::spellcardDelayTimer` (u16): one-frame linger before
+    /// `invisibleOnBomb` clears after the bomb ends.
+    pub spellcard_delay_timer: u16,
     /// `Enemy::isProjectile` (`ECL_SET_IS_PROJECTILE`, 136): the enemy behaves
     /// like a bullet — it grazes, loses 10 life to the player hitbox instead of
     /// killing the player, and drops point items when cleared.
@@ -1167,6 +1174,8 @@ impl CombatWorld {
             vm_auto_rotate: false,
             death_anm: [0, 0, 0],
             has_no_collision: false,
+            invisible_on_bomb: false,
+            spellcard_delay_timer: 0,
             is_projectile: false,
             is_survival_spellcard: false,
             disable_oob_despawn: false,
@@ -4032,6 +4041,7 @@ impl CombatWorld {
         rng: &mut Rng,
         out: &mut EclStepOutputs,
         boss_views: &[Option<EclVarsView>],
+        bomb_in_use: bool,
     ) {
         // `currentContext.func` (`ECL_SET_EX_INS`) runs once per frame for as
         // long as it is registered.
@@ -5575,6 +5585,24 @@ impl CombatWorld {
                     g.spellcard_timer += 1;
                 };
         }
+        // `EclManager.cpp:2265-2281`: on Extra/Phantasm, boss spellcards from
+        // `SPELLCARD_EX_BOSS_1` (index 118) hide and disable collisions for the
+        // boss while `g_Player.bombInfo.isInUse` is set, lingering one frame
+        // through `spellcardDelayTimer` after the bomb ends.
+        if e.is_boss && state.stage >= 7 {
+            let (spellcard_active, spellcard_idx) = e
+                .ecl_globals
+                .lock()
+                .map_or((false, 0), |g| (g.spellcard_active, g.spellcard_idx));
+            if bomb_in_use && spellcard_active && spellcard_idx >= 118 {
+                e.invisible_on_bomb = true;
+                e.spellcard_delay_timer = 1;
+            } else if e.spellcard_delay_timer > 0 {
+                e.spellcard_delay_timer -= 1;
+            } else {
+                e.invisible_on_bomb = false;
+            }
+        }
     }
 
     /// Advances enemies, bullets, lasers, items, collisions, and Supernatural Border.
@@ -5675,6 +5703,7 @@ impl CombatWorld {
                         rng,
                         &mut out,
                         &boss_views,
+                        player.is_bomb_in_use(),
                     );
                 }
                 if let Some(mgr) = mgr {
@@ -5895,7 +5924,11 @@ impl CombatWorld {
                 // `EnemyManager.cpp:576-595`). The hitbox is passed as full
                 // size; projectiles use size/0.7 for CheckGraze and size/1.5
                 // for CalcKillboxCollision, regular bodies use size/1.5.
-                if !e.has_no_collision && e.can_die && e.has_contact_hitbox {
+                if !e.has_no_collision
+                    && !e.invisible_on_bomb
+                    && e.can_die
+                    && e.has_contact_hitbox
+                {
                     let base_box = [e.hitbox[0], e.hitbox[1]];
                     let loss = Self::enemy_contact_collision(
                         player,
@@ -6131,6 +6164,7 @@ impl CombatWorld {
                     e.is_hittable,
                     e.can_be_damaged,
                     e.has_no_collision,
+                    e.invisible_on_bomb,
                     e.is_boss,
                     e.x,
                     e.y,
@@ -6148,6 +6182,7 @@ impl CombatWorld {
                 is_hittable,
                 can_be_damaged,
                 has_no_collision,
+                invisible_on_bomb,
                 is_boss,
                 ex,
                 ey,
@@ -6160,7 +6195,8 @@ impl CombatWorld {
             if !active {
                 continue;
             }
-            if !can_die || !is_hittable || has_no_collision {
+            if !can_die || !is_hittable || has_no_collision || invisible_on_bomb {
+                e.last_collision_out = 0;
                 apply_enemy_damage_feedback(e, false);
                 continue;
             }
@@ -7142,7 +7178,7 @@ impl CombatWorld {
             };
             // `trailFlags & 16` hides the head sprite; the trail ribbon is the
             // visible body (drawn as sprite ghosts below).
-            if e.trail_flags & 16 == 0 {
+            if e.trail_flags & 16 == 0 && !e.invisible_on_bomb {
                 let drew = anm_guard.as_ref().is_some_and(|anm| {
                     let rot = if e.vm_auto_rotate { e.angle } else { 0.0 };
                     let color = if e.use_color2 {
@@ -7404,6 +7440,7 @@ mod tests {
             &mut rng,
             &mut out,
             &[],
+            false,
         );
     }
 
@@ -7468,6 +7505,7 @@ mod tests {
             &mut rng,
             &mut out,
             &[],
+            false,
         );
         assert_eq!(
             e.vars_i[0], 7,
@@ -7489,6 +7527,7 @@ mod tests {
             &mut rng,
             &mut out,
             &[],
+            false,
         );
         assert_eq!(e.vars_i[0], 0);
     }
@@ -7630,6 +7669,7 @@ mod tests {
             &mut rng,
             &mut out,
             &[],
+            false,
         );
         out
     }
@@ -10201,7 +10241,7 @@ mod tests {
             ]],
         };
         CombatWorld::run_enemy_ecl(
-            &mut e, &ecl, "stg1enm.anm", None, 200.0, 350.0, &mut state, &mut rng, &mut out, &[],
+            &mut e, &ecl, "stg1enm.anm", None, 200.0, 350.0, &mut state, &mut rng, &mut out, &[], false,
         );
         assert!(
             e.speed < 5.0,
@@ -10276,7 +10316,7 @@ mod tests {
         for _ in 0..61 {
             CombatWorld::run_enemy_ecl(
                 &mut e, &ecl, "stg1enm.anm", None, 200.0, 350.0, &mut state, &mut rng,
-                &mut out, &[],
+                &mut out, &[], false,
             );
         }
         assert!((e.vars_f[1] - 1.5).abs() < 1e-5, "opcode 5 must resolve 10005.0f");
@@ -10317,7 +10357,7 @@ mod tests {
         };
         CombatWorld::run_enemy_ecl(
             &mut e, &ecl, "stg1enm.anm", None, 200.0, 350.0, &mut state, &mut rng, &mut out,
-            &[],
+            &[], false,
         );
         assert_eq!(e.vars_i[0].abs(), 5);
         assert!((e.vars_f[0].abs() - 0.25).abs() < 1e-6);
@@ -10359,7 +10399,7 @@ mod tests {
         boss.boss_id = 0;
         let views = Vec::new();
         CombatWorld::run_enemy_ecl(
-            &mut boss, &ecl, "stg1enm.anm", None, 200.0, 350.0, &mut state, &mut rng, &mut out, &views,
+            &mut boss, &ecl, "stg1enm.anm", None, 200.0, 350.0, &mut state, &mut rng, &mut out, &views, false,
         );
         assert_eq!(boss.hp, 10000);
         assert_eq!(boss.max_hp, 10000);
@@ -10542,6 +10582,7 @@ mod tests {
             &mut rng,
             &mut out,
             &[],
+            false,
         );
         assert_eq!(boss.hp, 1000);
         assert_eq!(boss.max_hp, 1000);
@@ -11064,5 +11105,133 @@ mod tests {
         world.enemies[0].timer_cb_threshold = -1;
         world.update(&mut player, &mut state, false, false);
         assert_eq!(world.spellcard_seconds_remaining, None);
+    }
+
+    #[test]
+    fn extra_boss_bomb_invisibility_tracks_spellcard_delay() {
+        let mut e = enemy_running(0);
+        e.is_boss = true;
+        e.boss_id = 0;
+        e.ecl_globals = std::sync::Arc::default();
+        if let Ok(mut g) = e.ecl_globals.lock() {
+            g.spellcard_active = true;
+            g.spellcard_idx = 118;
+        }
+        let ecl = EclFile {
+            sub_count: 1,
+            timeline_count: 0,
+            timelines: Vec::new(),
+            subs: vec![vec![]],
+        };
+        let mut state = GameState::new(Difficulty::Normal, ShotType::ReimuA, 7, false);
+        let mut rng = Rng::new(1);
+        let mut out = EclStepOutputs::default();
+        CombatWorld::run_enemy_ecl(
+            &mut e,
+            &ecl,
+            "stg1enm.anm",
+            None,
+            0.0,
+            0.0,
+            &mut state,
+            &mut rng,
+            &mut out,
+            &[],
+            true,
+        );
+        assert!(e.invisible_on_bomb);
+        assert_eq!(e.spellcard_delay_timer, 1);
+
+        // First non-bomb frame consumes the linger delay but remains hidden.
+        CombatWorld::run_enemy_ecl(
+            &mut e,
+            &ecl,
+            "stg1enm.anm",
+            None,
+            0.0,
+            0.0,
+            &mut state,
+            &mut rng,
+            &mut out,
+            &[],
+            false,
+        );
+        assert!(e.invisible_on_bomb);
+        assert_eq!(e.spellcard_delay_timer, 0);
+
+        // Following frame clears the flag.
+        CombatWorld::run_enemy_ecl(
+            &mut e,
+            &ecl,
+            "stg1enm.anm",
+            None,
+            0.0,
+            0.0,
+            &mut state,
+            &mut rng,
+            &mut out,
+            &[],
+            false,
+        );
+        assert!(!e.invisible_on_bomb);
+
+        // Spellcards before SPELLCARD_EX_BOSS_1 (118) never trigger it.
+        e.invisible_on_bomb = false;
+        if let Ok(mut g) = e.ecl_globals.lock() {
+            g.spellcard_idx = 117;
+        }
+        CombatWorld::run_enemy_ecl(
+            &mut e,
+            &ecl,
+            "stg1enm.anm",
+            None,
+            0.0,
+            0.0,
+            &mut state,
+            &mut rng,
+            &mut out,
+            &[],
+            true,
+        );
+        assert!(!e.invisible_on_bomb);
+    }
+
+    #[test]
+    fn invisible_extra_boss_ignores_shots_and_contact_during_bomb() {
+        let mut world = world_with_subs(vec![vec![]]);
+        let mut boss = enemy_running(0);
+        boss.is_boss = true;
+        boss.boss_id = 0;
+        boss.can_die = true;
+        boss.has_contact_hitbox = true;
+        boss.hitbox = [40.0, 40.0, 0.0];
+        boss.hp = 100;
+        boss.x = PLAYFIELD_X + 192.0;
+        boss.y = PLAYFIELD_Y + 200.0;
+        boss.ecl_globals = world.ecl_globals.clone();
+        if let Ok(mut g) = world.ecl_globals.lock() {
+            g.spellcard_active = true;
+            g.spellcard_capturing = true;
+            g.spellcard_idx = 118;
+        }
+        world.enemies.push(boss);
+        let mut player = Player::new(ShotType::ReimuA);
+        player.player_state = crate::player::PlayerState::Alive;
+        player.invuln_timer = 0;
+        player.x = PLAYFIELD_X + 192.0;
+        player.y = PLAYFIELD_Y + 200.0;
+        player.bomb_timer = 10;
+        player
+            .bullets
+            .push(PlayerBullet::simple(player.x, player.y, 0.0, 0.0, 50, false));
+        let mut state = GameState::new(Difficulty::Normal, ShotType::ReimuA, 7, false);
+        world.update(&mut player, &mut state, false, false);
+        assert!(world.enemies[0].invisible_on_bomb);
+        assert_eq!(world.enemies[0].hp, 100, "shots pass through hidden boss");
+        assert_eq!(
+            player.player_state,
+            crate::player::PlayerState::Alive,
+            "hidden boss has no contact damage"
+        );
     }
 }
