@@ -881,7 +881,7 @@ impl Supervisor {
         self.prev_input = input;
     }
 
-    pub fn draw(&self) {
+    pub fn draw(&mut self) {
         match self.state {
             SupervisorState::MainMenu => {
                 self.menu.draw(&self.scores);
@@ -909,7 +909,7 @@ impl Supervisor {
                         fx.draw(&anm);
                     }
                 }
-                if let Some(combat) = &self.combat {
+                if let Some(combat) = &mut self.combat {
                     combat.draw();
                 }
                 if self.state == SupervisorState::Retry {

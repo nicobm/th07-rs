@@ -1,6 +1,8 @@
 //! Core Touhou 07 game state (`GameManager`), Cherry & Supernatural Border
 //! mechanics, items, sakura petal effects, and the 20-track Music Room.
 
+use crate::anm::AnmVm;
+
 pub const CHERRY_PLUS_MAX: i32 = 50_000;
 /// Supernatural Border duration (`Player.cpp:2103`: `540` frames = 9 seconds).
 pub const BORDER_DURATION_FRAMES: i32 = 540;
@@ -580,6 +582,10 @@ pub enum ItemState {
     MoveRandom,
 }
 
+/// `ANM_SCRIPT_BULLETS_ITEM_SPAWN_ARRAY` (`ANM_OFFSET_BULLETS_1 + 28`)
+/// relative to the `etama.anm` load base `ANM_OFFSET_BULLETS`.
+pub const ITEM_ETAMA_SCRIPT_BASE: u32 = 0x2c4 - 0x200;
+
 /// Port of `struct Item` (`ItemManager.hpp:31-58`), using screen-space `(x, y)`.
 #[derive(Clone, Debug)]
 pub struct Item {
@@ -596,12 +602,21 @@ pub struct Item {
     pub auto_collect: bool,
     pub is_onscreen: bool,
     pub active: bool,
+    /// `Item::sprite`: `etama.anm` item spawn script `28 + itemType`.
+    pub sprite: AnmVm,
+    /// Set once the spawn script has been executed immediately.
+    pub sprite_started: bool,
 }
 
 impl Item {
     /// Fresh item slot with `ItemManager::SpawnItem`'s initial velocity.
     #[must_use]
     pub fn new(kind: ItemKind, x: f32, y: f32) -> Self {
+        let mut sprite = AnmVm::with_script(
+            "etama.anm",
+            ITEM_ETAMA_SCRIPT_BASE + kind.id() as u32,
+        );
+        sprite.z_write_disable = true;
         Self {
             kind,
             x,
@@ -615,6 +630,8 @@ impl Item {
             auto_collect: false,
             is_onscreen: true,
             active: true,
+            sprite,
+            sprite_started: false,
         }
     }
 }

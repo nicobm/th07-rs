@@ -812,26 +812,6 @@ pub struct Enemy {
     pub active: bool,
 }
 
-/// `(etama.anm entry 1 local sprite, colour tint)` for an item kind.
-/// Matches `ItemManager::SpawnItem` scripts 28..37 (sprite 4..12).
-const fn item_sprite(kind: ItemKind) -> (i32, u32) {
-    match kind {
-        ItemKind::Power => (4, 0xffff_ffff),
-        ItemKind::Point => (5, 0xffff_ffff),
-        ItemKind::BigPower => (6, 0xffff_ffff),
-        ItemKind::Bomb => (7, 0xffff_ffff),
-        ItemKind::FullPower => (8, 0xffff_ffff),
-        ItemKind::Life => (9, 0xffff_ffff),
-        // Script 34 (`ITEM_POINT_BULLET`): sprite 10 with alpha 192.
-        ItemKind::PointBullet => (10, 0xc0ff_ffff),
-        ItemKind::Cherry => (11, 0xffff_ffff),
-        // Script 36 (`ITEM_CHERRY_SMALL`): sprite 12.
-        ItemKind::CherrySmall => (12, 0xffff_ffff),
-        // Script 37 (`ITEM_STAR`): sprite 11 with alpha 192.
-        ItemKind::Star => (11, 0xc0ff_ffff),
-    }
-}
-
 pub struct CombatWorld {
     pub stage_num: i32,
     pub enm_anm: String,
@@ -979,7 +959,11 @@ fn point_to_segment_dist_sq(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32
 /// `ItemManager::DespawnAllItems` over a local item pool: power/big-power
 /// items become cherries (returning effect-0 positions in playfield-local
 /// coordinates).
-fn despawn_pool_items(pool: &mut [Item], skip_item_idx: usize) -> Vec<[f32; 3]> {
+fn despawn_pool_items(
+    pool: &mut [Item],
+    skip_item_idx: usize,
+    mgr: Option<&AnmManager>,
+) -> Vec<[f32; 3]> {
     let mut effect_positions = Vec::new();
     for (i, item) in pool.iter_mut().enumerate() {
         if !item.active || i == skip_item_idx {
@@ -992,6 +976,20 @@ fn despawn_pool_items(pool: &mut [Item], skip_item_idx: usize) -> Vec<[f32; 3]> 
             }
             effect_positions.push([item.x - PLAYFIELD_X, item.y - PLAYFIELD_Y, 0.0]);
             item.kind = ItemKind::Cherry;
+            // `ItemManager::DespawnAllItems` (`ItemManager.cpp:527-529`):
+            // switch itemType to Cherry and execute item despawn script 35
+            // (the Cherry spawn script) immediately.
+            let old_color = item.sprite.color;
+            item.sprite = AnmVm::with_script(
+                "etama.anm",
+                crate::game::ITEM_ETAMA_SCRIPT_BASE + ItemKind::Cherry.id() as u32,
+            );
+            item.sprite.z_write_disable = true;
+            item.sprite.color = old_color;
+            if let Some(m) = mgr {
+                item.sprite.tick(m);
+                item.sprite_started = true;
+            }
         }
     }
     effect_positions
@@ -6913,6 +6911,16 @@ impl CombatWorld {
                 continue;
             }
             let mut item = pool[idx].clone();
+            if !item.sprite_started {
+                if let Some(m) = mgr {
+                    item.sprite.tick(m);
+                }
+                // `ItemManager::SpawnItem` (`ItemManager.cpp:90-93`):
+                // execute the spawn script, then reset sprite color to white.
+                item.sprite.color = 0xffff_ffff;
+                item.sprite.z_write_disable = true;
+                item.sprite_started = true;
+            }
             let mut check_collision = false;
 
             if item.state == ItemState::MoveRandom {
@@ -7001,7 +7009,7 @@ impl CombatWorld {
                                     remove_all_bullets_now = true;
                                 }
                                 state.pending_status_popup = Some((0, 1));
-                                pending_item_effects.extend(despawn_pool_items(&mut pool, idx));
+                                pending_item_effects.extend(despawn_pool_items(&mut pool, idx, mgr));
                             }
                             state.add_score(10);
                             if item_manager::power_tier(state.power) != prev_tier {
@@ -7051,7 +7059,7 @@ impl CombatWorld {
                                     remove_all_bullets_now = true;
                                 }
                                 state.pending_status_popup = Some((0, 1));
-                                pending_item_effects.extend(despawn_pool_items(&mut pool, idx));
+                                pending_item_effects.extend(despawn_pool_items(&mut pool, idx, mgr));
                             }
                             state.add_score(10);
                             if item_manager::power_tier(state.power) != prev_tier {
@@ -7084,7 +7092,7 @@ impl CombatWorld {
                                 snd.play_sfx(sfx::POWERUP);
                             }
                             self.push_popup1(item.x, item.y, -1, 0xffff_c0a0);
-                            pending_item_effects.extend(despawn_pool_items(&mut pool, idx));
+                            pending_item_effects.extend(despawn_pool_items(&mut pool, idx, mgr));
                         }
                         state.power = 128;
                         state.add_score(1_000);
@@ -7162,6 +7170,13 @@ impl CombatWorld {
                 continue;
             }
             item.timer += 1;
+            // `ItemManager.cpp:468-471`: `if (item->sprite.currentInstruction)
+            // ExecuteScript(&item->sprite);`
+            if !item.sprite.finished
+                && let Some(m) = mgr
+            {
+                item.sprite.tick(m);
+            }
             pool[idx] = item;
             idx += 1;
         }
@@ -7204,6 +7219,18 @@ impl CombatWorld {
         if self.stage_cleared && self.clear_timer > 0 {
             self.clear_timer -= 1;
         }
+        // Items spawned after `ItemManager::OnUpdate` (bullet clear, etc.)
+        // execute their spawn script immediately, matching SpawnItem.
+        if let Some(m) = mgr {
+            for item in &mut self.items {
+                if item.active && !item.sprite_started {
+                    item.sprite.tick(m);
+                    item.sprite.color = 0xffff_ffff;
+                    item.sprite.z_write_disable = true;
+                    item.sprite_started = true;
+                }
+            }
+        }
         drop(anm_guard);
         if player.pending_game_over {
             player.pending_game_over = false;
@@ -7225,26 +7252,45 @@ impl CombatWorld {
             .is_ok_and(|g| g.spellcard_active)
     }
 
-    pub fn draw(&self) {
+    pub fn draw(&mut self) {
         let anm_guard = global_anm().lock().ok();
+        let item_entry_base = anm_guard
+            .as_ref()
+            .and_then(|anm| anm.entry_sprite_offset("etama.anm", 1))
+            .unwrap_or(0xa8);
 
-        for item in &self.items {
+        for item in &mut self.items {
             if !item.active {
                 continue;
             }
-            // `etama.anm` entry 1 local item sprites (scripts 28..37).
-            let (local_sp, tint) = item_sprite(item.kind);
             let local_y = item.y - PLAYFIELD_Y;
-            let (draw_y, alpha) = if local_y < -8.0 {
-                let a = (255.0 - (8.0 - local_y) * 255.0 / 128.0).max(64.0) as u32;
-                (PLAYFIELD_Y + 8.0, a)
+            let draw_y = if local_y < -8.0 {
+                // `ItemManager::OnDraw` (`ItemManager.cpp:574-604`): above the
+                // playfield clamp at local y=8, swap to the off-edge sprite
+                // array and fade alpha down to 64.
+                if item.is_onscreen {
+                    item.sprite.active_sprite_id =
+                        item_entry_base + 14 + item.kind.id();
+                    item.is_onscreen = false;
+                    item.sprite.z_write_disable = true;
+                }
+                let alpha =
+                    (255.0 - (8.0 - local_y) * 255.0 / 128.0).max(64.0) as u32;
+                item.sprite.color = (item.sprite.color & 0x00ff_ffff) | (alpha << 24);
+                PLAYFIELD_Y + 8.0
             } else {
-                (item.y, 255)
+                if !item.is_onscreen {
+                    item.sprite.active_sprite_id =
+                        item_entry_base + 4 + item.kind.id();
+                    item.is_onscreen = true;
+                    item.sprite.color = 0xffff_ffff;
+                    item.sprite.z_write_disable = true;
+                }
+                item.y
             };
-            let color = (tint & 0x00ff_ffff) | (alpha << 24);
-            let drew = anm_guard.as_ref().is_some_and(|anm| {
-                anm.draw_entry_sprite("etama.anm", 1, local_sp, item.x, draw_y, 1.0, 1.0, 0.0, color, false)
-            });
+            let drew = anm_guard
+                .as_ref()
+                .is_some_and(|anm| anm.draw_vm_screen_at(&item.sprite, item.x, draw_y));
             if !drew {
                 let col = match item.kind {
                     ItemKind::Power | ItemKind::BigPower | ItemKind::FullPower => 0xffff_4444,
@@ -9109,16 +9155,38 @@ mod tests {
 
     #[test]
     fn item_sprites_match_etama_item_scripts() {
-        assert_eq!(item_sprite(ItemKind::Power), (4, 0xffff_ffff));
-        assert_eq!(item_sprite(ItemKind::Point), (5, 0xffff_ffff));
-        assert_eq!(item_sprite(ItemKind::BigPower), (6, 0xffff_ffff));
-        assert_eq!(item_sprite(ItemKind::Bomb), (7, 0xffff_ffff));
-        assert_eq!(item_sprite(ItemKind::FullPower), (8, 0xffff_ffff));
-        assert_eq!(item_sprite(ItemKind::Life), (9, 0xffff_ffff));
-        assert_eq!(item_sprite(ItemKind::PointBullet), (10, 0xc0ff_ffff));
-        assert_eq!(item_sprite(ItemKind::Cherry), (11, 0xffff_ffff));
-        assert_eq!(item_sprite(ItemKind::CherrySmall), (12, 0xffff_ffff));
-        assert_eq!(item_sprite(ItemKind::Star), (11, 0xc0ff_ffff));
+        for kind in [
+            ItemKind::Power,
+            ItemKind::Point,
+            ItemKind::BigPower,
+            ItemKind::Bomb,
+            ItemKind::FullPower,
+            ItemKind::Life,
+            ItemKind::PointBullet,
+            ItemKind::Cherry,
+            ItemKind::CherrySmall,
+            ItemKind::Star,
+        ] {
+            let item = Item::new(kind, 0.0, 0.0);
+            assert_eq!(
+                item.sprite.script_id,
+                crate::game::ITEM_ETAMA_SCRIPT_BASE + kind.id() as u32
+            );
+            assert!(item.sprite.z_write_disable);
+        }
+        // SpawnItem resets the script colour to white after execution.
+        let mut world = world_with_sub(vec![]);
+        let mut player = Player::new(ShotType::ReimuA);
+        player.player_state = PlayerState::Alive;
+        player.x = 1000.0;
+        player.y = 1000.0;
+        world
+            .items
+            .push(Item::new(ItemKind::Star, 100.0, 100.0));
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(world.items[0].sprite.color, 0xffff_ffff);
+        assert!(world.items[0].sprite_started);
     }
 
     #[test]
