@@ -997,6 +997,9 @@ struct EclStepOutputs {
     ex_requests: Vec<(u32, u8, [i32; 8])>,
     /// `ECL_SET_BOSS_HEALTH` (139) / boss-0 `ECL_SET_LIFE` (110) GUI updates.
     boss_health_ops: Vec<BossHealthOp>,
+    /// `ECL_ADD_CHERRY_PLUS` (160) crossed 50,000 Cherry+ (C++
+    /// `AddCherryPlus` calls `g_Player.ActivateBorder()` immediately).
+    border_activate: bool,
 }
 
 /// Monotonic id source for `Enemy`, so deferred EX instruction calls can
@@ -5937,10 +5940,9 @@ impl CombatWorld {
                 }
                 160 => {
                     let amt = resolve_i(e, 0, rng);
-                    if state.add_cherry_plus(amt)
-                        && let Ok(snd) = global_sound().lock() {
-                            snd.play_sfx(sfx::BORDER_ACTIVATE);
-                        }
+                    if state.add_cherry_plus(amt) {
+                        out.border_activate = true;
+                    }
                 }
                 150 => {
                     // ECL_SET_PRIMARY_VM_ROT_Z: `enemy->primaryVm.rotation.z`
@@ -6443,6 +6445,10 @@ impl CombatWorld {
             }
         }
 
+        if out.border_activate {
+            out.border_activate = false;
+            player.try_activate_border_with_mgr(state, msg_wait, mgr);
+        }
         self.spellcard_seconds_remaining = out.spellcard_seconds_remaining;
 
         // `Enemy::HandleLifeCallback` / `HandleTimerCallback` wipe every
@@ -6607,6 +6613,7 @@ impl CombatWorld {
             .ecl_globals
             .lock()
             .is_ok_and(|g| g.spellcard_used_bomb);
+        let mut border_activation_requested = false;
         let stage_factor = if state.stage >= 5 { 10 } else { state.stage * 2 };
         let shot_ctx = Self::effect_ctx(player.x, player.y, state);
         let enemy_snapshots: Vec<_> = self
@@ -6750,10 +6757,9 @@ impl CombatWorld {
                         damage -= damage / 4 + damage / 16;
                     }
                 }
-                if cherry_gain != 0 && state.add_cherry_plus(cherry_gain)
-                    && let Ok(snd) = global_sound().lock() {
-                        snd.play_sfx(sfx::BORDER_ACTIVATE);
-                    }
+                if cherry_gain != 0 && state.add_cherry_plus(cherry_gain) {
+                    border_activation_requested = true;
+                }
             }
             if damage >= 70 {
                 damage = 70;
@@ -6951,6 +6957,9 @@ impl CombatWorld {
                 state.add_score(bonus_score as u64);
                 self.pending_gui_bonus_score = Some(bonus_score);
             }
+        }
+        if border_activation_requested {
+            player.try_activate_border_with_mgr(state, msg_wait, mgr);
         }
 
         // Update bullets, lasers, graze, and player hit detection
@@ -7617,10 +7626,9 @@ impl CombatWorld {
             && let Ok(snd) = global_sound().lock() {
                 snd.play_sfx(sfx::ITEM_GET);
             }
-        if border_activated
-            && let Ok(snd) = global_sound().lock() {
-                snd.play_sfx(sfx::BORDER_ACTIVATE);
-            }
+        if border_activated {
+            player.try_activate_border_with_mgr(state, msg_wait, mgr);
+        }
         if remove_all_bullets_now {
             self.cancel_all_bullets(state);
         }
@@ -8831,6 +8839,66 @@ mod tests {
         );
         assert_eq!(b.commands[0].kind, 0x20, "angular accel command fitted");
         assert_ne!(b.more_flags & 0x20, 0, "the command bit is enabled");
+    }
+
+    #[test]
+    fn ecl_add_cherry_plus_activates_border_immediately_or_defers_when_bombing() {
+        let mut world = world_with_sub(vec![ins(160, 0, 0, &[50_000])]);
+        world.enemies.push(enemy_running(0));
+        let mut player = Player::new(ShotType::ReimuA);
+        player.player_state = PlayerState::Alive;
+        player.invuln_timer = 0;
+        player.respawn_timer = 15;
+        player.x = 1000.0;
+        player.y = 1000.0;
+        let mut state = GameState::new(Difficulty::Normal, ShotType::ReimuA, 1, false);
+        state.border_timer = 0;
+        state.cherry_plus = 0;
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(player.border_state, BorderState::Active);
+        assert_eq!(player.player_state, PlayerState::Border);
+        assert_eq!(player.border_timer, 540);
+        assert_eq!(player.invuln_timer, 540);
+        assert_eq!(state.border_timer, 540);
+        assert_eq!(state.cherry_plus, 50_000);
+        assert_ne!(
+            state.replay_event_flags & crate::replay::replay_event::BORDER_ACTIVATED,
+            0
+        );
+        if let Some(slot) = player.border_effect.take()
+            && let Ok(mut fx) = crate::effect::global_effects().lock()
+        {
+            fx.clear_effect(slot);
+        }
+
+        // While a bomb is active, AddCherryPlus defers activation to READY;
+        // `Player::UpdateBorderAndBombState` activates it once the bomb ends.
+        let mut world = world_with_sub(vec![ins(160, 0, 0, &[50_000])]);
+        world.enemies.push(enemy_running(0));
+        let mut player = Player::new(ShotType::ReimuA);
+        player.player_state = PlayerState::Alive;
+        player.invuln_timer = 0;
+        player.respawn_timer = 15;
+        player.x = 1000.0;
+        player.y = 1000.0;
+        player.bomb_timer = 10;
+        let mut state = GameState::new(Difficulty::Normal, ShotType::ReimuA, 1, false);
+        state.border_timer = 0;
+        state.cherry_plus = 0;
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(player.border_state, BorderState::Ready);
+        assert_eq!(player.player_state, PlayerState::Alive);
+        assert_eq!(state.cherry_plus, 50_000);
+        player.bomb_timer = 0;
+        player.update(0, 0, &mut state);
+        assert_eq!(player.border_state, BorderState::Active);
+        assert_eq!(player.player_state, PlayerState::Border);
+        assert_eq!(player.border_timer, 540);
+        if let Some(slot) = player.border_effect.take()
+            && let Ok(mut fx) = crate::effect::global_effects().lock()
+        {
+            fx.clear_effect(slot);
+        }
     }
 
     #[test]

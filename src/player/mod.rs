@@ -355,7 +355,10 @@ impl Player {
     }
 
     /// `Player::ActivateBorder` (`Player.cpp:2078-2128`).
-    fn activate_border(&mut self, state: &mut GameState) {
+    ///
+    /// `mgr` lets callers already holding the global `AnmManager` lock (the
+    /// combat update) spawn the border effect without re-entering the mutex.
+    fn activate_border(&mut self, state: &mut GameState, mgr: Option<&AnmManager>) {
         if let Some(slot) = self.border_effect.take()
             && let Ok(mut fx) = crate::effect::global_effects().lock() {
                 fx.clear_effect(slot);
@@ -367,8 +370,11 @@ impl Player {
         self.border_state = BorderState::Active;
         self.player_state = PlayerState::Border;
         state.replay_event_flags |= crate::replay::replay_event::BORDER_ACTIVATED;
-        self.border_timer = state.border_timer.max(1);
+        // `Player::ActivateBorder` (`Player.cpp:2103-2104`): both timers are
+        // reset to the fixed 540-frame duration.
+        self.border_timer = crate::game::BORDER_DURATION_FRAMES;
         self.invuln_timer = self.border_timer;
+        state.border_timer = self.border_timer;
         state.pending_status_popup = Some((0, 2));
         let pos = [self.x - PLAYFIELD_X, self.y - PLAYFIELD_Y];
         let (cam_pos, cam_look) = stage::global_camera();
@@ -379,7 +385,12 @@ impl Player {
             cherry: state.cherry,
             cherry_max: state.cherry_max,
         };
-        let guard = global_anm().lock().ok();
+        let guard = if mgr.is_none() {
+            global_anm().lock().ok()
+        } else {
+            None
+        };
+        let mgr_ref = mgr.or(guard.as_deref());
         let slot = if let Ok(mut fx) = crate::effect::global_effects().lock() {
             let slot = fx.spawn_special_effect(
                 28,
@@ -387,7 +398,7 @@ impl Player {
                 4,
                 0xffff_ffff,
                 &ctx,
-                guard.as_deref(),
+                mgr_ref,
             );
             if let Some(slot) = slot
                 && let Some(effect) = fx.effect_mut(slot) {
@@ -405,7 +416,10 @@ impl Player {
             None
         };
         self.border_effect = slot;
+        // `Player.cpp:2129-2130`: both activation samples play on actual
+        // activation, after deferred `BORDER_READY` has resolved.
         if let Ok(snd) = global_sound().lock() {
+            snd.play_sfx(sfx::BORDER_ACTIVATE);
             snd.play_sfx(sfx::BORDER_ACTIVATE2);
         }
     }
@@ -448,7 +462,16 @@ impl Player {
     /// a running bomb, active dialogue, spawning/invulnerable state, or a
     /// pending death respawn defers activation to `BORDER_READY`; a dead
     /// player with a nonzero respawn timer breaks the queued Border instead.
-    fn try_activate_border(&mut self, state: &mut GameState, msg_active: bool) {
+    pub(crate) fn try_activate_border(&mut self, state: &mut GameState, msg_active: bool) {
+        self.try_activate_border_with_mgr(state, msg_active, None);
+    }
+
+    pub(crate) fn try_activate_border_with_mgr(
+        &mut self,
+        state: &mut GameState,
+        msg_active: bool,
+        mgr: Option<&AnmManager>,
+    ) {
         if self.is_bomb_in_use() || msg_active {
             self.border_state = BorderState::Ready;
             return;
@@ -464,7 +487,7 @@ impl Player {
                     self.border_state = BorderState::Ready;
                 }
             }
-            _ => self.activate_border(state),
+            _ => self.activate_border(state, mgr),
         }
     }
 
