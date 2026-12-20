@@ -3076,18 +3076,20 @@ impl CombatWorld {
             return;
         }
 
-        // Trigger life / timer callbacks
-        // `Enemy::HandleLifeCallback`: the first marker whose threshold the HP
-        // dropped below fires its sub, is consumed, and resets the per-phase
-        // bullet parameters (it also wipes the field, handled by `update`).
+        // `Enemy::HandleLifeCallback` (`EnemyManager.cpp:371-427`): the first
+        // marker whose threshold the HP dropped strictly below fires its sub,
+        // is consumed, resets periodic/timer/bullet parameters, and returns.
         for i in 0..4 {
             let threshold = e.life_cb_thresholds[i];
-            if threshold >= 0 && e.hp <= threshold {
+            if threshold >= 0 && e.hp < threshold {
                 e.hp = threshold;
                 e.life_cb_thresholds[i] = -1;
                 e.clear_minions = true;
                 e.timer_cb_threshold = -1;
                 e.timer_cb_sub = None;
+                e.periodic_sub = None;
+                e.periodic_counter = 0;
+                e.wait_timer = 0;
                 e.sub_id = Some(e.life_cb_subs[i].max(0) as usize);
                 e.pc = 0;
                 e.ecl_time = 0;
@@ -3097,6 +3099,7 @@ impl CombatWorld {
                 e.bullet_rank_amount2 = [0, 0];
                 e.shoot_interval = 0;
                 e.bullet_props = None;
+                break;
             }
         }
         if let Some(sub) = e.timer_cb_sub {
