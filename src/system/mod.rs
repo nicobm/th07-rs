@@ -136,7 +136,7 @@ impl Supervisor {
             self.game.finished = true;
         }
         self.result_screen
-            .begin_from_game(practice, &self.game, &self.scores);
+            .begin_from_game(practice, &self.game, &mut self.scores);
         self.state = SupervisorState::Result;
     }
 
@@ -312,6 +312,7 @@ impl Supervisor {
             // Extra / Phantasm clears go straight to ResultScreen from game
             // (`Gui.cpp:1049-1064`).
             self.game.finished = true;
+            self.scores.mark_extra_clear(self.game.shot_type, self.game.difficulty);
             self.replay.commit_active_recording(self.game.score);
             self.enter_result_screen(false, true);
             return;
@@ -320,11 +321,23 @@ impl Supervisor {
             // Normal stage 6 clear: Ending first, then ResultScreen
             // (`Gui.cpp:1066-1071`, `Ending.cpp:519`).
             self.game.finished = true;
+            self.scores.mark_ending_clear(
+                self.game.shot_type,
+                self.game.difficulty,
+                self.game.num_retries,
+            );
+            self.scores.increment_no_continue_clear(self.game.difficulty);
             self.replay.commit_active_recording(self.game.score);
             self.ending.enter_for_shot(self.game.shot_type);
             self.state = SupervisorState::Ending;
             return;
         }
+        self.scores.update_clrd_stage_clear(
+            self.game.shot_type,
+            self.game.difficulty,
+            self.game.num_retries,
+            next,
+        );
         self.game.stage = next;
         self.game.stage_frame = 0;
         self.game.graze_in_stage = 0;
@@ -357,7 +370,16 @@ impl Supervisor {
 
         match self.state {
             SupervisorState::MainMenu => {
-                match self.menu.update(input, self.prev_input) {
+                let default_difficulty = Difficulty::ALL
+                    .get(self.config.default_difficulty as usize)
+                    .copied()
+                    .unwrap_or(Difficulty::Normal);
+                match self.menu.update(
+                    input,
+                    self.prev_input,
+                    &self.scores,
+                    default_difficulty,
+                ) {
                     MenuAction::None => {}
                     MenuAction::StartGame {
                         difficulty,
@@ -371,6 +393,14 @@ impl Supervisor {
                             practice,
                             false,
                         );
+                        if practice {
+                            let stage_zero = (stage.max(1) - 1) as usize;
+                            self.scores.increment_practice_play_count(
+                                shot_type,
+                                stage_zero,
+                                difficulty,
+                            );
+                        }
                         self.start_stage(difficulty, shot_type, stage, practice);
                     }
                     MenuAction::PlayReplay(filename) => {
@@ -518,6 +548,7 @@ impl Supervisor {
                         }
                         if let Some((idx, score)) = pending_spellcard_capture {
                             self.scores.complete_spellcard_capture(idx, score, shot_idx);
+                            self.scores.recompute_unlocks();
                         }
                     }
                     for request in popup_requests {
@@ -619,6 +650,10 @@ impl Supervisor {
                         let st = self.game.stage;
                         let p = self.game.practice;
                         self.scores.increment_play_counts(d, s, p, true);
+                        if p {
+                            let stage_zero = (st.max(1) - 1) as usize;
+                            self.scores.increment_practice_play_count(s, stage_zero, d);
+                        }
                         self.start_stage(d, s, st, p);
                     }
                 }
@@ -895,6 +930,21 @@ mod tests {
         assert_eq!(sup.game.lives, 8);
         sup.start_stage(Difficulty::Extra, ShotType::ReimuA, 7, false);
         assert_eq!(sup.game.lives, 2);
+    }
+
+    #[test]
+    fn supervisor_title_menu_skips_locked_extra_start_until_cleared() {
+        let mut sup = Supervisor::new();
+        sup.menu.enter();
+        sup.menu.cursor = 0;
+        sup.tick(button::TH_BUTTON_DOWN);
+        assert_eq!(sup.menu.cursor, 2, "Extra Start is skipped while locked");
+        sup.scores.clear_data[0].difficulty_cleared_with_retries[1] = 99;
+        sup.scores.recompute_unlocks();
+        sup.menu.cursor = 0;
+        sup.prev_input = 0;
+        sup.tick(button::TH_BUTTON_DOWN);
+        assert_eq!(sup.menu.cursor, 1, "Extra Start unlocks after a clear");
     }
 
     #[test]

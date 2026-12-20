@@ -144,8 +144,22 @@ impl ResultScreen {
         &mut self,
         practice: bool,
         game: &GameState,
-        scores: &ScoreData,
+        scores: &mut ScoreData,
     ) {
+        if practice {
+            let stage_zero = (game.stage.max(1) - 1) as usize;
+            scores.increment_practice_play_count(
+                game.shot_type,
+                stage_zero,
+                game.difficulty,
+            );
+            scores.record_practice_score(
+                game.shot_type,
+                stage_zero,
+                game.difficulty,
+                game.score,
+            );
+        }
         self.state = if practice {
             RESULT_STATE_REPLAY_SAVE_PROMPT
         } else {
@@ -1374,7 +1388,7 @@ mod tests {
         let mut scores = ScoreData::default();
         let mut game = GameState::new(Difficulty::Normal, ShotType::ReimuA, 1, false);
         game.score = 1_500_000;
-        rs.begin_from_game(false, &game, &scores);
+        rs.begin_from_game(false, &game, &mut scores);
         assert_eq!(rs.state, RESULT_STATE_ENTER_NAME);
 
         // Frame 0 inserts the HSCR entry and prepares the alphabet cursor.
@@ -1535,7 +1549,11 @@ mod tests {
         // Practice starts directly on REPLAY_SAVE_PROMPT.
         let mut rs = ResultScreen::new();
         let practice = GameState::new(Difficulty::Normal, ShotType::ReimuA, 1, true);
-        rs.begin_from_game(true, &practice, &scores);
+        let mut practice_scores = scores.clone();
+        rs.begin_from_game(true, &practice, &mut practice_scores);
+        let pidx = ScoreData::practice_index(ShotType::ReimuA, 0, Difficulty::Normal)
+            .expect("practice index");
+        assert_eq!(practice_scores.practice_scores[pidx].play_count, 1);
         assert_eq!(rs.state, RESULT_STATE_REPLAY_SAVE_PROMPT);
         assert_eq!(rs.replay_name, rs.cur_name);
     }

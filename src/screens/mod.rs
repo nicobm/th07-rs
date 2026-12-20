@@ -183,7 +183,13 @@ impl MainMenu {
         self.replay_files.sort_by(|a, b| a.0.cmp(&b.0));
     }
 
-    pub fn update(&mut self, input: u16, prev_input: u16) -> MenuAction {
+    pub fn update(
+        &mut self,
+        input: u16,
+        prev_input: u16,
+        scores: &ScoreData,
+        default_difficulty: Difficulty,
+    ) -> MenuAction {
         self.frame += 1;
         let pressed = |bit: u16| (input & bit) != 0 && (prev_input & bit) == 0;
         let confirm = pressed(button::TH_BUTTON_SHOOT) || pressed(button::TH_BUTTON_ENTER);
@@ -197,9 +203,15 @@ impl MainMenu {
             MenuPage::Title => {
                 if up {
                     self.cursor = (self.cursor + TITLE_ITEMS.len() - 1) % TITLE_ITEMS.len();
+                    if self.cursor == 1 && !scores.extra_unlocked {
+                        self.cursor = (self.cursor + TITLE_ITEMS.len() - 1) % TITLE_ITEMS.len();
+                    }
                     self.play_sfx(sfx::MOVE_MENU);
                 } else if down {
                     self.cursor = (self.cursor + 1) % TITLE_ITEMS.len();
+                    if self.cursor == 1 && !scores.extra_unlocked {
+                        self.cursor = (self.cursor + 1) % TITLE_ITEMS.len();
+                    }
                     self.play_sfx(sfx::MOVE_MENU);
                 } else if confirm {
                     self.play_sfx(sfx::SELECT);
@@ -210,10 +222,12 @@ impl MainMenu {
                             self.cursor = 1;
                         }
                         1 => {
-                            self.practice_mode = false;
-                            self.selected_difficulty = Difficulty::Extra;
-                            self.page = MenuPage::ShotSelect;
-                            self.cursor = 0;
+                            if scores.extra_unlocked {
+                                self.practice_mode = false;
+                                self.selected_difficulty = Difficulty::Extra;
+                                self.page = MenuPage::ShotSelect;
+                                self.cursor = 0;
+                            }
                         }
                         2 => {
                             self.practice_mode = true;
@@ -308,11 +322,26 @@ impl MainMenu {
                 }
             }
             MenuPage::PracticeStageSelect => {
+                let diff_idx = (default_difficulty as usize).min(3);
+                let cleared = scores
+                    .clear_data
+                    .get(self.selected_shot as usize)
+                    .map_or(1, |c| c.difficulty_cleared_without_retries[diff_idx]);
+                let allowed_stages = if cleared < 1 {
+                    1
+                } else if cleared >= 99 {
+                    6
+                } else {
+                    usize::from(cleared).min(6)
+                };
+                if self.cursor >= allowed_stages {
+                    self.cursor = 0;
+                }
                 if up {
-                    self.cursor = (self.cursor + 5) % 6;
+                    self.cursor = (self.cursor + allowed_stages - 1) % allowed_stages;
                     self.play_sfx(sfx::MOVE_MENU);
                 } else if down {
-                    self.cursor = (self.cursor + 1) % 6;
+                    self.cursor = (self.cursor + 1) % allowed_stages;
                     self.play_sfx(sfx::MOVE_MENU);
                 } else if cancel {
                     self.play_sfx(sfx::BACK);

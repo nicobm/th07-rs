@@ -118,6 +118,35 @@ impl SpellcardStat {
     }
 }
 
+/// One `Clrd` record (`ResultScreen.hpp:268-275`, 0x1c bytes).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClrdRecord {
+    pub difficulty_cleared_with_retries: [u8; 6],
+    pub difficulty_cleared_without_retries: [u8; 6],
+    pub character_shot_type: u8,
+}
+
+impl Default for ClrdRecord {
+    fn default() -> Self {
+        // `ParseClrd`: Easy..Extra default to 1, Phantasm remains 0.
+        Self {
+            difficulty_cleared_with_retries: [1, 1, 1, 1, 1, 0],
+            difficulty_cleared_without_retries: [1, 1, 1, 1, 1, 0],
+            character_shot_type: 0,
+        }
+    }
+}
+
+/// One `Pscr` record (`ResultScreen.hpp:277-286`, 0x18 bytes).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PscrRecord {
+    pub play_count: i32,
+    pub score: i32,
+    pub character: u8,
+    pub difficulty: u8,
+    pub stage: u8,
+}
+
 #[derive(Clone, Debug)]
 pub struct ScoreData {
     pub high_scores: Vec<HighScoreEntry>,
@@ -135,6 +164,10 @@ pub struct ScoreData {
     pub game_seconds: u32,
     pub game_milliseconds: u32,
     pub play_data: [PlayDataCounts; 7],
+    /// `Clrd` records per shot type (6 entries).
+    pub clear_data: [ClrdRecord; 6],
+    /// `Pscr` records flattened `[shot][stage 0..6][difficulty 0..4]`.
+    pub practice_scores: Vec<PscrRecord>,
     /// `Lsnm` record (`ResultScreen.hpp:311-315`): last entered player name.
     pub player_name: String,
     pub has_player_name: bool,
@@ -167,6 +200,24 @@ impl Default for ScoreData {
                 ..SpellcardStat::default()
             });
         }
+        let clear_data = std::array::from_fn(|i| ClrdRecord {
+            character_shot_type: i as u8,
+            ..ClrdRecord::default()
+        });
+        let mut practice_scores = Vec::with_capacity(6 * 6 * 4);
+        for shot in 0..6u8 {
+            for stage in 0..6u8 {
+                for diff in 0..4u8 {
+                    practice_scores.push(PscrRecord {
+                        play_count: 0,
+                        score: 0,
+                        character: shot,
+                        difficulty: diff,
+                        stage,
+                    });
+                }
+            }
+        }
         Self {
             high_scores,
             spellcards,
@@ -181,10 +232,12 @@ impl Default for ScoreData {
             game_seconds: 0,
             game_milliseconds: 0,
             play_data: std::array::from_fn(|_| PlayDataCounts::default()),
+            clear_data,
+            practice_scores,
             player_name: String::new(),
             has_player_name: false,
-            extra_unlocked: true,
-            phantasm_unlocked: true,
+            extra_unlocked: false,
+            phantasm_unlocked: false,
         }
     }
 }
@@ -402,6 +455,41 @@ impl ScoreData {
                         };
                     }
                 }
+                b"CLRD" if size >= 28 => {
+                    let shot = chunk[24];
+                    if (shot as usize) < data.clear_data.len() {
+                        let mut with = [0u8; 6];
+                        let mut without = [0u8; 6];
+                        with.copy_from_slice(&chunk[12..18]);
+                        without.copy_from_slice(&chunk[18..24]);
+                        data.clear_data[shot as usize] = ClrdRecord {
+                            difficulty_cleared_with_retries: with,
+                            difficulty_cleared_without_retries: without,
+                            character_shot_type: shot,
+                        };
+                    }
+                }
+                b"PSCR" if size >= 24 => {
+                    let play_count = i32::from_le_bytes([chunk[12], chunk[13], chunk[14], chunk[15]]);
+                    let score = i32::from_le_bytes([chunk[16], chunk[17], chunk[18], chunk[19]]);
+                    let character = chunk[20];
+                    let difficulty = chunk[21];
+                    let stage = chunk[22];
+                    if (character as usize) < 6 && difficulty < 4 && stage < 6 {
+                        let idx = (character as usize) * 6 * 4
+                            + (stage as usize) * 4
+                            + (difficulty as usize);
+                        if let Some(slot) = data.practice_scores.get_mut(idx) {
+                            *slot = PscrRecord {
+                                play_count,
+                                score,
+                                character,
+                                difficulty,
+                                stage,
+                            };
+                        }
+                    }
+                }
                 b"PLST" if size >= 44 => {
                     data.total_hours = u32::from_le_bytes([chunk[12], chunk[13], chunk[14], chunk[15]]);
                     data.total_minutes = u32::from_le_bytes([chunk[16], chunk[17], chunk[18], chunk[19]]);
@@ -472,6 +560,7 @@ impl ScoreData {
         }
 
         data.sort_scores();
+        data.recompute_unlocks();
         Ok(data)
     }
 
@@ -553,6 +642,155 @@ impl ScoreData {
     pub fn set_player_name(&mut self, name: &str) {
         self.player_name = name.chars().take(8).collect();
         self.has_player_name = true;
+    }
+
+    /// Recomputes Extra/Phantasm flags from `Clrd` and `Catk`
+    /// (`GameManager.cpp:969-1045`).
+    pub fn recompute_unlocks(&mut self) {
+        let captured = self
+            .spellcards
+            .iter()
+            .filter(|s| s.num_successes_per_shot[6] > 0)
+            .count();
+        if captured >= 60 {
+            for clear in &mut self.clear_data {
+                if clear.difficulty_cleared_with_retries[4] == 99 {
+                    clear.difficulty_cleared_with_retries[5] = 99;
+                }
+            }
+        }
+        self.extra_unlocked = self
+            .clear_data
+            .iter()
+            .any(|c| c.difficulty_cleared_with_retries[..4].contains(&99));
+        self.phantasm_unlocked = self
+            .clear_data
+            .iter()
+            .any(|c| c.difficulty_cleared_with_retries[5] == 99);
+    }
+
+    #[must_use]
+    pub fn has_reached_max_clears_any_difficulty(&self, shot_type: usize) -> bool {
+        self.clear_data
+            .get(shot_type)
+            .is_some_and(|c| c.difficulty_cleared_with_retries[..4].contains(&99))
+    }
+
+    #[must_use]
+    pub fn has_unlocked_phantasm(&self, shot_type: usize) -> bool {
+        self.clear_data
+            .get(shot_type)
+            .is_some_and(|c| c.difficulty_cleared_with_retries[5] == 99)
+    }
+
+    /// `GameManager::AddedCallback` (`GameManager.cpp:693-713`): at the
+    /// beginning of stage `stage_num`, records `stage_num - 1` cleared stages.
+    pub fn update_clrd_stage_clear(
+        &mut self,
+        shot_type: ShotType,
+        difficulty: Difficulty,
+        num_retries: u32,
+        stage_num: i32,
+    ) {
+        let d = difficulty as usize;
+        let shot = shot_type as usize;
+        if shot >= 6 || d >= 6 {
+            return;
+        }
+        let cleared = (stage_num - 1).clamp(0, 98) as u8;
+        let clear = &mut self.clear_data[shot];
+        if num_retries == 0 && clear.difficulty_cleared_with_retries[d] < cleared {
+            clear.difficulty_cleared_with_retries[d] = cleared;
+        }
+        if clear.difficulty_cleared_without_retries[d] < cleared {
+            clear.difficulty_cleared_without_retries[d] = cleared;
+        }
+    }
+
+    /// `Ending::AddedCallback` (`Ending.cpp:474-491`): a normal stage-6 clear.
+    pub fn mark_ending_clear(
+        &mut self,
+        shot_type: ShotType,
+        difficulty: Difficulty,
+        num_retries: u32,
+    ) {
+        let d = difficulty as usize;
+        let shot = shot_type as usize;
+        if shot >= 6 || d >= 6 {
+            return;
+        }
+        let clear = &mut self.clear_data[shot];
+        if num_retries == 0 {
+            clear.difficulty_cleared_with_retries[d] = 99;
+        }
+        clear.difficulty_cleared_without_retries[d] = 99;
+        self.recompute_unlocks();
+    }
+
+    /// `Gui.cpp:1053-1060`: Extra clears set `withRetries[Extra]=99` and bump
+    /// `noContinueClearCount`.
+    pub fn mark_extra_clear(&mut self, shot_type: ShotType, difficulty: Difficulty) {
+        let d = difficulty as usize;
+        let shot = shot_type as usize;
+        if shot >= 6 || d >= 6 {
+            return;
+        }
+        if matches!(difficulty, Difficulty::Extra) {
+            self.clear_data[shot].difficulty_cleared_with_retries[d] = 99;
+        }
+        let idx = d.min(6);
+        self.play_data[idx].no_continue_clear_count = self.play_data[idx]
+            .no_continue_clear_count
+            .saturating_add(1);
+        self.recompute_unlocks();
+    }
+
+    pub fn increment_no_continue_clear(&mut self, difficulty: Difficulty) {
+        let d = (difficulty as usize).min(6);
+        self.play_data[d].no_continue_clear_count = self.play_data[d]
+            .no_continue_clear_count
+            .saturating_add(1);
+    }
+
+    #[must_use]
+    pub fn practice_index(shot_type: ShotType, stage_zero_based: usize, difficulty: Difficulty) -> Option<usize> {
+        let d = difficulty as usize;
+        let s = shot_type as usize;
+        if d < 4 && s < 6 && stage_zero_based < 6 {
+            Some(s * 6 * 4 + stage_zero_based * 4 + d)
+        } else {
+            None
+        }
+    }
+
+    pub fn increment_practice_play_count(
+        &mut self,
+        shot_type: ShotType,
+        stage_zero_based: usize,
+        difficulty: Difficulty,
+    ) {
+        if let Some(idx) = Self::practice_index(shot_type, stage_zero_based, difficulty)
+            && let Some(entry) = self.practice_scores.get_mut(idx)
+        {
+            entry.play_count = entry.play_count.saturating_add(1);
+        }
+    }
+
+    pub fn record_practice_score(
+        &mut self,
+        shot_type: ShotType,
+        stage_zero_based: usize,
+        difficulty: Difficulty,
+        score_display: u64,
+    ) {
+        if let Some(idx) = Self::practice_index(shot_type, stage_zero_based, difficulty)
+            && let Some(entry) = self.practice_scores.get_mut(idx)
+        {
+            let internal = (score_display / 10).min(i32::MAX as u64) as i32;
+            if entry.score < internal {
+                entry.score = internal;
+            }
+        }
     }
 
     /// `GameManager::AddedCallback` (`GameManager.cpp:634-670`): increments
@@ -714,6 +952,18 @@ impl ScoreData {
             plain.extend_from_slice(&chunk);
         }
 
+        for clear in &self.clear_data {
+            let mut chunk = [0u8; 28];
+            chunk[0..4].copy_from_slice(b"CLRD");
+            chunk[4..6].copy_from_slice(&28u16.to_le_bytes());
+            chunk[6..8].copy_from_slice(&28u16.to_le_bytes());
+            chunk[8] = 1;
+            chunk[12..18].copy_from_slice(&clear.difficulty_cleared_with_retries);
+            chunk[18..24].copy_from_slice(&clear.difficulty_cleared_without_retries);
+            chunk[24] = clear.character_shot_type;
+            plain.extend_from_slice(&chunk);
+        }
+
         for stat in &self.spellcards {
             let mut chunk = [0u8; 120];
             chunk[0..4].copy_from_slice(b"CATK");
@@ -732,6 +982,23 @@ impl ScoreData {
                 let so = 106 + j * 2;
                 chunk[so..so + 2].copy_from_slice(&stat.num_successes_per_shot[j].to_le_bytes());
             }
+            plain.extend_from_slice(&chunk);
+        }
+
+        for pscr in &self.practice_scores {
+            if pscr.score == 0 {
+                continue;
+            }
+            let mut chunk = [0u8; 24];
+            chunk[0..4].copy_from_slice(b"PSCR");
+            chunk[4..6].copy_from_slice(&24u16.to_le_bytes());
+            chunk[6..8].copy_from_slice(&24u16.to_le_bytes());
+            chunk[8] = 1;
+            chunk[12..16].copy_from_slice(&pscr.play_count.to_le_bytes());
+            chunk[16..20].copy_from_slice(&pscr.score.to_le_bytes());
+            chunk[20] = pscr.character;
+            chunk[21] = pscr.difficulty;
+            chunk[22] = pscr.stage;
             plain.extend_from_slice(&chunk);
         }
 
@@ -1035,5 +1302,52 @@ mod tests {
         assert_eq!(stat.num_attempts_per_shot[6], 1);
         assert_eq!(stat.num_successes_per_shot[6], 0);
         assert_eq!(stat.high_score_per_shot[0], 0);
+    }
+
+    #[test]
+    fn clrd_pscr_and_unlock_flags_roundtrip() {
+        let mut sc = ScoreData::default();
+        assert!(!sc.extra_unlocked);
+        assert!(!sc.phantasm_unlocked);
+        sc.update_clrd_stage_clear(ShotType::ReimuA, Difficulty::Normal, 0, 3);
+        assert_eq!(sc.clear_data[0].difficulty_cleared_with_retries[1], 2);
+        assert_eq!(sc.clear_data[0].difficulty_cleared_without_retries[1], 2);
+        sc.update_clrd_stage_clear(ShotType::ReimuA, Difficulty::Normal, 1, 4);
+        assert_eq!(sc.clear_data[0].difficulty_cleared_with_retries[1], 2);
+        assert_eq!(sc.clear_data[0].difficulty_cleared_without_retries[1], 3);
+        sc.mark_ending_clear(ShotType::ReimuA, Difficulty::Normal, 0);
+        assert_eq!(sc.clear_data[0].difficulty_cleared_with_retries[1], 99);
+        assert!(sc.extra_unlocked);
+        assert!(!sc.phantasm_unlocked);
+
+        for id in 0..60usize {
+            sc.begin_spellcard_attempt(id, "Card", b"Card", 0);
+            sc.complete_spellcard_capture(id, 1000, 0);
+        }
+        sc.mark_extra_clear(ShotType::ReimuA, Difficulty::Extra);
+        assert_eq!(sc.clear_data[0].difficulty_cleared_with_retries[4], 99);
+        assert!(sc.phantasm_unlocked);
+        assert_eq!(sc.play_data[4].no_continue_clear_count, 1);
+
+        sc.increment_practice_play_count(ShotType::ReimuA, 0, Difficulty::Normal);
+        sc.increment_practice_play_count(ShotType::ReimuA, 0, Difficulty::Normal);
+        sc.record_practice_score(
+            ShotType::ReimuA,
+            0,
+            Difficulty::Normal,
+            12_340_000,
+        );
+        let idx = ScoreData::practice_index(ShotType::ReimuA, 0, Difficulty::Normal)
+            .expect("practice index");
+        assert_eq!(sc.practice_scores[idx].play_count, 2);
+        assert_eq!(sc.practice_scores[idx].score, 1_234_000);
+
+        let bytes = sc.to_bytes();
+        let loaded = ScoreData::parse(&bytes).expect("valid score.dat");
+        assert_eq!(loaded.clear_data[0], sc.clear_data[0]);
+        assert!(loaded.extra_unlocked);
+        assert!(loaded.phantasm_unlocked);
+        assert_eq!(loaded.practice_scores[idx], sc.practice_scores[idx]);
+        assert_eq!(loaded.play_data[4].no_continue_clear_count, 1);
     }
 }
