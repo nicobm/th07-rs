@@ -21,6 +21,7 @@ fn main() {
     let mut ecl_ok = 0usize;
     let mut msg_ok = 0usize;
     let mut bgm_tracks = 0usize;
+    let mut bgm_playable = 0usize;
 
     for e in arc.entries() {
         let data = match arc.read_entry(&e.filename) {
@@ -75,6 +76,19 @@ fn main() {
         } else if lower == "thbgm.fmt" {
             let tracks = th07::sound::ThBgmFormat::parse_table(&data);
             bgm_tracks = tracks.len();
+            if let Some(bgm) = idx.thbgm_dat.as_ref() {
+                if let Ok(meta) = std::fs::metadata(bgm) {
+                    let size = meta.len();
+                    bgm_playable = tracks
+                        .iter()
+                        .filter(|t| {
+                            u64::from(t.start_offset).saturating_add(u64::from(t.total_length))
+                                <= size
+                                && t.total_length > 0
+                        })
+                        .count();
+                }
+            }
         }
     }
 
@@ -83,5 +97,9 @@ fn main() {
     println!("  STD files parsed: {std_ok}");
     println!("  ECL files parsed: {ecl_ok}");
     println!("  MSG files parsed: {msg_ok}");
-    println!("  BGM tracks found: {bgm_tracks}");
+    if idx.thbgm_dat.is_some() {
+        println!("  BGM tracks found: {bgm_tracks} ({bgm_playable} playable in Thbgm.dat)");
+    } else {
+        println!("  BGM tracks found: {bgm_tracks} (Thbgm.dat not found)");
+    }
 }

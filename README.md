@@ -22,6 +22,8 @@ cargo run --release -- install "/path/to/TH07 ~ Perfect Cherry Blossom.zip"
 th07
 ```
 
+`verify` scans a folder (any nesting) or `.zip`, prints the SHA-256 checksums of `Th07.dat` and `Thbgm.dat` when they match official v1.00b, and checks that every track listed in `thbgm.fmt` is present and playable in `Thbgm.dat`. The original `Th07.exe` is never required, checked, or executed.
+
 ## Index
 
 1. [Overview](#1-overview)
@@ -122,7 +124,7 @@ Compare your files against the official **SHA-256** checksums of the two require
 | `Th07.dat` | PBG4 archive (ANM v2, STD, ECL, MSG, SFX WAVs, `thbgm.fmt`) | `5fe8d772191505bf208f966da8070ee0a9e0d0ee8567a8827ef3a362bcb0c287` |
 | `Thbgm.dat` | 20-track lossless stereo PCM soundtrack | `e4ac97b24ffa46d0bf769e6d202b697625d7318bd8e2590ad7a8bf569d8759c5` |
 
-The original `Th07.exe` is not required: the port never executes it. Only these two asset archives are needed. Clean Japanese `Th07.dat` is automatically prioritized over fan-patched `th07e.dat` if both exist in the same folder.
+The original `Th07.exe` is not required: the port never executes it. Only these two asset archives are needed. Clean Japanese `Th07.dat` is automatically prioritized over fan-patched `th07e.dat` if both exist in the same folder. `th07 verify <DIR|ZIP>` reports the matching SHA-256 hashes and verifies all 20 tracks in `thbgm.fmt` against `Thbgm.dat`.
 
 ---
 
@@ -191,7 +193,7 @@ You do **not** need to install `cargo` or `gcc` directly onto your host system (
 
 ### Installing or running directly
 
-`install` accepts either a **folder (any directory tree)** or a **`.zip` archive**, validates `Th07.dat` and `Thbgm.dat`, and installs without root privileges:
+`install` accepts either a **folder (any directory tree)** or a **`.zip` archive**, validates `Th07.dat` and `Thbgm.dat` (including all 20 BGM tracks), and installs without root privileges (copying existing `Th07.cfg`/`Score.dat` only if the installed copies do not exist yet):
 
 - Binary: `~/.local/bin/th07`
 - Game data, saves (`score.dat`, `Th07.cfg`), and `replay/`: `~/.local/share/th07-rs/`
@@ -253,7 +255,7 @@ Safety and code-quality guarantees enforced across the crate (`Cargo.toml`, `src
 cargo clippy --all-targets -- -D warnings
 cargo clippy --no-default-features --all-targets -- -D warnings
 cargo audit
-cargo test                 # 143 unit tests + 5 byte-exact tests
+cargo test                 # 187 unit tests + 5 byte-exact tests
 cargo build --examples     # helper utilities in tools/
 ```
 

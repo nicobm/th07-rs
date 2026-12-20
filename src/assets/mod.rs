@@ -16,22 +16,18 @@ use crate::pbg4::Pbg4Archive;
 /// Canonical asset files for Touhou 07 v1.00b.
 pub const REQUIRED_DATA_ARCHIVE: &str = "Th07.dat";
 pub const REQUIRED_BGM_ARCHIVE: &str = "Thbgm.dat";
-pub const OPTIONAL_REFERENCE_EXE: &str = "Th07.exe";
 
 /// Official v1.00b Japanese SHA-256 checksums.
 pub const SHA256_TH07_DAT: &str =
     "5fe8d772191505bf208f966da8070ee0a9e0d0ee8567a8827ef3a362bcb0c287";
 pub const SHA256_THBGM_DAT: &str =
     "e4ac97b24ffa46d0bf769e6d202b697625d7318bd8e2590ad7a8bf569d8759c5";
-pub const SHA256_TH07_EXE: &str =
-    "35467eaf8dc7fc85f024f16fb2037255f151cefda33cf4867bc9122aaa2e80ca";
 
 #[derive(Clone, Debug)]
 pub struct AssetIndex {
     pub root: PathBuf,
     pub th07_dat: Option<PathBuf>,
     pub thbgm_dat: Option<PathBuf>,
-    pub th07_exe: Option<PathBuf>,
     loose_files: HashMap<String, PathBuf>,
 }
 
@@ -44,7 +40,6 @@ impl AssetIndex {
             root: root.clone(),
             th07_dat: None,
             thbgm_dat: None,
-            th07_exe: None,
             loose_files: HashMap::new(),
         };
         index.scan_dir(&root, 0);
@@ -73,8 +68,6 @@ impl AssetIndex {
                 self.th07_dat = Some(path.clone());
             } else if lower == "thbgm.dat" {
                 self.thbgm_dat = Some(path.clone());
-            } else if lower == "th07.exe" {
-                self.th07_exe = Some(path.clone());
             }
             self.loose_files.entry(lower).or_insert(path);
         }

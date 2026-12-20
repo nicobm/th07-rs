@@ -8,14 +8,13 @@ use std::process::ExitCode;
 
 fn print_usage() {
     println!(
-        "th07-rs — Pure-Rust port of 東方妖々夢 ～ Perfect Cherry Blossom (v1.00b)\n\
+        "th07-rs — Pure-Rust Wayland/Vulkan port of 東方妖々夢 ～ Perfect Cherry Blossom (v1.00b)\n\
          \n\
-         Usage:\n\
-           th07                         Launch game using installed/discovered assets\n\
-           th07 --assets <DIR>          Launch game using assets in <DIR>\n\
-           th07 verify <DIR|ZIP>        Verify Th07.dat / Thbgm.dat SHA-256 checksums\n\
-           th07 install <DIR|ZIP>       Install binary, assets, icon & desktop entry to ~/.local\n\
-           th07 --help                  Show this help"
+         USAGE:\n\
+           th07 [--assets <DIR>]              Launch the game\n\
+           th07 install <DIR_OR_ZIP>          Verify & install assets + .desktop to ~/.local\n\
+           th07 verify <DIR_OR_ZIP>           Check Th07.dat/Thbgm.dat hashes & BGM tracks\n\
+           th07 --help                        Show this help message"
     );
 }
 
