@@ -1,6 +1,14 @@
 //! Pure-Rust translation of Touhou 07's `BulletManager.cpp` lookup tables
 //! and hitbox classification rules (`some100/th07`).
 
+/// Official `g_BulletColorsArray[28]` (`BulletManager.cpp:74-79`).
+pub const BULLET_COLORS_ARRAY: [u32; 28] = [
+    0xFF00_0000, 0xFF30_3030, 0xFF60_6060, 0xFF50_0000, 0xFF90_0000, 0xFFFF_2020, 0xFF40_0040,
+    0xFF80_0080, 0xFFFF_30FF, 0xFF00_0050, 0xFF00_0090, 0xFF20_20FF, 0xFF20_3060, 0xFF30_4090,
+    0xFF30_80FF, 0xFF00_5000, 0xFF00_9000, 0xFF20_FF20, 0xFF20_6000, 0xFF40_9010, 0xFF80_FF20,
+    0xFF50_5000, 0xFF90_9000, 0xFFFF_FF20, 0xFF60_3000, 0xFF90_4010, 0xFFF0_8020, 0xFFFF_FFFF,
+];
+
 /// Official `g_DefaultBulletColors[28]` (`BulletManager.cpp:82-87`).
 pub const DEFAULT_BULLET_COLORS: [u32; 28] = [
     0xFFF0_F0F0,
@@ -100,6 +108,12 @@ pub fn bullet_hitbox_and_collision(bullet_type: BulletTypeId, sprite_height_px: 
     }
 }
 
+/// Returns the bullet color from `g_BulletColorsArray` for a color index (`0..=27`).
+#[must_use]
+pub fn bullet_color(color_idx: usize) -> u32 {
+    BULLET_COLORS_ARRAY[color_idx.min(BULLET_COLORS_ARRAY.len() - 1)]
+}
+
 /// Returns the default bullet sprite tint for a color index (`0..=27`).
 #[must_use]
 pub fn default_bullet_color(color_idx: usize) -> u32 {
@@ -126,6 +140,10 @@ mod tests {
 
     #[test]
     fn color_and_sprite_offset_tables_have_official_lengths() {
+        assert_eq!(BULLET_COLORS_ARRAY.len(), 28);
+        assert_eq!(bullet_color(0), 0xFF00_0000);
+        assert_eq!(bullet_color(5), 0xFFFF_2020);
+        assert_eq!(bullet_color(99), 0xFFFF_FFFF);
         assert_eq!(DEFAULT_BULLET_COLORS.len(), 28);
         assert_eq!(default_bullet_color(0), 0xFFF0_F0F0);
         assert_eq!(default_bullet_color(99), 0xFFFF_FFFF);

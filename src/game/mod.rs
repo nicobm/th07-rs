@@ -279,25 +279,33 @@ impl GameState {
         }
     }
 
+    /// Called when collecting a blue Point item with a precomputed score
+    /// (`ItemManager.cpp:251-324`), triggering TH07 point extends.
+    pub fn collect_point_item_with_score(&mut self, pts: u64) -> bool {
+        self.point_items += 1;
+        self.add_score(pts);
+
+        let mut extended = false;
+        while self.point_items >= self.next_extend_points {
+            if self.extend_from_points() {
+                extended = true;
+            }
+            self.extends_from_points += 1;
+            self.next_extend_points =
+                Self::next_extend_threshold(self.difficulty, self.extends_from_points);
+        }
+        extended
+    }
+
     /// Called when collecting a blue Point item; triggers TH07 point extends
     /// matching `ItemManager.cpp:288-314`.
     pub fn collect_point_item(&mut self, at_poc: bool) -> bool {
-        self.point_items += 1;
         let pts = if at_poc {
             (self.cherry_max as u64).max(10_000)
         } else {
             ((self.cherry_max as u64) / 2).max(5_000)
         };
-        self.add_score(pts);
-
-        if self.point_items >= self.next_extend_points {
-            let extended = self.extend_from_points();
-            self.extends_from_points += 1;
-            self.next_extend_points =
-                Self::next_extend_threshold(self.difficulty, self.extends_from_points);
-            return extended;
-        }
-        false
+        self.collect_point_item_with_score(pts)
     }
 
     /// Exact port of `GameManager::ExtendFromPoints` (`GameManager.cpp:96-115`).

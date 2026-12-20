@@ -5091,7 +5091,14 @@ impl CombatWorld {
                     ItemKind::Point => {
                         let subrank_gain = if item.y < PLAYFIELD_Y + 128.0 { 10 } else { 3 };
                         state.increase_subrank(subrank_gain);
-                        if state.collect_point_item(at_poc) {
+                        let pts = item_manager::point_item_score(
+                            item.y,
+                            poc_y,
+                            item.auto_collect,
+                            state.cherry,
+                            0,
+                        ) as u64;
+                        if state.collect_point_item_with_score(pts) {
                             if let Ok(snd) = global_sound().lock() {
                                 snd.play_sfx(sfx::EXTEND);
                             }
