@@ -201,9 +201,56 @@ impl Default for GameState {
 }
 
 impl GameState {
+    /// Exact initial Cherry / CherryMax setup from `GameManager::AddedCallback`
+    /// (`GameManager.cpp:568-633`), normalized so `globals->cherryStart == 0`.
+    #[must_use]
+    pub const fn initial_cherry_for_stage(
+        difficulty: Difficulty,
+        stage: i32,
+        practice: bool,
+    ) -> (i32, i32) {
+        let mut cherry_max = match difficulty {
+            Difficulty::Easy | Difficulty::Normal => 200_000,
+            Difficulty::Hard => 250_000,
+            Difficulty::Lunatic => 300_000,
+            Difficulty::Extra | Difficulty::Phantasm => 400_000,
+        };
+        let mut cherry = 0;
+        if practice {
+            match stage {
+                2 => cherry = cherry_max,
+                3 => {
+                    cherry_max += 50_000;
+                    cherry = cherry_max;
+                }
+                4 => {
+                    cherry_max += 100_000;
+                    cherry = cherry_max;
+                }
+                5 => {
+                    cherry_max += 150_000;
+                    cherry = cherry_max;
+                }
+                6 => {
+                    cherry_max += 200_000;
+                    cherry = cherry_max;
+                }
+                _ => {}
+            }
+        } else {
+            match difficulty {
+                Difficulty::Extra => cherry = 200_000,
+                Difficulty::Phantasm => cherry = 300_000,
+                _ => {}
+            }
+        }
+        (cherry, cherry_max)
+    }
+
     #[must_use]
     pub fn new(difficulty: Difficulty, shot_type: ShotType, stage: i32, practice: bool) -> Self {
         let initial_rank = RANK_ARRAY[difficulty as usize][0];
+        let (cherry, cherry_max) = Self::initial_cherry_for_stage(difficulty, stage, practice);
         Self {
             difficulty,
             shot_type,
@@ -216,7 +263,13 @@ impl GameState {
             num_retries: 0,
             lives: 2,
             bombs: shot_type.initial_bombs(),
-            power: if practice || stage >= 7 { 128 } else { 0 },
+            // `GameManager::AddedCallback`: practice stages 2-6 set power to
+            // 128; Extra/Phantasm also start fully powered.
+            power: if (practice && stage >= 2) || stage >= 7 {
+                128
+            } else {
+                0
+            },
             graze: 0,
             deaths: 0,
             bombs_used: 0,
@@ -226,8 +279,8 @@ impl GameState {
             point_items_stage: 0,
             extends_from_points: 0,
             next_extend_points: Self::next_extend_threshold(difficulty, 0),
-            cherry: 0,
-            cherry_max: 50_000,
+            cherry,
+            cherry_max,
             cherry_plus: 0,
             border_timer: 0,
             rank: initial_rank,
@@ -309,7 +362,10 @@ impl GameState {
     /// `cherryMax`.
     pub fn add_cherry(&mut self, amount: i32) {
         let old_cherry = self.cherry;
-        self.cherry = (self.cherry + amount).clamp(0, self.cherry_max);
+        self.cherry += amount;
+        if self.cherry > self.cherry_max {
+            self.cherry = self.cherry_max;
+        }
         if self.cherry >= self.cherry_max && old_cherry != self.cherry {
             self.pending_status_popup = Some((self.cherry, 3));
         }
@@ -318,7 +374,10 @@ impl GameState {
     /// Exact port of `GameManager::IncreaseCherry` (`GameManager.cpp:948-958`):
     /// no status popup is shown.
     pub fn increase_cherry(&mut self, amount: i32) {
-        self.cherry = (self.cherry + amount).clamp(0, self.cherry_max);
+        self.cherry += amount;
+        if self.cherry > self.cherry_max {
+            self.cherry = self.cherry_max;
+        }
     }
 
     /// Exact port of `GameManager::IncreaseCherryMax` (`GameManager.cpp:959-966`).
@@ -330,12 +389,17 @@ impl GameState {
     /// Returns `true` if Supernatural Border just activated on this call.
     pub fn add_cherry_plus(&mut self, amount: i32) -> bool {
         let old_cherry = self.cherry;
-        self.cherry = (self.cherry + amount).clamp(0, self.cherry_max);
+        self.cherry += amount;
+        if self.cherry > self.cherry_max {
+            self.cherry = self.cherry_max;
+        }
         let mut activated = false;
         if amount > 0 && self.border_timer == 0 {
-            self.cherry_plus = (self.cherry_plus + amount).clamp(0, CHERRY_PLUS_MAX);
+            self.cherry_plus += amount;
             if self.cherry_plus >= CHERRY_PLUS_MAX {
-                self.cherry_plus = 0;
+                // `GameManager.cpp:920-924`: clamp to cherryStart + 50000 and
+                // call `g_Player.ActivateBorder()`.
+                self.cherry_plus = CHERRY_PLUS_MAX;
                 self.border_timer = BORDER_DURATION_FRAMES;
                 activated = true;
             }
@@ -610,15 +674,48 @@ mod tests {
         assert_eq!(st.border_timer, 0);
         assert!(st.add_cherry_plus(1));
         assert_eq!(st.border_timer, 540);
-        assert_eq!(st.cherry_plus, 0);
+        assert_eq!(st.cherry_plus, 50_000);
         for _ in 0..539 {
             assert!(!st.tick_border());
         }
         assert!(st.tick_border());
-        assert_eq!(st.cherry_max, 60_000);
+        assert_eq!(st.cherry_max, 210_000);
         assert_eq!(st.cherry, 60_000);
         assert_eq!(st.score, 600_000);
         assert_eq!(st.cherry_plus, 0);
+    }
+
+    #[test]
+    fn initial_cherry_and_power_match_game_manager_added_callback() {
+        for (difficulty, max) in [
+            (Difficulty::Easy, 200_000),
+            (Difficulty::Normal, 200_000),
+            (Difficulty::Hard, 250_000),
+            (Difficulty::Lunatic, 300_000),
+        ] {
+            let st = GameState::new(difficulty, ShotType::ReimuA, 1, false);
+            assert_eq!((st.cherry, st.cherry_max), (0, max));
+            assert_eq!(st.power, 0);
+        }
+        let extra = GameState::new(Difficulty::Extra, ShotType::ReimuA, 7, false);
+        assert_eq!((extra.cherry, extra.cherry_max), (200_000, 400_000));
+        let phantasm = GameState::new(Difficulty::Phantasm, ShotType::ReimuA, 8, false);
+        assert_eq!((phantasm.cherry, phantasm.cherry_max), (300_000, 400_000));
+
+        let practice1 = GameState::new(Difficulty::Normal, ShotType::ReimuA, 1, true);
+        assert_eq!(practice1.power, 0, "practice stage 1 keeps 0 power");
+        assert_eq!((practice1.cherry, practice1.cherry_max), (0, 200_000));
+        let practice2 = GameState::new(Difficulty::Normal, ShotType::ReimuA, 2, true);
+        assert_eq!(practice2.power, 128);
+        assert_eq!((practice2.cherry, practice2.cherry_max), (200_000, 200_000));
+        let practice3 = GameState::new(Difficulty::Hard, ShotType::ReimuA, 3, true);
+        assert_eq!((practice3.cherry, practice3.cherry_max), (300_000, 300_000));
+        let practice4 = GameState::new(Difficulty::Hard, ShotType::ReimuA, 4, true);
+        assert_eq!((practice4.cherry, practice4.cherry_max), (350_000, 350_000));
+        let practice5 = GameState::new(Difficulty::Lunatic, ShotType::ReimuA, 5, true);
+        assert_eq!((practice5.cherry, practice5.cherry_max), (450_000, 450_000));
+        let practice6 = GameState::new(Difficulty::Lunatic, ShotType::ReimuA, 6, true);
+        assert_eq!((practice6.cherry, practice6.cherry_max), (500_000, 500_000));
     }
 
     #[test]
@@ -678,7 +775,7 @@ mod tests {
         assert!(!st.add_cherry_plus(12_000));
         assert_eq!(st.cherry, 12_000);
         assert_eq!(st.cherry_plus, 12_000);
-        st.add_cherry(100_000);
+        st.add_cherry(1_000_000);
         assert_eq!(st.cherry, st.cherry_max);
         st.increase_cherry_max(99_999_999);
         assert_eq!(st.cherry_max, 9_999_990);
