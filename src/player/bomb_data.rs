@@ -1422,14 +1422,14 @@ fn draw_vm(
     scale: Option<[f32; 2]>,
     rotation_z: Option<f32>,
 ) {
-    let mut vm = vm.clone();
-    if let Some(scale) = scale {
-        vm.scale = scale;
-    }
-    if let Some(rot) = rotation_z {
-        vm.rotation[2] = rot;
-    }
-    anm.draw_vm_screen_at(&vm, PLAYFIELD_X + local_x, PLAYFIELD_Y + local_y);
+    anm.draw_vm_screen_transformed(
+        vm,
+        PLAYFIELD_X + local_x,
+        PLAYFIELD_Y + local_y,
+        rotation_z.unwrap_or(vm.rotation[2]),
+        scale.unwrap_or(vm.scale),
+        vm.color,
+    );
 }
 
 /// `AnmManager::DrawNoRotation` at a playfield-local position.
@@ -1449,14 +1449,14 @@ fn draw_vm_screen_raw(
     rotation_z: Option<f32>,
     scale: Option<[f32; 2]>,
 ) {
-    let mut vm = vm.clone();
-    if let Some(scale) = scale {
-        vm.scale = scale;
-    }
-    if let Some(rot) = rotation_z {
-        vm.rotation[2] = rot;
-    }
-    anm.draw_vm_screen_at(&vm, x, y);
+    anm.draw_vm_screen_transformed(
+        vm,
+        x,
+        y,
+        rotation_z.unwrap_or(vm.rotation[2]),
+        scale.unwrap_or(vm.scale),
+        vm.color,
+    );
 }
 
 impl ActiveBombState {
@@ -1676,16 +1676,15 @@ impl ActiveBombState {
                     let old_alpha = (vm.color >> 24) & 0xff;
                     draw_vm(anm, vm, projectile.pos[0], projectile.pos[1], None, None);
                     for j in (3..32).step_by(4) {
-                        let mut trail = vm.clone();
                         let alpha = old_alpha - old_alpha * j as u32 / 32;
-                        trail.color = (alpha << 24) | (vm.color & 0x00ff_ffff);
-                        draw_vm(
-                            anm,
-                            &trail,
-                            projectile.pos_history[j][0],
-                            projectile.pos_history[j][1],
-                            None,
-                            None,
+                        let trail_color = (alpha << 24) | (vm.color & 0x00ff_ffff);
+                        anm.draw_vm_screen_transformed(
+                            vm,
+                            PLAYFIELD_X + projectile.pos_history[j][0],
+                            PLAYFIELD_Y + projectile.pos_history[j][1],
+                            vm.rotation[2],
+                            vm.scale,
+                            trail_color,
                         );
                     }
                 }

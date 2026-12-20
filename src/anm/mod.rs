@@ -1332,9 +1332,7 @@ impl AnmManager {
     /// Draws an `AnmVm` with an override ARGB tint (used by the HUD's
     /// distance/damage-tinted boss markers and border-active cherry gauge).
     pub fn draw_vm_colored(&self, vm: &AnmVm, color: u32) -> bool {
-        let mut copy = vm.clone();
-        copy.color = color;
-        self.draw_vm(&copy)
+        self.draw_vm_screen_transformed(vm, vm.pos[0], vm.pos[1], vm.rotation[2], vm.scale, color)
     }
 }
 

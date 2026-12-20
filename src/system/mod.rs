@@ -378,8 +378,14 @@ impl Supervisor {
         );
         self.game.stage = next;
         self.game.stage_frame = 0;
+        self.game.subrank = 0;
         self.game.graze_in_stage = 0;
         self.game.point_items_stage = 0;
+        // `GameManager::AddedCallback` NEXT_STAGE branch (`GameManager.cpp:669-672`):
+        // guiScore takes the current internal score and the roll diff resets.
+        let displayed = (self.game.score / 10).min(999_999_999) as u32;
+        self.game.gui_score = displayed;
+        self.game.gui_score_difference = 0;
         self.prev_game_input = 0;
         self.player.reset_stage_shots();
         self.player.active_bomb = None;
@@ -1211,10 +1217,27 @@ mod tests {
         });
         dlg.start(0);
         sup.dialogue = Some(dlg);
+        sup.game.subrank = 77;
+        sup.game.score = 12_340;
+        sup.game.gui_score = 1;
+        sup.game.gui_score_difference = 99;
+        sup.player.x = 50.0;
+        sup.player.y = 60.0;
+        sup.player.bomb_timer = 5;
+        sup.player.move_dir = 1;
+        sup.player.focused = true;
 
         sup.tick(0);
         assert_eq!(sup.state, SupervisorState::InGame);
         assert_eq!(sup.game.stage, 2);
+        assert_eq!(sup.game.subrank, 0);
+        assert_eq!(sup.game.gui_score, 1_234);
+        assert_eq!(sup.game.gui_score_difference, 0);
+        assert_eq!(sup.player.x, 224.0);
+        assert_eq!(sup.player.y, 400.0);
+        assert_eq!(sup.player.bomb_timer, 0);
+        assert_eq!(sup.player.move_dir, 0);
+        assert!(!sup.player.focused);
     }
 
     #[test]

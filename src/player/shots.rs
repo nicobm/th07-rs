@@ -783,11 +783,19 @@ impl Player {
         let mut any = false;
         for bullet in &self.bullets {
             if bullet.bullet_state == 1 {
-                let mut vm = bullet.vm.clone();
-                if vm.auto_rotate != 0 {
-                    vm.rotation[2] = reduce_angle_add(bullet.angle, ZUN_PI / 2.0);
-                }
-                if mgr.draw_vm_screen_at(&vm, bullet.x, bullet.y) {
+                let rot = if bullet.vm.auto_rotate != 0 {
+                    reduce_angle_add(bullet.angle, ZUN_PI / 2.0)
+                } else {
+                    bullet.vm.rotation[2]
+                };
+                if mgr.draw_vm_screen_transformed(
+                    &bullet.vm,
+                    bullet.x,
+                    bullet.y,
+                    rot,
+                    bullet.vm.scale,
+                    bullet.vm.color,
+                ) {
                     any = true;
                 }
                 if bullet.draw_callback == ShtDrawFunc::WithTrail {
@@ -801,12 +809,19 @@ impl Player {
                             if p[0] == -999.0 {
                                 break;
                             }
-                            let mut tvm = bullet.vm.clone();
                             let alpha = (orig_alpha as i32
                                 - orig_alpha as i32 * i as i32 / trail_len)
                                 .clamp(0, 255) as u32;
-                            tvm.color = (alpha << 24) | (bullet.vm.color & 0x00ff_ffff);
-                            if mgr.draw_vm_screen_at(&tvm, p[0], p[1]) {
+                            let trail_color =
+                                (alpha << 24) | (bullet.vm.color & 0x00ff_ffff);
+                            if mgr.draw_vm_screen_transformed(
+                                &bullet.vm,
+                                p[0],
+                                p[1],
+                                rot,
+                                bullet.vm.scale,
+                                trail_color,
+                            ) {
                                 any = true;
                             }
                         }
@@ -816,11 +831,19 @@ impl Player {
         }
         for bullet in &self.bullets {
             if bullet.bullet_state == 2 {
-                let mut vm = bullet.vm.clone();
-                if vm.auto_rotate != 0 {
-                    vm.rotation[2] = reduce_angle_add(bullet.angle, ZUN_PI / 2.0);
-                }
-                if mgr.draw_vm_screen_at(&vm, bullet.x, bullet.y) {
+                let rot = if bullet.vm.auto_rotate != 0 {
+                    reduce_angle_add(bullet.angle, ZUN_PI / 2.0)
+                } else {
+                    bullet.vm.rotation[2]
+                };
+                if mgr.draw_vm_screen_transformed(
+                    &bullet.vm,
+                    bullet.x,
+                    bullet.y,
+                    rot,
+                    bullet.vm.scale,
+                    bullet.vm.color,
+                ) {
                     any = true;
                 }
             }

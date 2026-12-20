@@ -260,6 +260,20 @@ impl Player {
     /// Resets per-stage shot/timer state, matching `Player::AddedCallback`'s
     /// fresh `PlayerBullet[96]` table and `fireBulletTimer = -1`.
     pub fn reset_stage_shots(&mut self) {
+        // `Player::RegisterChain` memsets the player and `Player::AddedCallback`
+        // re-centers it at `(384/2, 448-64)` in playfield-local coordinates.
+        self.x = PLAYFIELD_X + PLAYFIELD_W * 0.5;
+        self.y = PLAYFIELD_Y + PLAYFIELD_H - 64.0;
+        self.focused = false;
+        self.move_dir = 0;
+        self.anim_tick = 0;
+        self.bomb_timer = 0;
+        self.active_bomb = None;
+        self.is_bombing = false;
+        self.effective_framerate_multiplier = 1.0;
+        self.deathbomb_timer = 0;
+        self.pending_bomb_banner = None;
+        self.pending_end_bomb_banner = false;
         self.bullets.clear();
         self.fire_bullet_timer = -1;
         self.fire_bullet_prev = -999;
