@@ -43,12 +43,79 @@ pub struct PlayDataCounts {
     pub practice_count: u32,
 }
 
-#[derive(Clone, Debug, Default)]
+/// One `Catk` record (`ResultScreen.hpp:243-252`, 0x78 bytes).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpellcardStat {
     pub id: u16,
+    /// Decoded Shift-JIS name for display (`Catk.name[49]` raw bytes below).
     pub name: String,
-    pub captured: u16,
-    pub seen: u16,
+    pub raw_name: [u8; 49],
+    pub name_csum: u8,
+    pub high_score_per_shot: [u32; 7],
+    pub num_attempts_per_shot: [u16; 7],
+    pub num_successes_per_shot: [u16; 7],
+}
+
+impl Default for SpellcardStat {
+    fn default() -> Self {
+        Self {
+            id: 0,
+            name: String::new(),
+            raw_name: [0; 49],
+            name_csum: 0,
+            high_score_per_shot: [0; 7],
+            num_attempts_per_shot: [0; 7],
+            num_successes_per_shot: [0; 7],
+        }
+    }
+}
+
+impl SpellcardStat {
+    #[must_use]
+    pub const fn captured(&self) -> u16 {
+        self.num_successes_per_shot[6]
+    }
+
+    #[must_use]
+    pub const fn seen(&self) -> u16 {
+        self.num_attempts_per_shot[6]
+    }
+
+    fn recompute_checksum(&mut self) {
+        let mut csum: u32 = 0;
+        for &b in &self.raw_name {
+            if b == 0 {
+                break;
+            }
+            csum = csum.wrapping_add(u32::from(b));
+        }
+        for i in 0..7 {
+            csum = csum.wrapping_add(u32::from(self.num_successes_per_shot[i]));
+            csum = csum.wrapping_add(u32::from(self.num_attempts_per_shot[i]));
+            csum = csum.wrapping_add(self.high_score_per_shot[i]);
+        }
+        self.name_csum = csum as u8;
+    }
+
+    fn reset_if_bad_checksum(&mut self) {
+        let mut csum: u32 = 0;
+        for &b in &self.raw_name {
+            if b == 0 {
+                break;
+            }
+            csum = csum.wrapping_add(u32::from(b));
+        }
+        for i in 0..7 {
+            csum = csum.wrapping_add(u32::from(self.num_successes_per_shot[i]));
+            csum = csum.wrapping_add(u32::from(self.num_attempts_per_shot[i]));
+            csum = csum.wrapping_add(self.high_score_per_shot[i]);
+        }
+        if self.name_csum != csum as u8 {
+            self.num_successes_per_shot = [0; 7];
+            self.num_attempts_per_shot = [0; 7];
+            self.high_score_per_shot = [0; 7];
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -93,9 +160,16 @@ impl Default for ScoreData {
                 });
             }
         }
+        let mut spellcards = Vec::with_capacity(SPELLCARD_COUNT);
+        for id in 0..SPELLCARD_COUNT as u16 {
+            spellcards.push(SpellcardStat {
+                id,
+                ..SpellcardStat::default()
+            });
+        }
         Self {
             high_scores,
-            spellcards: Vec::new(),
+            spellcards,
             total_play_seconds: 0,
             total_runs: 0,
             total_hours: 0,
@@ -287,19 +361,46 @@ impl ScoreData {
                     data.player_name = name;
                     data.has_player_name = true;
                 }
-                b"CATK" if size >= 76 => {
-                    let id = u16::from_le_bytes([chunk[12], chunk[13]]);
-                    let seen = u16::from_le_bytes([chunk[14], chunk[15]]);
-                    let captured = u16::from_le_bytes([chunk[16], chunk[17]]);
-                    let name_slice = &chunk[18..size.min(68)];
-                    let end = name_slice.iter().position(|&b| b == 0).unwrap_or(name_slice.len());
-                    let name = crate::compat::shift_jis::decode_shift_jis(&name_slice[..end]);
-                    data.spellcards.push(SpellcardStat {
-                        id,
-                        name,
-                        captured,
-                        seen,
-                    });
+                b"CATK" if size >= 120 => {
+                    // `Catk` (`ResultScreen.hpp:243-252`): highScorePerShot[7]
+                    // at 0x0c, idx at 0x28, nameCsum at 0x2a, name[49] at
+                    // 0x2b, attempts[7] at 0x5c, successes[7] at 0x6a.
+                    let idx = u16::from_le_bytes([chunk[40], chunk[41]]);
+                    let idx_usize = idx as usize;
+                    if idx_usize < data.spellcards.len() {
+                        let mut high = [0u32; 7];
+                        for (j, slot) in high.iter_mut().enumerate() {
+                            let o = 12 + j * 4;
+                            *slot = u32::from_le_bytes([
+                                chunk[o],
+                                chunk[o + 1],
+                                chunk[o + 2],
+                                chunk[o + 3],
+                            ]);
+                        }
+                        let mut raw_name = [0u8; 49];
+                        raw_name.copy_from_slice(&chunk[43..92]);
+                        let end = raw_name.iter().position(|&b| b == 0).unwrap_or(49);
+                        let name =
+                            crate::compat::shift_jis::decode_shift_jis(&raw_name[..end]);
+                        let mut attempts = [0u16; 7];
+                        let mut successes = [0u16; 7];
+                        for j in 0..7 {
+                            let ao = 92 + j * 2;
+                            attempts[j] = u16::from_le_bytes([chunk[ao], chunk[ao + 1]]);
+                            let so = 106 + j * 2;
+                            successes[j] = u16::from_le_bytes([chunk[so], chunk[so + 1]]);
+                        }
+                        data.spellcards[idx_usize] = SpellcardStat {
+                            id: idx,
+                            name,
+                            raw_name,
+                            name_csum: chunk[42],
+                            high_score_per_shot: high,
+                            num_attempts_per_shot: attempts,
+                            num_successes_per_shot: successes,
+                        };
+                    }
                 }
                 b"PLST" if size >= 44 => {
                     data.total_hours = u32::from_le_bytes([chunk[12], chunk[13], chunk[14], chunk[15]]);
@@ -513,19 +614,77 @@ impl ScoreData {
         self.total_runs = self.play_data[6].play_count;
     }
 
-    pub fn record_spellcard(&mut self, id: u16, name: &str, captured: bool) {
-        if let Some(existing) = self.spellcards.iter_mut().find(|s| s.id == id) {
-            existing.seen = existing.seen.saturating_add(1);
-            if captured {
-                existing.captured = existing.captured.saturating_add(1);
+    /// `EclManager::BeginSpellcard` (`EclManager.cpp:713-755`): records an
+    /// attempt in the per-shot and total buckets after checking `nameCsum`.
+    pub fn begin_spellcard_attempt(
+        &mut self,
+        spellcard_idx: usize,
+        name: &str,
+        raw_name: &[u8],
+        shot_type: usize,
+    ) {
+        if spellcard_idx >= self.spellcards.len() {
+            return;
+        }
+        let entry = &mut self.spellcards[spellcard_idx];
+        entry.id = spellcard_idx as u16;
+        entry.name = name.to_owned();
+        entry.raw_name = [0; 49];
+        let n = raw_name.len().min(48);
+        entry.raw_name[..n].copy_from_slice(&raw_name[..n]);
+        entry.reset_if_bad_checksum();
+        if shot_type < 6 {
+            if entry.num_attempts_per_shot[shot_type] < 9999 {
+                entry.num_attempts_per_shot[shot_type] += 1;
             }
-        } else {
-            self.spellcards.push(SpellcardStat {
-                id,
-                name: name.to_owned(),
-                captured: u16::from(captured),
-                seen: 1,
-            });
+            if entry.num_attempts_per_shot[6] < 9999 {
+                entry.num_attempts_per_shot[6] += 1;
+            }
+        }
+        entry.recompute_checksum();
+    }
+
+    /// `EclManager::EndSpellcard` (`EclManager.cpp:789-838`): records a
+    /// successful capture and its best score per shot type/total.
+    pub fn complete_spellcard_capture(
+        &mut self,
+        spellcard_idx: usize,
+        score: i32,
+        shot_type: usize,
+    ) {
+        if spellcard_idx >= self.spellcards.len() {
+            return;
+        }
+        let entry = &mut self.spellcards[spellcard_idx];
+        entry.reset_if_bad_checksum();
+        let score_u32 = score.max(0) as u32;
+        if shot_type < 6 {
+            if entry.high_score_per_shot[shot_type] < score_u32 {
+                entry.high_score_per_shot[shot_type] = score_u32;
+            }
+            if entry.high_score_per_shot[6] < score_u32 {
+                entry.high_score_per_shot[6] = score_u32;
+            }
+            if entry.num_successes_per_shot[shot_type] < 9999 {
+                entry.num_successes_per_shot[shot_type] += 1;
+            }
+            if entry.num_successes_per_shot[6] < 9999 {
+                entry.num_successes_per_shot[6] += 1;
+            }
+        }
+        entry.recompute_checksum();
+    }
+
+    /// Compatibility helper used by tests/tools to record a spellcard capture.
+    pub fn record_spellcard(&mut self, id: u16, name: &str, captured: bool) {
+        let idx = id as usize;
+        if idx >= self.spellcards.len() {
+            return;
+        }
+        let raw: Vec<u8> = name.as_bytes().iter().take(48).copied().collect();
+        self.begin_spellcard_attempt(idx, name, &raw, 6);
+        if captured {
+            self.complete_spellcard_capture(idx, 0, 6);
         }
     }
 
@@ -552,6 +711,27 @@ impl ScoreData {
             let dlen = db.len().min(5);
             chunk[32..32 + dlen].copy_from_slice(&db[..dlen]);
             chunk[38] = hs.num_retries as u8;
+            plain.extend_from_slice(&chunk);
+        }
+
+        for stat in &self.spellcards {
+            let mut chunk = [0u8; 120];
+            chunk[0..4].copy_from_slice(b"CATK");
+            chunk[4..6].copy_from_slice(&120u16.to_le_bytes());
+            chunk[6..8].copy_from_slice(&120u16.to_le_bytes());
+            chunk[8] = 1;
+            for (j, &value) in stat.high_score_per_shot.iter().enumerate() {
+                chunk[12 + j * 4..12 + j * 4 + 4].copy_from_slice(&value.to_le_bytes());
+            }
+            chunk[40..42].copy_from_slice(&stat.id.to_le_bytes());
+            chunk[42] = stat.name_csum;
+            chunk[43..92].copy_from_slice(&stat.raw_name);
+            for j in 0..7 {
+                let ao = 92 + j * 2;
+                chunk[ao..ao + 2].copy_from_slice(&stat.num_attempts_per_shot[j].to_le_bytes());
+                let so = 106 + j * 2;
+                chunk[so..so + 2].copy_from_slice(&stat.num_successes_per_shot[j].to_le_bytes());
+            }
             plain.extend_from_slice(&chunk);
         }
 
@@ -818,5 +998,42 @@ mod tests {
         assert_eq!(parsed.play_data[1], sc.play_data[1]);
         assert_eq!(parsed.play_data[6], sc.play_data[6]);
         assert_eq!(parsed.total_runs, 3);
+    }
+
+    #[test]
+    fn catk_attempts_captures_checksum_and_roundtrip_match_cpp() {
+        let mut sc = ScoreData::default();
+        sc.begin_spellcard_attempt(3, "ABC", b"ABC", 0);
+        let stat = &sc.spellcards[3];
+        assert_eq!(stat.num_attempts_per_shot[0], 1);
+        assert_eq!(stat.num_attempts_per_shot[6], 1);
+        assert_eq!(stat.num_successes_per_shot[0], 0);
+        assert_ne!(stat.name_csum, 0);
+        sc.complete_spellcard_capture(3, 1_234_560, 0);
+        let stat = &sc.spellcards[3];
+        assert_eq!(stat.num_successes_per_shot[0], 1);
+        assert_eq!(stat.num_successes_per_shot[6], 1);
+        assert_eq!(stat.high_score_per_shot[0], 1_234_560);
+        assert_eq!(stat.high_score_per_shot[6], 1_234_560);
+        let bytes = sc.to_bytes();
+        let loaded = ScoreData::parse(&bytes).expect("valid score.dat");
+        let loaded_stat = &loaded.spellcards[3];
+        assert_eq!(loaded_stat.id, 3);
+        assert_eq!(loaded_stat.name, "ABC");
+        assert_eq!(loaded_stat.num_attempts_per_shot[0], 1);
+        assert_eq!(loaded_stat.num_successes_per_shot[6], 1);
+        assert_eq!(loaded_stat.high_score_per_shot[0], 1_234_560);
+        assert_eq!(loaded_stat.name_csum, stat.name_csum);
+
+        // Corrupt checksum: the next attempt resets all counters first.
+        let mut sc = loaded;
+        sc.spellcards[3].name_csum ^= 0xff;
+        sc.begin_spellcard_attempt(3, "ABC", b"ABC", 1);
+        let stat = &sc.spellcards[3];
+        assert_eq!(stat.num_attempts_per_shot[0], 0);
+        assert_eq!(stat.num_attempts_per_shot[1], 1);
+        assert_eq!(stat.num_attempts_per_shot[6], 1);
+        assert_eq!(stat.num_successes_per_shot[6], 0);
+        assert_eq!(stat.high_score_per_shot[0], 0);
     }
 }

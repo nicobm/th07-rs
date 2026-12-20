@@ -856,6 +856,11 @@ pub struct CombatWorld {
     pub pending_gui_spellcard_bonus: Option<i32>,
     /// Deferred `AsciiManager::SetBossMarkerInterrupt(idx, interrupt)`.
     pub pending_boss_marker_interrupt: Option<(i32, i32)>,
+    /// Deferred `EclManager::BeginSpellcard` CATK attempt: `(idx, display
+    /// name, raw Shift-JIS bytes)`.
+    pub pending_spellcard_begin: Option<(usize, String, Vec<u8>)>,
+    /// Deferred `EclManager::EndSpellcard` CATK capture: `(idx, bonus score)`.
+    pub pending_spellcard_capture: Option<(usize, i32)>,
 }
 
 /// Deferred `ECL_SPAWN_ENEMY_*` (92/93) spawn: sub id, screen position,
@@ -874,6 +879,7 @@ struct SpellcardEndInfo {
 
 #[derive(Default)]
 struct EclStepOutputs {
+    spellcard_begin: Option<(usize, String, Vec<u8>)>,
     spellcard_end: Option<SpellcardEndInfo>,
     boss_present: Option<bool>,
     boss_marker_interrupt: Option<(i32, i32)>,
@@ -984,6 +990,8 @@ impl CombatWorld {
             pending_gui_bonus_score: None,
             pending_gui_spellcard_bonus: None,
             pending_boss_marker_interrupt: None,
+            pending_spellcard_begin: None,
+            pending_spellcard_capture: None,
         }
     }
 
@@ -4837,7 +4845,7 @@ impl CombatWorld {
                     // name starts at `&instr->args[1]` (byte offset 4), up to 48
                     // bytes, XOR-obfuscated with `0xaa` and encoded in Shift-JIS.
                     let (_, default_spell, _) = Self::stage_boss_info(state.stage);
-                    let name = if ins.args.len() > 4 {
+                    let (name, raw_name) = if ins.args.len() > 4 {
                         let max_end = ins.args.len().min(4 + 48);
                         let mut decoded_bytes = Vec::with_capacity(max_end - 4);
                         for &b in &ins.args[4..max_end] {
@@ -4848,19 +4856,21 @@ impl CombatWorld {
                             decoded_bytes.push(c);
                         }
                         let decoded = crate::compat::shift_jis::decode_shift_jis(&decoded_bytes);
-                        if decoded.is_empty() {
+                        let display = if decoded.is_empty() {
                             default_spell.to_owned()
                         } else {
                             decoded
-                        }
+                        };
+                        (display, decoded_bytes)
                     } else {
-                        default_spell.to_owned()
+                        (default_spell.to_owned(), Vec::new())
                     };
-                    e.spellcard = Some(name);
+                    e.spellcard = Some(name.clone());
                     // `EclManager::BeginSpellcard`: reset the spellcard capture
                     // bookkeeping (the original reads the index from the high
                     // 16 bits of args[0]).
                     let spellcard_idx = ((ins.arg_i32(0) as u32 >> 16) & 0xffff) as usize;
+                    out.spellcard_begin = Some((spellcard_idx, name, raw_name));
                     let capture_score =
                         SPELLCARD_SCORES.get(spellcard_idx).copied().unwrap_or(0) as i32;
                     let drain_divisor = (e.timer_cb_threshold / 60 + 10).max(1);
@@ -5771,6 +5781,9 @@ impl CombatWorld {
         }
         self.update_screen_effects();
 
+        if let Some(begin) = out.spellcard_begin.take() {
+            self.pending_spellcard_begin = Some(begin);
+        }
         if let Some(info) = out.spellcard_end.take() {
             // `EclManager::EndSpellcard` (`EclManager.cpp:760-846`).
             if !info.failed {
@@ -5785,9 +5798,11 @@ impl CombatWorld {
                     self.pending_gui_spellcard_bonus = Some(capture_bonus);
                     state.add_score(capture_bonus.max(0) as u64);
                     state.spell_cards_captured += 1;
+                    self.pending_spellcard_capture =
+                        Some((info.spellcard_idx, capture_bonus.max(0)));
                 }
             }
-            let _ = (info.spellcard_idx, info.name);
+            let _ = info.name;
         }
         if let Some(spawn_items) = out.clear_bullets {
             if spawn_items {
@@ -9168,6 +9183,11 @@ mod tests {
             assert_eq!(g.spellcard_timer, 1);
         }
         assert!(world.enemies[0].spellcard.is_some());
+        let (event_idx, _event_name, _raw_name) = world
+            .pending_spellcard_begin
+            .take()
+            .expect("BeginSpellcard CATK event");
+        assert_eq!(event_idx, 0);
 
         // One more frame: 2,000,000 - 100,000 / 60 = 1,998,333 -> rounded to
         // the nearest lower multiple of 10 => 1,998,330.
@@ -9213,6 +9233,7 @@ mod tests {
         assert_eq!(world.pending_popups[0].value, 2000);
         assert_eq!(world.pending_gui_bonus_score, Some(2000));
         assert_eq!(world.pending_gui_spellcard_bonus, Some(2_000_000));
+        assert_eq!(world.pending_spellcard_capture, Some((0, 2_000_000)));
     }
 
     #[test]

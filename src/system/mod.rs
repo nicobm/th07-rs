@@ -479,9 +479,13 @@ impl Supervisor {
                     let mut popup_requests = Vec::new();
                     let mut framerate_multiplier = 1.0;
                     let mut boss_marker_updates = Vec::new();
+                    let mut pending_spellcard_begin = None;
+                    let mut pending_spellcard_capture = None;
                     if let Some(combat) = &mut self.combat {
                         game_over = combat.update(&mut self.player, &mut self.game, bomb, msg_wait);
                         popup_requests = std::mem::take(&mut combat.pending_popups);
+                        pending_spellcard_begin = combat.pending_spellcard_begin.take();
+                        pending_spellcard_capture = combat.pending_spellcard_capture.take();
                         framerate_multiplier = combat.effective_framerate_multiplier;
                         for e in &combat.enemies {
                             if e.active && e.is_boss && (0..4).contains(&e.boss_id) {
@@ -500,6 +504,20 @@ impl Supervisor {
                         }
                         if combat.stage_cleared && combat.clear_timer == 0 {
                             stage_done = true;
+                        }
+                    }
+                    if !self.replay.is_playing() {
+                        let shot_idx = self.game.shot_type as usize;
+                        if let Some((idx, name, raw_name)) = pending_spellcard_begin {
+                            self.scores.begin_spellcard_attempt(
+                                idx,
+                                &name,
+                                &raw_name,
+                                shot_idx,
+                            );
+                        }
+                        if let Some((idx, score)) = pending_spellcard_capture {
+                            self.scores.complete_spellcard_capture(idx, score, shot_idx);
                         }
                     }
                     for request in popup_requests {

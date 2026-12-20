@@ -199,12 +199,15 @@ impl ResultScreen {
         self.is_clearing_replay_name = scores.has_player_name;
         self.cur_name = name_to_bytes(&scores.player_name);
         self.replay_name = self.cur_name;
-        let captured = scores
-            .spellcards
-            .iter()
-            .filter(|s| s.captured > 0)
-            .count() as i32;
-        self.spells_captured_per_shot = [captured; 7];
+        let mut spells_captured_per_shot = [0i32; 7];
+        for (i, slot) in spells_captured_per_shot.iter_mut().enumerate() {
+            *slot = scores
+                .spellcards
+                .iter()
+                .filter(|s| s.num_successes_per_shot[i] != 0)
+                .count() as i32;
+        }
+        self.spells_captured_per_shot = spells_captured_per_shot;
         self.replays = std::array::from_fn(|_| None);
         self.default_date = current_mmdd();
         self.default_score = 0;
@@ -1181,9 +1184,11 @@ impl ResultScreen {
                 .iter()
                 .find(|s| s.id as usize == spell_idx);
             let (name, ratio, color) = if let Some(stat) = stat {
-                let color = if stat.seen == 0 {
+                let attempts = stat.num_attempts_per_shot[page];
+                let successes = stat.num_successes_per_shot[page];
+                let color = if attempts == 0 {
                     0xc0c0_c0ff
-                } else if stat.captured == 0 {
+                } else if successes == 0 {
                     0xffc0_a0a0
                 } else {
                     0xfff0_f0ff
@@ -1194,7 +1199,11 @@ impl ResultScreen {
                     } else {
                         stat.name.clone()
                     },
-                    format!("{:3}/{:3}", stat.captured, stat.seen),
+                    if attempts == 0 {
+                        "---/---".to_owned()
+                    } else {
+                        format!("{successes:3}/{attempts:3}")
+                    },
                     color,
                 )
             } else {
