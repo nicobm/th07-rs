@@ -111,9 +111,21 @@ const EFF: u32 = 0x2dc;
 const STAGE_BG: u32 = 0x300;
 
 const fn etama(id: u32, update: UpdateKind, init: InitKind) -> EffectTypeInfo {
+    // `etama.anm` packs its 4 entries sequentially into `all_scripts`
+    // (25, 38, 1, 1), whereas TH07 global IDs leave gaps between
+    // `ANM_OFFSET_BULLETS_{0,1,2,3}` (`0x200`, `0x2a8`, `0x2da`, `0x2db`).
+    let script = if id >= 0x2db {
+        25 + 38 + 1 + (id - 0x2db)
+    } else if id >= 0x2da {
+        25 + 38 + (id - 0x2da)
+    } else if id >= 0x2a8 {
+        25 + (id - 0x2a8)
+    } else {
+        id - ETAMA
+    };
     EffectTypeInfo {
         anm: AnmSource::Etama,
-        script: id - ETAMA,
+        script,
         update,
         init,
     }
@@ -1043,20 +1055,22 @@ mod tests {
     #[test]
     fn mapping_uses_file_local_script_ids() {
         assert_eq!(EFFECT_MAPPING[0].anm, AnmSource::Etama);
-        assert_eq!(EFFECT_MAPPING[0].script, 0x2ab - 0x200);
+        assert_eq!(EFFECT_MAPPING[0].script, 25 + 3);
+        assert_eq!(EFFECT_MAPPING[13].script, 25 + 20);
         assert_eq!(EFFECT_MAPPING[16].anm, AnmSource::Eff);
         assert_eq!(EFFECT_MAPPING[16].script, 0);
         assert_eq!(EFFECT_MAPPING[23].anm, AnmSource::StageBg);
         assert_eq!(EFFECT_MAPPING[23].script, 4);
-        assert_eq!(EFFECT_MAPPING[25].script, 0x2da - 0x200);
+        assert_eq!(EFFECT_MAPPING[25].script, 25 + 38);
+        assert_eq!(EFFECT_MAPPING[28].script, 25 + 38 + 1);
         assert_eq!(EFFECT_MAPPING[3].update, UpdateKind::Physics);
         assert_eq!(EFFECT_MAPPING[3].init, InitKind::DeceleratingBurst);
     }
 
     #[test]
     fn spawn_initialises_physics_and_fills_the_pool() {
-        // etama script 0xae (global 0x2ae) = sprite 1 then ANM_STOP.
-        let mgr = manager_with_etama(vec![(0xae, vec![instr(3, 0, &[1]), instr(20, 0, &[])])]);
+        // etama script 31 (global 0x2ae = ANM_OFFSET_BULLETS_1 + 6) = sprite 1 then ANM_STOP.
+        let mgr = manager_with_etama(vec![(31, vec![instr(3, 0, &[1]), instr(20, 0, &[])])]);
         let mut fx = EffectManager::new();
         fx.reset_for_stage(1);
         let slot = fx
@@ -1084,7 +1098,7 @@ mod tests {
 
     #[test]
     fn special_effects_use_the_fixed_bank() {
-        let mgr = manager_with_etama(vec![(0xda, vec![instr(3, 0, &[1]), instr(20, 0, &[])])]);
+        let mgr = manager_with_etama(vec![(63, vec![instr(3, 0, &[1]), instr(20, 0, &[])])]);
         let mut fx = EffectManager::new();
         fx.reset_for_stage(1);
         let slot = fx
@@ -1098,7 +1112,7 @@ mod tests {
 
     #[test]
     fn exited_script_retires_the_effect() {
-        let mgr = manager_with_etama(vec![(0xae, vec![instr(3, 0, &[1]), instr(2, 0, &[])])]);
+        let mgr = manager_with_etama(vec![(31, vec![instr(3, 0, &[1]), instr(2, 0, &[])])]);
         let mut fx = EffectManager::new();
         fx.reset_for_stage(1);
         let slot = fx
@@ -1111,7 +1125,7 @@ mod tests {
 
     #[test]
     fn pool_exhaustion_returns_none() {
-        let mgr = manager_with_etama(vec![(0xae, vec![instr(3, 0, &[1]), instr(20, 0, &[])])]);
+        let mgr = manager_with_etama(vec![(31, vec![instr(3, 0, &[1]), instr(20, 0, &[])])]);
         let mut fx = EffectManager::new();
         fx.reset_for_stage(1);
         for _ in 0..MAX_NORMAL_EFFECTS {
