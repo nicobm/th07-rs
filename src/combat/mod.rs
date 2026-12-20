@@ -777,6 +777,9 @@ pub struct Enemy {
     pub is_boss: bool,
     /// `Enemy::mirror` (`EnemyManager.cpp`): mirrors horizontal movement when true.
     pub mirror: bool,
+    /// `Enemy::disableMovement` (`EnemyManager.cpp:672`): set by EX 0
+    /// (`ExInsSetPosToBoss`) and never cleared until respawn.
+    pub disable_movement: bool,
     pub name: &'static str,
     pub spellcard: Option<String>,
     pub timer: i32,
@@ -1317,6 +1320,7 @@ impl CombatWorld {
             score_value,
             is_boss: false,
             mirror: false,
+            disable_movement: false,
             name: "Fairy",
             spellcard: None,
             timer: 0,
@@ -3089,7 +3093,7 @@ impl CombatWorld {
                     e.vx = bvx;
                     e.vy = bvy;
                     e.angle = bang;
-                    e.move_mode = MoveMode::Axis;
+                    e.disable_movement = true;
                 }
             }
             1 => self.ex_alice_curve(enemy_idx, args[1], lunatic),
@@ -3153,14 +3157,13 @@ impl CombatWorld {
         }
     }
 
-    /// `g_EnemyManager.bosses[idx]`: the `idx`-th live boss, in spawn order.
+    /// `g_EnemyManager.bosses[idx]`: indexed by `Enemy::bossId`, not by
+    /// spawn order (`EnemyManager.cpp:349,545`; `EclManager.cpp:1514`).
     fn nth_boss_index(&self, idx: usize) -> Option<usize> {
+        let boss_id = i32::try_from(idx).ok()?;
         self.enemies
             .iter()
-            .enumerate()
-            .filter(|(_, e)| e.is_boss && e.active)
-            .nth(idx)
-            .map(|(i, _)| i)
+            .position(|e| e.is_boss && e.active && e.boss_id == boss_id)
     }
 
     /// `ExInsAliceCurveBullets` (EX 1): slow every live bullet of the selected
@@ -5906,15 +5909,21 @@ impl CombatWorld {
                 Self::update_enemy_effects(e);
                 let prev_x = e.x;
                 let prev_y = e.y;
-                // `Enemy::Move()` (`EnemyManager.hpp:75-93`) scales all enemy
-                // motion by `g_Supervisor.effectiveFramerateMultiplier`.
-                if e.mirror && e.move_mode != MoveMode::Interp {
-                    e.x -= e.vx * enemy_framerate_mul;
-                } else {
-                    e.x += e.vx * enemy_framerate_mul;
+                // `EnemyManager.cpp:672-681`: `Enemy::Move`/ClampPos (and the
+                // attached specialEffect movement) are skipped entirely when
+                // `disableMovement` is set by EX 0, while trail history still
+                // records the stationary position below.
+                if !e.disable_movement {
+                    // `Enemy::Move()` (`EnemyManager.hpp:75-93`) scales all
+                    // enemy motion by `g_Supervisor.effectiveFramerateMultiplier`.
+                    if e.mirror && e.move_mode != MoveMode::Interp {
+                        e.x -= e.vx * enemy_framerate_mul;
+                    } else {
+                        e.x += e.vx * enemy_framerate_mul;
+                    }
+                    e.y += e.vy * enemy_framerate_mul;
+                    Self::clamp_pos(e);
                 }
-                e.y += e.vy * enemy_framerate_mul;
-                Self::clamp_pos(e);
                 e.delta_pos = [e.x - prev_x, e.y - prev_y, 0.0];
                 if e.trail_flags != 0 && e.trail_count > 0 {
                     let count = e.trail_count as usize;
@@ -8269,6 +8278,36 @@ mod tests {
         assert_eq!(world.enemies[0].vx, 1.5);
         assert_eq!(world.enemies[0].vy, -0.5);
         assert_eq!(world.enemies[0].angle, 2.0);
+        assert!(world.enemies[0].disable_movement);
+        let frozen = (world.enemies[0].x, world.enemies[0].y);
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!((world.enemies[0].x, world.enemies[0].y), frozen);
+    }
+
+    #[test]
+    fn ex_pos_to_boss_indexes_by_boss_id_not_spawn_order() {
+        let mut world = world_with_subs(vec![
+            vec![ins(121, 0, 0, &[0, 2])],
+            vec![],
+            vec![],
+        ]);
+        let caster = enemy_running(0);
+        let mut boss0 = enemy_running(1);
+        boss0.is_boss = true;
+        boss0.boss_id = 0;
+        boss0.x = PLAYFIELD_X + 50.0;
+        let mut boss2 = enemy_running(2);
+        boss2.is_boss = true;
+        boss2.boss_id = 2;
+        boss2.x = PLAYFIELD_X + 250.0;
+        world.enemies.push(caster);
+        world.enemies.push(boss0);
+        world.enemies.push(boss2);
+        let mut player = Player::new(ShotType::ReimuA);
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(world.enemies[0].x, world.enemies[2].x);
+        assert_ne!(world.enemies[0].x, world.enemies[1].x);
     }
 
     #[test]

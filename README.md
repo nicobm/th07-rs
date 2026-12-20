@@ -76,7 +76,7 @@ It preserves:
 | Player bombs (`BombData.cpp`) | All 12 `BombReimuA/B`, `BombMarisaA/B`, `BombSakuyaA/B` (unfocused/focused) calc + draw paths with projectile arrays, damage regions, cancel regions, `SpawnBombInvulnEffect` (effect 25), cherry drain, screen shakes, `StopBulletMovement` (Sakuya B), per-bomb sounds/effects, 128-slot `PlayerBombProjectile` state, `effectiveFramerateMultiplier` scaling, and the separate `Player::isBombing` / `bombInfo.isInUse` flags (Sakuya B focused clears `isBombing`, affecting point-bullet rewards) | Substantial |
 | Effects | `EffectManager` pool (400 normal + 8 special slots, 34-type `g_EffectMapping`), burst/gather/orbit/weather physics with `effectiveFramerateMultiplier` init scaling, camera- and player-following effects, ECL opcodes 100/117/118/140/149, spell ring (90/91), `ModifyEffect1eAcceleration`, playfield `ScreenEffect` shake & pulse overlays, and camera-projected 3D weather billboards (layer 1) | Complete |
 | Enemy trails | `ECL_SET_TRAIL` (138): 96-node position/velocity/angle history, history-keeping OOB despawn, trail hitboxes every 6th node with `flags & 2` taper and `flags & 16` head-hide, repeated-sprite ghost trails (`flags & 8 == 0`) and tapered triangle-strip ribbons (`flags & 8`), plus enemy primary/sub-VM `offset`, `anchor`, `autoRotate` and color2 rendering | Complete |
-| EX instructions (`EnemyEclInstr.cpp`) | Complete 24-entry table (`0..=23`) with `ECL_RUN_EX_INS` (121) / `ECL_SET_EX_INS` (122) dispatch: boss sync, Alice curve & split patterns, Prismriver laser reflections & along-laser shots, Youmu slow-motion game speed / spellcard-background VM interrupts / curve / redirect, Yuyuko butterfly count / transform / enemy spawn / Resurrection Butterfly BGM, screen flash/shake, and Ran/Yukari dir-change emitters | Complete |
+| EX instructions (`EnemyEclInstr.cpp`) | Complete 24-entry table (`0..=23`) with `ECL_RUN_EX_INS` (121) / `ECL_SET_EX_INS` (122) dispatch: boss sync (including `disableMovement` and `bosses[bossId]` lookup), Alice curve & split patterns, Prismriver laser reflections & along-laser shots, Youmu slow-motion game speed / spellcard-background VM interrupts / curve / redirect, Yuyuko butterfly count / transform / enemy spawn / Resurrection Butterfly BGM, screen flash/shake, and Ran/Yukari dir-change emitters | Complete |
 | Replays, `score.dat` & endings | Byte-exact `T7RP` replay format (`ReplayHeader`/`ReplayData`/stage blocks, obfuscation, checksum, LZSS), live per-stage recording with the decomp’s swapped `frameNum`=raw input / `inputKey`=`replayEventFlags` layout, all event-flag sources (bomb/hit/death/border/enemy/item/pause), full stage snapshot fields, 30-frame FPS samples, `replay/th7_XX.rpy` save-slot writer, deterministic playback from the Replay menu, full official `TH7K` score data (`Hscr`/`Lsnm`/`Catk`/`Clrd`/`Pscr`/`Plst`), Extra/Phantasm unlock evaluation, practice high-score/play-count persistence and stage unlock gating, and ending screens | Complete |
 
 ---
@@ -267,7 +267,7 @@ Safety and code-quality guarantees enforced across the crate (`Cargo.toml`, `src
 cargo clippy --all-targets -- -D warnings
 cargo clippy --no-default-features --all-targets -- -D warnings
 cargo audit
-cargo test                 # 279 unit tests + 5 byte-exact tests
+cargo test                 # 280 unit tests + 5 byte-exact tests
 cargo build --examples     # helper utilities in tools/
 ```
 
