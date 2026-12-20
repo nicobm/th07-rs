@@ -52,6 +52,12 @@ pub struct Player {
     pub invuln_timer: i32,
     pub bomb_timer: i32,
     pub active_bomb: Option<ActiveBombState>,
+    /// `Player::isBombing` (`Player.hpp:245`): true for normal bombs, cleared
+    /// by Sakuya B focused (`BombSakuyaBCalcFocus`) even while `bombInfo.isInUse`.
+    pub is_bombing: bool,
+    /// `g_Supervisor.effectiveFramerateMultiplier` sampled before
+    /// `Player::OnUpdate` (C++ Player chain priority 8 runs before EnemyManager 10).
+    pub effective_framerate_multiplier: f32,
     pub deathbomb_timer: i32,
     pub anm_key: String,
     pub player_state: PlayerState,
@@ -175,6 +181,8 @@ impl Player {
             invuln_timer: 120,
             bomb_timer: 0,
             active_bomb: None,
+            is_bombing: false,
+            effective_framerate_multiplier: 1.0,
             deathbomb_timer: 0,
             anm_key,
             player_state: PlayerState::Spawning,
@@ -302,8 +310,9 @@ impl Player {
         matches!(self.player_state, PlayerState::Alive | PlayerState::Border)
     }
 
+    /// `g_Player.bombInfo.isInUse` equivalent (distinct from `isBombing`).
     #[must_use]
-    pub fn is_bombing(&self) -> bool {
+    pub fn is_bomb_in_use(&self) -> bool {
         self.active_bomb.is_some() || self.bomb_timer > 0
     }
 
@@ -461,8 +470,9 @@ impl Player {
         let bomb_pressed =
             (input & button::TH_BUTTON_BOMB) != 0 && (prev_input & button::TH_BUTTON_BOMB) == 0;
 
-        if self.border_state != BorderState::None && !self.is_bombing() && bomb_pressed {
+        if self.border_state != BorderState::None && !self.is_bomb_in_use() && bomb_pressed {
             self.break_border(state, true);
+            self.is_bombing = false;
             return false;
         }
 
@@ -483,6 +493,7 @@ impl Player {
             }
         } else {
             self.bomb_timer = 0;
+            self.is_bombing = false;
             if bomb_pressed
                 && self.respawn_timer != 0
                 && state.bombs > 0
@@ -491,6 +502,7 @@ impl Player {
                 state.replay_event_flags |= crate::replay::replay_event::BOMB_USED;
                 state.bombs_used += 1;
                 state.bombs -= 1;
+                self.is_bombing = true;
                 state.decrease_subrank(200);
                 let mut bomb = ActiveBombState::start(
                     state.shot_type,

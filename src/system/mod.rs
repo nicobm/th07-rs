@@ -346,6 +346,8 @@ impl Supervisor {
         self.player.reset_stage_shots();
         self.player.active_bomb = None;
         self.player.bomb_timer = 0;
+        self.player.is_bombing = false;
+        self.player.effective_framerate_multiplier = 1.0;
         self.stage = Some(Stage::load(next));
         Self::reset_stage_effects(next);
         let combat = CombatWorld::new(next);
@@ -475,6 +477,10 @@ impl Supervisor {
                     let bomb = if dialogue_active {
                         false
                     } else {
+                        self.player.effective_framerate_multiplier = self
+                            .combat
+                            .as_ref()
+                            .map_or(1.0, |c| c.effective_framerate_multiplier);
                         self.player
                             .update(game_input, self.prev_game_input, &mut self.game)
                     };

@@ -2738,7 +2738,7 @@ impl CombatWorld {
         ecl_globals: &EclGlobalsHandle,
         pos: [f32; 2],
     ) {
-        if !player.is_bombing() {
+        if !player.is_bomb_in_use() {
             if state.graze < 999_999 {
                 state.graze += 1;
             }
@@ -6026,7 +6026,7 @@ impl CombatWorld {
             e.last_damage = 0.0;
             // `EnemyManager.cpp:776-793`: hitbox then graze-size
             // `Player::CalcDamageToEnemy` calls with chef collisionOut.
-            let bomb_in_use = player.bomb_timer > 0;
+            let bomb_in_use = player.is_bomb_in_use();
             let mut collision_out = 0i32;
             let mut raw_damage = player.calc_damage_to_enemy(
                 [ex, ey],
@@ -6097,7 +6097,7 @@ impl CombatWorld {
             let mut damage = raw_damage;
             // Cherry-plus gain depends on focus, shot type and stage
             // (`EnemyManager.cpp:800-842`).
-            if (is_boss || !player.focused) && player.bomb_timer == 0 {
+            if (is_boss || !player.focused) && !player.is_bomb_in_use() {
                 let mut cherry_gain = if is_boss && !player.focused {
                     damage / (10 - stage_factor / 3) * 10
                 } else {
@@ -6703,7 +6703,8 @@ impl CombatWorld {
                 state.replay_event_flags |= crate::replay::replay_event::ITEM_COLLECTED;
                 let item_below_poc = item.y < poc_y;
                 let kind = item.kind;
-                let in_bomb = player.bomb_timer > 0;
+                let in_bomb = player.is_bombing;
+                let bomb_in_use = player.is_bomb_in_use();
                 match kind {
                     ItemKind::Power => {
                         if state.power >= 128 {
@@ -6827,7 +6828,7 @@ impl CombatWorld {
                         };
                         self.push_popup2(item.x, item.y, score, 0xffff_ffff);
                         state.add_score(score as u64);
-                        if !in_bomb {
+                        if !bomb_in_use {
                             if state.add_cherry_plus(20) {
                                 border_activated = true;
                             }
@@ -9201,6 +9202,7 @@ mod tests {
         player.x = PLAYFIELD_X + 192.0;
         player.y = PLAYFIELD_Y + 300.0;
         player.bomb_timer = 10;
+        player.is_bombing = true;
         let mut state = GameState {
             graze: 400,
             ..GameState::default()
@@ -9210,6 +9212,29 @@ mod tests {
             .push(Item::new(ItemKind::PointBullet, player.x, player.y));
         world.update(&mut player, &mut state, false, false);
         assert_eq!(state.score, 100, "bombing point bullet scores 100");
+        assert_eq!(state.cherry, 10);
+        assert_eq!(state.cherry_plus, 10);
+
+        // Sakuya B focused clears `isBombing` while `bombInfo.isInUse` stays
+        // true: score uses the graze formula but the cherry branch still
+        // alternates on `isInUse` (`ItemManager.cpp:392-418`).
+        let mut world = world_with_sub(vec![]);
+        let mut player = Player::new(ShotType::SakuyaB);
+        player.player_state = PlayerState::Alive;
+        player.sht_header = None;
+        player.x = PLAYFIELD_X + 192.0;
+        player.y = PLAYFIELD_Y + 300.0;
+        player.bomb_timer = 10;
+        player.is_bombing = false;
+        let mut state = GameState {
+            graze: 400,
+            ..GameState::default()
+        };
+        world
+            .items
+            .push(Item::new(ItemKind::PointBullet, player.x, player.y));
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(state.score, 400, "isBombing=false uses graze-based score");
         assert_eq!(state.cherry, 10);
         assert_eq!(state.cherry_plus, 10);
 

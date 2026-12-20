@@ -557,7 +557,7 @@ fn bomb_reimu_a_calc(
             continue;
         }
         if state_p == 1 {
-            bomb.projectiles[i].speed -= 0.4;
+            bomb.projectiles[i].speed -= 0.4 * player.effective_framerate_multiplier;
             let angle = bomb.projectiles[i].angle;
             let speed = bomb.projectiles[i].speed;
             bomb.projectiles[i].velocity = [angle.cos() * speed, angle.sin() * speed];
@@ -590,8 +590,9 @@ fn bomb_reimu_a_calc(
                 bomb.projectiles[i].state = 0;
             }
         }
-        bomb.projectiles[i].pos[0] += bomb.projectiles[i].velocity[0];
-        bomb.projectiles[i].pos[1] += bomb.projectiles[i].velocity[1];
+        let mul = player.effective_framerate_multiplier;
+        bomb.projectiles[i].pos[0] += bomb.projectiles[i].velocity[0] * mul;
+        bomb.projectiles[i].pos[1] += bomb.projectiles[i].velocity[1] * mul;
         tick_projectile_vms(&mut bomb.projectiles[i].vms, mgr);
     }
     true
@@ -699,8 +700,9 @@ fn bomb_reimu_a_focus_calc(
                 bomb.projectiles[i].state = 0;
             }
         }
-        bomb.projectiles[i].pos[0] += bomb.projectiles[i].velocity[0];
-        bomb.projectiles[i].pos[1] += bomb.projectiles[i].velocity[1];
+        let mul = player.effective_framerate_multiplier;
+        bomb.projectiles[i].pos[0] += bomb.projectiles[i].velocity[0] * mul;
+        bomb.projectiles[i].pos[1] += bomb.projectiles[i].velocity[1] * mul;
         tick_projectile_vms(&mut bomb.projectiles[i].vms, mgr);
     }
     true
@@ -839,8 +841,9 @@ fn bomb_marisa_a_calc(
         player.pending_screen_shakes.push((120, 4.0, 1.0));
     } else {
         for i in 0..8 {
-            bomb.projectiles[i].pos[0] += bomb.projectiles[i].velocity[0];
-            bomb.projectiles[i].pos[1] += bomb.projectiles[i].velocity[1];
+            let mul = player.effective_framerate_multiplier;
+            bomb.projectiles[i].pos[0] += bomb.projectiles[i].velocity[0] * mul;
+            bomb.projectiles[i].pos[1] += bomb.projectiles[i].velocity[1] * mul;
             if bomb.timer % 3 != 0 {
                 let pos = bomb.projectiles[i].pos;
                 set_cancel_circle(player, pos, 96.0, 0.0, 0, 6);
@@ -907,10 +910,11 @@ fn bomb_marisa_a_focus_calc(
             bomb.projectiles[i].pos_history[j] = bomb.projectiles[i].pos_history[j - 1];
         }
         bomb.projectiles[i].pos_history[0] = bomb.projectiles[i].pos;
-        bomb.projectiles[i].pos[0] += bomb.projectiles[i].velocity[0];
-        bomb.projectiles[i].pos[1] += bomb.projectiles[i].velocity[1];
-        bomb.projectiles[i].velocity[0] += bomb.projectiles[i].accel[0];
-        bomb.projectiles[i].velocity[1] += bomb.projectiles[i].accel[1];
+        let mul = player.effective_framerate_multiplier;
+        bomb.projectiles[i].pos[0] += bomb.projectiles[i].velocity[0] * mul;
+        bomb.projectiles[i].pos[1] += bomb.projectiles[i].velocity[1] * mul;
+        bomb.projectiles[i].velocity[0] += bomb.projectiles[i].accel[0] * mul;
+        bomb.projectiles[i].velocity[1] += bomb.projectiles[i].accel[1] * mul;
         if bomb.projectiles[i].pos[1] < -256.0 {
             bomb.projectiles[i].state = 0;
         }
@@ -1105,8 +1109,9 @@ fn bomb_sakuya_a_calc(
                 .map_or(0, |r| r.damage);
             if damage < 30 {
                 let v = bomb.projectiles[i].velocity;
-                bomb.projectiles[i].pos[0] += v[0];
-                bomb.projectiles[i].pos[1] += v[1];
+                let mul = player.effective_framerate_multiplier;
+                bomb.projectiles[i].pos[0] += v[0] * mul;
+                bomb.projectiles[i].pos[1] += v[1] * mul;
                 let pos = bomb.projectiles[i].pos;
                 set_cancel_circle(player, pos, 32.0, 0.0, 0, 6);
                 set_damage_region(player, i, pos, 24.0, 24.0, 10);
@@ -1227,8 +1232,9 @@ fn bomb_sakuya_a_focus_calc(
             .get(i)
             .map_or(0, |r| r.damage);
         if damage == 0 {
-            bomb.projectiles[i].pos[0] += bomb.projectiles[i].velocity[0];
-            bomb.projectiles[i].pos[1] += bomb.projectiles[i].velocity[1];
+            let mul = player.effective_framerate_multiplier;
+            bomb.projectiles[i].pos[0] += bomb.projectiles[i].velocity[0] * mul;
+            bomb.projectiles[i].pos[1] += bomb.projectiles[i].velocity[1] * mul;
             let pos = bomb.projectiles[i].pos;
             set_cancel_circle(player, pos, 32.0, 0.0, 0, 6);
             set_damage_region(player, i, pos, 24.0, 24.0, 22);
@@ -1324,6 +1330,9 @@ fn bomb_sakuya_b_focus_calc(
     if bomb.timer == 0 {
         bomb.duration = 300;
         start_bomb_frame(bomb, player, state, mgr);
+        // `BombSakuyaBCalcFocus` (`BombData.cpp:1656`): focused Sakuya B
+        // clears `isBombing` while `bombInfo.isInUse` stays true.
+        player.is_bombing = false;
         let ppos = player_local(player);
         for i in 0..2 {
             let script = 13 + i as u32;
@@ -1359,18 +1368,19 @@ fn bomb_sakuya_b_focus_calc(
         if bomb.projectiles[i].state == 0 {
             continue;
         }
+        let mul = player.effective_framerate_multiplier;
         bomb.projectiles[i].accel = [
-            (ppos[0] - bomb.projectiles[i].pos[0]) / 1700.0,
-            (ppos[1] - bomb.projectiles[i].pos[1]) / 1700.0,
+            (ppos[0] - bomb.projectiles[i].pos[0]) / 1700.0 * mul,
+            (ppos[1] - bomb.projectiles[i].pos[1]) / 1700.0 * mul,
         ];
-        bomb.projectiles[i].velocity[0] += bomb.projectiles[i].accel[0];
-        bomb.projectiles[i].velocity[1] += bomb.projectiles[i].accel[1];
+        bomb.projectiles[i].velocity[0] += bomb.projectiles[i].accel[0] * mul;
+        bomb.projectiles[i].velocity[1] += bomb.projectiles[i].accel[1] * mul;
         for j in (1..32).rev() {
             bomb.projectiles[i].pos_history[j] = bomb.projectiles[i].pos_history[j - 1];
         }
         bomb.projectiles[i].pos_history[0] = bomb.projectiles[i].pos;
-        bomb.projectiles[i].pos[0] += bomb.projectiles[i].velocity[0];
-        bomb.projectiles[i].pos[1] += bomb.projectiles[i].velocity[1];
+        bomb.projectiles[i].pos[0] += bomb.projectiles[i].velocity[0] * mul;
+        bomb.projectiles[i].pos[1] += bomb.projectiles[i].velocity[1] * mul;
         tick_projectile_vms(&mut bomb.projectiles[i].vms[0..1], mgr);
     }
     true
@@ -1769,6 +1779,32 @@ mod tests {
             let _ = bomb.calc(&mut player, &mut state, None);
         }
         assert!(player.pending_stop_bullet_movement);
+    }
+
+    #[test]
+    fn bomb_projectiles_scale_with_effective_framerate_multiplier() {
+        let (mut player, mut state) = test_player(ShotType::MarisaA);
+        player.effective_framerate_multiplier = 2.0;
+        let mut bomb =
+            ActiveBombState::start(ShotType::MarisaA, false, 0, 0, Difficulty::Normal, 192.0);
+        assert!(bomb.calc(&mut player, &mut state, None));
+        let x0 = bomb.projectiles[0].pos[0];
+        let vx = bomb.projectiles[0].velocity[0];
+        assert!(bomb.calc(&mut player, &mut state, None));
+        assert!(
+            (bomb.projectiles[0].pos[0] - (x0 + vx * 2.0)).abs() < 1e-4,
+            "projectile position uses effectiveFramerateMultiplier"
+        );
+
+        let (mut player, mut state) = test_player(ShotType::SakuyaB);
+        player.is_bombing = true;
+        let mut bomb =
+            ActiveBombState::start(ShotType::SakuyaB, true, 0, 0, Difficulty::Normal, 192.0);
+        assert!(bomb.calc(&mut player, &mut state, None));
+        assert!(
+            !player.is_bombing,
+            "BombSakuyaBCalcFocus clears Player::isBombing"
+        );
     }
 
     #[test]
