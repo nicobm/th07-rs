@@ -946,9 +946,11 @@ pub fn draw_hud(
         let _ = anm.draw_vm_screen_at(vm13, x, 464.0);
     }
 
-    // Score / HiScore (`Gui.cpp:1561-1606`).
+    // Score / HiScore (`Gui.cpp:1561-1606`): 8/9 digits of internal
+    // `guiScore`/`highScore`, followed by the separate retries/continues digit.
     const WHITE: u32 = 0xffff_ffff;
-    let score = state.score;
+    let score = state.gui_score;
+    let retries = format!("{}", state.num_retries);
     if score < 100_000_000 {
         draw_ascii_string(
             &anm,
@@ -960,7 +962,7 @@ pub fn draw_hud(
             14.0,
             WHITE,
         );
-        draw_ascii_string(&anm, "0", 608.0, 64.0, 1.0, 1.0, 14.0, WHITE);
+        draw_ascii_string(&anm, &retries, 608.0, 64.0, 1.0, 1.0, 14.0, WHITE);
     } else {
         draw_ascii_string(
             &anm,
@@ -972,9 +974,10 @@ pub fn draw_hud(
             14.0,
             WHITE,
         );
-        draw_ascii_string(&anm, "0", 609.4, 64.0, 1.0, 1.0, 14.0, WHITE);
+        draw_ascii_string(&anm, &retries, 609.4, 64.0, 1.0, 1.0, 14.0, WHITE);
     }
-    let hi = state.hi_score;
+    let hi = (state.hi_score / 10).min(999_999_999) as u32;
+    let hi_continues = format!("{}", state.high_score_num_continues);
     if hi < 100_000_000 {
         draw_ascii_string(
             &anm,
@@ -986,7 +989,7 @@ pub fn draw_hud(
             14.0,
             WHITE,
         );
-        draw_ascii_string(&anm, "0", 608.0, 48.0, 1.0, 1.0, 14.0, WHITE);
+        draw_ascii_string(&anm, &hi_continues, 608.0, 48.0, 1.0, 1.0, 14.0, WHITE);
     } else {
         draw_ascii_string(
             &anm,
@@ -998,7 +1001,7 @@ pub fn draw_hud(
             14.0,
             WHITE,
         );
-        draw_ascii_string(&anm, "0", 609.4, 48.0, 1.0, 1.0, 14.0, WHITE);
+        draw_ascii_string(&anm, &hi_continues, 609.4, 48.0, 1.0, 1.0, 14.0, WHITE);
     }
 
     // Graze and point items (`Gui.cpp:1607-1622`).

@@ -141,7 +141,15 @@ pub struct GameState {
     pub shot_type: ShotType,
     pub stage: i32,
     pub score: u64,
+    /// Extended score shown in the HUD (includes the retry/continue digit).
     pub hi_score: u64,
+    /// Number of continues belonging to `hi_score`
+    /// (`GameManager.globals->highScoreNumContinues`).
+    pub high_score_num_continues: u32,
+    /// `GameManager.globals->guiScore` / `guiScoreDifference` in C++ internal
+    /// score units (`state.score / 10`), used for the rolling HUD counter.
+    pub gui_score: u32,
+    pub gui_score_difference: u32,
     /// `g_GameManager.globals->numRetries` (u8 in the original).
     pub num_retries: u32,
     pub lives: i32,
@@ -202,6 +210,9 @@ impl GameState {
             stage,
             score: 0,
             hi_score: 1_000_000,
+            high_score_num_continues: 0,
+            gui_score: 0,
+            gui_score_difference: 0,
             num_retries: 0,
             lives: 2,
             bombs: shot_type.initial_bombs(),
@@ -243,8 +254,32 @@ impl GameState {
 
     pub fn add_score(&mut self, pts: u64) {
         self.score = self.score.saturating_add(pts).min(MAX_SCORE);
-        if self.score > self.hi_score {
-            self.hi_score = self.score;
+    }
+
+    /// `GameManager::OnUpdate` score roll (`GameManager.cpp:227-267`).
+    pub fn update_gui_score(&mut self) {
+        let mut target = (self.score / 10).min(999_999_999) as u32;
+        if target < self.gui_score {
+            self.score = u64::from(self.gui_score) * 10;
+            target = self.gui_score;
+        }
+        if self.gui_score != target {
+            let increment = ((target - self.gui_score) >> 5).clamp(1, 578_910);
+            if self.gui_score_difference < increment {
+                self.gui_score_difference = increment;
+            }
+            if self.gui_score.saturating_add(self.gui_score_difference) > target {
+                self.gui_score_difference = target - self.gui_score;
+            }
+            self.gui_score = self.gui_score.saturating_add(self.gui_score_difference);
+            if self.gui_score >= target {
+                self.gui_score_difference = 0;
+                self.gui_score = target;
+            }
+            if self.hi_score / 10 < u64::from(self.gui_score) {
+                self.hi_score = u64::from(self.gui_score) * 10;
+                self.high_score_num_continues = self.num_retries;
+            }
         }
     }
 
@@ -256,6 +291,8 @@ impl GameState {
         self.num_retries = self.num_retries.wrapping_add(1);
         // Rust `GameState::score` uses 10x internal `globals->score` units.
         self.score = u64::from(self.num_retries).saturating_mul(10);
+        self.gui_score = self.num_retries;
+        self.gui_score_difference = 0;
         self.lives = i32::from(life_count);
         self.bombs = initial_bombs;
         self.graze_in_stage = 0;
@@ -655,5 +692,34 @@ mod tests {
         assert!(is_in_bounds(392.0, 456.0, 16.0, 16.0));
         assert!(!is_in_bounds(392.1, 448.0, 16.0, 16.0));
         assert_eq!(RANK_ARRAY[Difficulty::Normal as usize], [16, 10, 32]);
+    }
+
+    #[test]
+    fn gui_score_roll_and_high_score_continues_match_game_manager_cpp() {
+        let mut st = GameState {
+            num_retries: 2,
+            ..GameState::default()
+        };
+        st.add_score(3_200_000);
+        assert_eq!(st.score, 3_200_000);
+        st.update_gui_score();
+        // target internal = 320000; increment = 320000 >> 5 = 10000.
+        assert_eq!(st.gui_score, 10_000);
+        assert_eq!(st.gui_score_difference, 10_000);
+        let mut guard = 0;
+        while st.gui_score < 320_000 && guard < 100 {
+            st.update_gui_score();
+            guard += 1;
+        }
+        assert_eq!(st.gui_score, 320_000);
+        assert_eq!(st.hi_score, 3_200_000);
+        assert_eq!(st.high_score_num_continues, 2);
+
+        // Retry continue resets guiScore to numRetries internal.
+        st.apply_retry_continue(2, 2);
+        assert_eq!(st.num_retries, 3);
+        assert_eq!(st.score, 30);
+        assert_eq!(st.gui_score, 3);
+        assert_eq!(st.gui_score_difference, 0);
     }
 }

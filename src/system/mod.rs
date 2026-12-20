@@ -206,8 +206,40 @@ impl Supervisor {
         }
     }
 
+    fn apply_saved_high_score(
+        game: &mut GameState,
+        scores: &ScoreData,
+        difficulty: Difficulty,
+        shot_type: ShotType,
+        stage_num: i32,
+        practice: bool,
+    ) {
+        if practice {
+            let stage_zero = (stage_num.max(1) - 1) as usize;
+            let score = ScoreData::practice_index(shot_type, stage_zero, difficulty)
+                .and_then(|idx| scores.practice_scores.get(idx))
+                .map_or(0, |p| (p.score.max(0) as u64) * 10);
+            game.hi_score = score;
+            game.high_score_num_continues = 0;
+        } else {
+            let top = scores.top_for(difficulty, shot_type).into_iter().next();
+            if let Some(entry) = top {
+                game.hi_score = if entry.score > 1_000_000 {
+                    entry.score
+                } else {
+                    1_000_000
+                };
+                game.high_score_num_continues = entry.num_retries.max(0) as u32;
+            } else {
+                game.hi_score = 1_000_000;
+                game.high_score_num_continues = 0;
+            }
+        }
+    }
+
     fn start_stage(&mut self, difficulty: Difficulty, shot_type: ShotType, stage_num: i32, practice: bool) {
         let mut game = GameState::new(difficulty, shot_type, stage_num, practice);
+        Self::apply_saved_high_score(&mut game, &self.scores, difficulty, shot_type, stage_num, practice);
         game.lives = i32::from(Self::effective_life_count(
             self.config.life_count,
             difficulty,
@@ -250,7 +282,9 @@ impl Supervisor {
     }
 
     fn load_playback_stage(&mut self, difficulty: Difficulty, shot_type: ShotType, stage_num: i32) {
-        self.game = GameState::new(difficulty, shot_type, stage_num, false);
+        let mut game = GameState::new(difficulty, shot_type, stage_num, false);
+        Self::apply_saved_high_score(&mut game, &self.scores, difficulty, shot_type, stage_num, false);
+        self.game = game;
         self.player = Player::new(shot_type);
         self.stage = Some(Stage::load(stage_num));
         Self::reset_stage_effects(stage_num);
@@ -438,6 +472,7 @@ impl Supervisor {
                     }
                 } else {
                     self.game.total_play_time = self.game.total_play_time.saturating_add(1);
+                    self.game.update_gui_score();
                     if let Ok(anm) = crate::anm::global_anm().lock() {
                         self.gui.tick_ascii_vms(&anm);
                     }
