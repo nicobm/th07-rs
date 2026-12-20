@@ -1203,12 +1203,15 @@ impl CombatWorld {
         self.timeline_time = self.timeline_times[0];
     }
 
+    /// `GET_INT_PTR` destination for `EclManager::GetVar`
+    /// (`EclManager.cpp:269-325`): only the local int banks, engine int
+    /// fields, and global ints accept writes; all other IDs are literal
+    /// values / instruction memory in the original.
     fn set_int_var(e: &mut Enemy, var_id: i32, val: i32) {
         match var_id {
             10000..=10003 => e.vars_i[(var_id - 10000) as usize] = val,
             10012..=10015 => e.vars_i[(var_id - 10012 + 4) as usize] = val,
             10029..=10032 => e.vars_i3[(var_id - 10029) as usize] = val,
-            // Engine variables (`EclManager::GetVar` returns these fields).
             10025 => e.timer = val,
             10027 => e.hp = val,
             10037..=10040 => {
@@ -1216,42 +1219,26 @@ impl CombatWorld {
                     g.ints[(var_id - 10037) as usize] = val;
                 }
             }
-            10062 => e.boss_id = val,
             10070 => e.item_drop = val,
+            10071 => e.score_value = val.max(0) as u64,
             _ => {}
         }
     }
 
-    /// `EclManager::GetVarValue` for the int bank / engine int variables.
+    /// `GET_INT_PTR` read side of `EclManager::GetVar`: mirrors the pointer
+    /// cases above (used by INC/DEC/DEC_JUMP; scalar reads use
+    /// [`Self::ecl_int_var`], which mirrors `GetVarValue`).
     fn get_int_var_value(e: &Enemy, var_id: i32) -> i32 {
         match var_id {
             10000..=10003 => e.vars_i[(var_id - 10000) as usize],
             10012..=10015 => e.vars_i[(var_id - 10012 + 4) as usize],
             10029..=10032 => e.vars_i3[(var_id - 10029) as usize],
-            // `g_GlobalEclVars.intVars[0..4]`
-            10004..=10011 => e.vars_f[(var_id - 10004) as usize] as i32,
-            10033..=10036 => e.vars_f3[(var_id - 10033) as usize] as i32,
-            10072..=10073 => e.vars_f2[(var_id - 10072) as usize] as i32,
             10037..=10040 => e
                 .ecl_globals
                 .lock()
                 .map_or(0, |g| g.ints[(var_id - 10037) as usize]),
-            10041..=10044 => e
-                .ecl_globals
-                .lock()
-                .map_or(0, |g| g.floats[(var_id - 10041) as usize] as i32),
             10025 => e.timer,
             10027 => e.hp,
-            10045 => e.angle as i32,
-            10047 => e.speed as i32,
-            10048 => e.accel as i32,
-            10049 => e.orbit_radius as i32,
-            10066 => e.life_cb_thresholds[0],
-            10067 => e.life_cb_thresholds[1],
-            10068 => e.life_cb_thresholds[2],
-            10069 => e.life_cb_thresholds[3],
-            10061 => e.last_damage as i32,
-            10062 => e.boss_id,
             10070 => e.item_drop,
             10071 => e.score_value as i32,
             other => other,
@@ -4339,6 +4326,7 @@ impl CombatWorld {
                     if let Ok(mut g) = e.ecl_globals.lock() {
                         g.spellcard_active = true;
                     }
+                    crate::player::stage::begin_spellcard(mgr);
                     e.bullet_rank_speed = [-0.5, 0.5];
                     e.bullet_rank_amount1 = [0, 0];
                     e.bullet_rank_amount2 = [0, 0];
@@ -4371,6 +4359,7 @@ impl CombatWorld {
                     if let Ok(mut g) = e.ecl_globals.lock() {
                         g.spellcard_active = false;
                     }
+                    crate::player::stage::end_spellcard();
                     state.add_score(100_000);
                     out.clear_bullets = Some(true);
                     out.clear_special_effects = true;
@@ -5294,80 +5283,163 @@ impl CombatWorld {
                 && e.y <= PLAYFIELD_Y + PLAYFIELD_H
         };
 
-        // Homing & player bullet hits
+        // Homing steering runs before hit detection; damage is collected per
+        // enemy per frame like `Player::CalcDamageToEnemy` /
+        // `EnemyManager::OnUpdate` (`EnemyManager.cpp:776-936`).
         for pb in &mut player.bullets {
-            if !pb.active {
+            if !pb.active || !pb.homing {
                 continue;
             }
-            if pb.homing {
-                let target = self
-                    .enemies
-                    .iter()
-                    .filter(|e| {
-                        e.active
-                            && e.invuln_timer == 0
-                            && e.can_die
-                            && e.is_hittable
-                            && e.can_be_damaged
-                            && !e.has_no_collision
-                            && is_on_screen(e)
-                    })
-                    .min_by(|a, b| {
-                        let da = (a.x - pb.x).powi(2) + (a.y - pb.y).powi(2);
-                        let db = (b.x - pb.x).powi(2) + (b.y - pb.y).powi(2);
-                        da.total_cmp(&db)
-                    });
-                if let Some(target) = target {
-                    let ang = (target.y - pb.y).atan2(target.x - pb.x);
-                    pb.vx = pb.vx * 0.85 + ang.cos() * 9.5 * 0.15;
-                    pb.vy = pb.vy * 0.85 + ang.sin() * 9.5 * 0.15;
-                }
+            let target = self
+                .enemies
+                .iter()
+                .filter(|e| {
+                    e.active
+                        && e.invuln_timer == 0
+                        && e.can_die
+                        && e.is_hittable
+                        && e.can_be_damaged
+                        && !e.has_no_collision
+                        && is_on_screen(e)
+                })
+                .min_by(|a, b| {
+                    let da = (a.x - pb.x).powi(2) + (a.y - pb.y).powi(2);
+                    let db = (b.x - pb.x).powi(2) + (b.y - pb.y).powi(2);
+                    da.total_cmp(&db)
+                });
+            if let Some(target) = target {
+                let ang = (target.y - pb.y).atan2(target.x - pb.x);
+                pb.vx = pb.vx * 0.85 + ang.cos() * 9.5 * 0.15;
+                pb.vy = pb.vy * 0.85 + ang.sin() * 9.5 * 0.15;
             }
-            for e in &mut self.enemies {
-                // `if (enemy->canDie && enemy->isHittable)` in `EnemyManager.cpp`.
-                // `hasNoCollision` removes the enemy from the collision layers, so
-                // player shots pass through it. Never damage enemies off-screen.
-                if !e.active
-                    || e.invuln_timer > 0
-                    || !e.can_die
-                    || !e.is_hittable
-                    || !e.can_be_damaged
-                    || e.has_no_collision
-                    || !is_on_screen(e)
-                {
+        }
+
+        let spellcard_active = self.spellcard_active();
+        let stage_factor = if state.stage >= 5 { 10 } else { state.stage * 2 };
+        let enemy_snapshots: Vec<_> = self
+            .enemies
+            .iter()
+            .map(|e| {
+                (
+                    e.active,
+                    e.can_die,
+                    e.is_hittable,
+                    e.can_be_damaged,
+                    e.has_no_collision,
+                    e.is_boss,
+                    e.x,
+                    e.y,
+                    e.hitbox,
+                    e.graze_box,
+                    e.timer,
+                )
+            })
+            .collect();
+        for (
+            e,
+            (
+                active,
+                can_die,
+                is_hittable,
+                can_be_damaged,
+                has_no_collision,
+                is_boss,
+                ex,
+                ey,
+                hitbox,
+                graze_box,
+                enemy_timer,
+            ),
+        ) in self.enemies.iter_mut().zip(enemy_snapshots)
+        {
+            if !active || !can_die || !is_hittable || has_no_collision {
+                continue;
+            }
+            let hit_r = hitbox[0].max(hitbox[1]).max(0.1);
+            let graze_r = graze_box[0].max(graze_box[1]);
+            let mut raw_damage = 0i32;
+            for pb in &mut player.bullets {
+                if !pb.active {
                     continue;
                 }
-                let dx = pb.x - e.x;
-                let dy = pb.y - e.y;
+                let dx = pb.x - ex;
+                let dy = pb.y - ey;
                 let dist_sq = dx * dx + dy * dy;
-
-                // `CalcDamageToEnemy(&pos, &hitboxSize)` first, then the
-                // `grazeSize` box for half damage (`/2.5` in the original).
-                let hit_r = e.hitbox[0].max(e.hitbox[1]).max(0.1);
-                let mut damage = if dist_sq <= hit_r * hit_r {
-                    pb.damage
+                let hit = dist_sq <= hit_r * hit_r;
+                let grazed = !hit && graze_box[0] > 0.0 && dist_sq <= graze_r * graze_r;
+                if !hit && !grazed {
+                    continue;
+                }
+                // `CalcDamageToEnemy`: during a bomb player shot damage is /3
+                // (minimum 1).
+                let mut dmg = if player.bomb_timer > 0 {
+                    (pb.damage / 3).max(1)
                 } else {
-                    0
+                    pb.damage
                 };
-                if damage == 0 && e.graze_box[0] > 0.0 {
-                    let graze_r = e.graze_box[0].max(e.graze_box[1]);
-                    if dist_sq <= graze_r * graze_r {
-                        damage = (pb.damage as f32 / 2.5) as i32;
-                    }
+                if grazed {
+                    dmg = (dmg as f32 / 2.5) as i32;
                 }
-                if damage > 0 {
+                if dmg > 0 {
                     pb.active = false;
-                    e.hp -= damage;
-                    e.last_damage = damage as f32;
-                    state.add_score(100);
-                    state.add_cherry(20);
-                    if state.add_cherry_plus(35) {
-                        if let Ok(snd) = global_sound().lock() {
-                            snd.play_sfx(sfx::BORDER_ACTIVATE);
-                        }
-                    }
-                    break;
+                    raw_damage += dmg;
                 }
+            }
+            if raw_damage <= 0 {
+                continue;
+            }
+            let mut damage = raw_damage;
+            // Cherry-plus gain depends on focus, shot type and stage
+            // (`EnemyManager.cpp:800-842`).
+            if (is_boss || !player.focused) && player.bomb_timer == 0 {
+                let mut cherry_gain = if is_boss && !player.focused {
+                    damage / (10 - stage_factor / 3) * 10
+                } else {
+                    damage / (30 - stage_factor) * 10
+                };
+                cherry_gain = cherry_gain.min(70);
+                if cherry_gain == 0 && (!player.focused || (enemy_timer & 1) != 0) {
+                    cherry_gain = 10;
+                }
+                if state.shot_type == crate::game::ShotType::ReimuA {
+                    if (cherry_gain == 20 || cherry_gain == 30) && (enemy_timer & 1) != 0 {
+                        cherry_gain -= 10;
+                    }
+                    if (5..=6).contains(&state.stage) && !is_boss {
+                        damage /= 2;
+                    }
+                    if state.stage == 4 && !is_boss {
+                        damage -= damage / 4 + damage / 16;
+                    }
+                }
+                if cherry_gain != 0 && state.add_cherry_plus(cherry_gain) {
+                    if let Ok(snd) = global_sound().lock() {
+                        snd.play_sfx(sfx::BORDER_ACTIVATE);
+                    }
+                }
+            }
+            if damage >= 70 {
+                damage = 70;
+            }
+            state.add_score((damage / 5 * 10) as u64);
+            if can_be_damaged {
+                if spellcard_active {
+                    // `collisionOut == 0` (normal shot): /7 while capturing.
+                    if damage > 7 {
+                        damage /= 7;
+                    } else if damage != 0 {
+                        damage = 1;
+                    }
+                }
+                if e.invuln_timer > 0 {
+                    if is_boss {
+                        damage /= 9;
+                    } else {
+                        damage = 0;
+                    }
+                }
+                e.hp -= damage;
+                e.last_damage = damage as f32;
             }
         }
 
@@ -7194,6 +7266,7 @@ mod tests {
             ins(5, 0, 24, &[10045, 0.0f32.to_bits() as i32]),  // ANGLE = 0
             ins(4, 0, 36, &[10027, 7]),                        // LIFE = 7
             ins(4, 0, 48, &[10025, 12]),                       // CUR_TIME = 12
+            ins(4, 0, 60, &[10071, 1500]),                     // SCORE = 1500
         ]);
         let mut e = enemy_running(0);
         step_enemy(&mut e, &world);
@@ -7203,6 +7276,7 @@ mod tests {
         assert_eq!(e.angle, 0.0, "ECL_VAR_ANGLE writes enemy.angle");
         assert_eq!(e.hp, 7, "ECL_VAR_LIFE writes enemy.hp");
         assert_eq!(e.timer, 12, "ECL_VAR_CUR_TIME writes enemy.timer");
+        assert_eq!(e.score_value, 1500, "ECL_VAR_SCORE writes enemy.score");
     }
 
     #[test]
@@ -7747,6 +7821,47 @@ mod tests {
         assert_eq!(item_sprite(ItemKind::Life), (9, 0xffff_ffff));
         assert_eq!(item_sprite(ItemKind::Star), (10, 0xc0ff_ffff));
         assert_eq!(item_sprite(ItemKind::Cherry), (11, 0xffff_ffff));
+    }
+
+    #[test]
+    fn spellcard_reduces_player_damage_and_updates_cherry_score() {
+        let mut world = world_with_sub(vec![]);
+        let mut e = CombatWorld::make_enemy(
+            "stg1enm.anm",
+            None,
+            0,
+            192.0,
+            100.0,
+            1000,
+            0,
+            1000,
+        );
+        e.hitbox = [24.0, 24.0, 12.0];
+        world.enemies.push(e);
+        if let Ok(mut g) = world.ecl_globals.lock() {
+            g.spellcard_active = true;
+        }
+        let mut player = Player::new(ShotType::ReimuA);
+        player.x = 192.0;
+        player.y = 400.0;
+        player.bullets.push(PlayerBullet {
+            x: 192.0,
+            y: 100.0,
+            vx: 0.0,
+            vy: 0.0,
+            damage: 14,
+            homing: false,
+            color: 0xffff_ffff,
+            active: true,
+        });
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+
+        // `EnemyManager.cpp:860-866`: 14 -> 2 while a spellcard is active;
+        // score is computed from the pre-reduction damage (14 / 5 * 10).
+        assert_eq!(world.enemies[0].hp, 998);
+        assert_eq!(state.score, 20);
+        assert_eq!(state.cherry_plus, 10);
     }
 
     #[test]

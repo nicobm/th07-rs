@@ -664,9 +664,28 @@ impl EffectManager {
         Some((sx, sy, scale))
     }
 
-    /// `EffectManager::OnDraw`: draws layers 0/2/3 in playfield 2D coordinates
-    /// and projects the 3D billboard weather layer (layer 1) through the stage camera.
-    pub fn draw(&self, mgr: &AnmManager) {
+    /// `EffectManager::DrawLayer1Effects` colour multiplication for effect 20.
+    fn weather_color(&self, e: &Effect) -> u32 {
+        let mut color = e.vm.color;
+        if e.effect_id == 20 {
+            let mul = self.global_color_mul;
+            let scale_ch = |shift: u32, m: f32| -> u32 {
+                let c = ((color >> shift) & 0xff) as f32;
+                (c * m).clamp(0.0, 255.0) as u32
+            };
+            let r = scale_ch(16, mul[0]);
+            let g = scale_ch(8, mul[1]);
+            let b = scale_ch(0, mul[2]);
+            let a = scale_ch(24, mul[3]);
+            color = (a << 24) | (r << 16) | (g << 8) | b;
+        }
+        color
+    }
+
+    /// `EffectManager::DrawLayer1Effects`:
+    /// - `drawType == 1` billboards via `AnmManager::DrawBillboard`;
+    /// - `drawType == 3` via `AnmManager::DrawProjected`.
+    pub fn draw_layer1(&self, mgr: &AnmManager) {
         let (cam_pos, cam_look, cam_up, cam_fov) =
             crate::player::stage::global_camera_full();
         for &i in &self.layer[1] {
@@ -675,66 +694,199 @@ impl EffectManager {
                 continue;
             }
             if e.draw_type == 3 {
-                // `EffectManager::DrawLayer1Effects` calls `DrawProjected` for
-                // drawType 3 (the Stage 3 crescent background effect). Unlike
-                // the weather billboards, this projects the fixed 256x256
-                // world-space ANM quad through the stage camera.
+                // Stage 3 crescent: DrawProjected (256x256 world quad).
                 draw_projected_effect(mgr, e, cam_pos, cam_look, cam_up, cam_fov);
-                continue;
-            }
-            if let Some((sx, sy, persp)) = Self::project_weather_billboard(e.pos, cam_pos, cam_look)
-            {
-                // `EffectManager::DrawLayer1Effects`: only effect 20 (falling
-                // weather) is tinted by `globalColorMultiplier*`.
-                let mut color = e.vm.color;
-                if e.effect_id == 20 {
-                    let mul = self.global_color_mul;
-                    let scale_ch = |shift: u32, m: f32| -> u32 {
-                        let c = ((color >> shift) & 0xff) as f32;
-                        (c * m).clamp(0.0, 255.0) as u32
-                    };
-                    let r = scale_ch(16, mul[0]);
-                    let g = scale_ch(8, mul[1]);
-                    let b = scale_ch(0, mul[2]);
-                    let a = scale_ch(24, mul[3]);
-                    color = (a << 24) | (r << 16) | (g << 8) | b;
-                }
-                let _ = mgr.draw_sprite(
-                    &e.anm_key,
-                    e.vm.active_sprite_id,
-                    sx,
-                    sy,
-                    e.vm.scale[0] * persp,
-                    e.vm.scale[1] * persp,
-                    e.vm.rotation[2],
-                    color,
-                    e.vm.additive,
+            } else {
+                draw_billboard_effect(
+                    mgr,
+                    e,
+                    self.weather_color(e),
+                    cam_pos,
+                    cam_look,
+                    cam_up,
+                    cam_fov,
                 );
             }
         }
-        for layer in [0usize, 2, 3] {
-            for &i in &self.layer[layer] {
+    }
+
+    /// `EffectManager::OnDraw`: draws layer 0 with `AnmManager::Draw`,
+    /// layer 2 with `AnmManager::DrawBillboard`, then layer 3 with
+    /// `AnmManager::Draw`.
+    pub fn draw(&self, mgr: &AnmManager) {
+        for &i in &self.layer[0] {
+            let e = &self.effects[i];
+            if e.vm.active_sprite_id < 0 || !e.vm.visible {
+                continue;
+            }
+            let _ = mgr.draw_vm_screen_at(
+                &e.vm,
+                e.pos[0] + PLAYFIELD_X,
+                e.pos[1] + PLAYFIELD_Y,
+            );
+        }
+        if !self.layer[2].is_empty() {
+            let (cam_pos, cam_look, cam_up, cam_fov) =
+                crate::player::stage::global_camera_full();
+            for &i in &self.layer[2] {
                 let e = &self.effects[i];
                 if e.vm.active_sprite_id < 0 || !e.vm.visible {
                     continue;
                 }
-                let _ = mgr.draw_sprite(
-                    &e.anm_key,
-                    e.vm.active_sprite_id,
-                    e.pos[0] + PLAYFIELD_X,
-                    e.pos[1] + PLAYFIELD_Y,
-                    e.vm.scale[0],
-                    e.vm.scale[1],
-                    e.vm.rotation[2],
+                draw_billboard_effect(
+                    mgr,
+                    e,
                     e.vm.color,
-                    e.vm.additive,
+                    cam_pos,
+                    cam_look,
+                    cam_up,
+                    cam_fov,
                 );
             }
+        }
+        for &i in &self.layer[3] {
+            let e = &self.effects[i];
+            if e.vm.active_sprite_id < 0 || !e.vm.visible {
+                continue;
+            }
+            let _ = mgr.draw_vm_screen_at(
+                &e.vm,
+                e.pos[0] + PLAYFIELD_X,
+                e.pos[1] + PLAYFIELD_Y,
+            );
         }
     }
 }
 
 
+
+/// `AnmManager::CalcBillboardTransform` (`AnmManager.cpp:1188-1262`):
+/// projects the effect's world position through the stage camera and sizes
+/// the quad from the projected camera-right unit vector, then rotates it in
+/// screen space around the projected centre.
+#[allow(clippy::too_many_arguments)]
+fn billboard_screen_quad(
+    pos: [f32; 3],
+    scale: [f32; 2],
+    rot_z: f32,
+    anchor: i32,
+    sprite_w: f32,
+    sprite_h: f32,
+    cam_pos: [f32; 3],
+    cam_look: [f32; 3],
+    cam_up: [f32; 3],
+    cam_fov: f32,
+) -> Option<[[f32; 2]; 4]> {
+    use crate::compat::d3dx::{
+        d3dx_matrix_look_at_lh, d3dx_matrix_perspective_fov_lh, d3dx_vec3_cross,
+        d3dx_vec3_normalize, d3dx_vec3_project, D3DXMATRIX, D3DVIEWPORT8, D3DXVECTOR3,
+    };
+    let eye = D3DXVECTOR3::new(cam_pos[0], cam_pos[1], cam_pos[2]);
+    let at = D3DXVECTOR3::new(
+        cam_pos[0] + cam_look[0],
+        cam_pos[1] + cam_look[1],
+        cam_pos[2] + cam_look[2],
+    );
+    let up = D3DXVECTOR3::new(cam_up[0], cam_up[1], cam_up[2]);
+    let view = d3dx_matrix_look_at_lh(&eye, &at, &up);
+    let proj = d3dx_matrix_perspective_fov_lh(
+        cam_fov.clamp(0.15, 2.2),
+        PLAYFIELD_W / PLAYFIELD_H,
+        30.0,
+        1800.0,
+    );
+    let viewport = D3DVIEWPORT8 {
+        x: PLAYFIELD_X as u32,
+        y: PLAYFIELD_Y as u32,
+        width: PLAYFIELD_W as u32,
+        height: PLAYFIELD_H as u32,
+        minZ: 0.0,
+        maxZ: 1.0,
+    };
+    // Stage::UpdateCamera: right = normalize(lookAt x up).
+    let look_v = D3DXVECTOR3::new(cam_look[0], cam_look[1], cam_look[2]);
+    let right_v = d3dx_vec3_normalize(&d3dx_vec3_cross(&look_v, &up));
+    let right = D3DXVECTOR3::new(right_v.x, right_v.y, right_v.z);
+
+    let mut world = D3DXMATRIX::identity();
+    world.m[3][0] = pos[0];
+    world.m[3][1] = pos[1];
+    world.m[3][2] = pos[2];
+    let origin = D3DXVECTOR3::new(0.0, 0.0, 0.0);
+    let center = d3dx_vec3_project(&origin, &viewport, &proj, &view, &world);
+    if center.z < 0.0 || center.z > 1.0 {
+        return None;
+    }
+    let right_proj = d3dx_vec3_project(&right, &viewport, &proj, &view, &world);
+    let dx = right_proj.x - center.x;
+    let dy = right_proj.y - center.y;
+    let half_length = (dx * dx + dy * dy).sqrt() * 0.5;
+    let half_w = half_length * sprite_w * scale[0];
+    let half_h = half_length * sprite_h * scale[1];
+    let (sin_z, cos_z) = rot_z.sin_cos();
+    let mut corners = [[0.0f32; 2]; 4];
+    let local = [
+        (-half_w, -half_h),
+        (half_w, -half_h),
+        (-half_w, half_h),
+        (half_w, half_h),
+    ];
+    for (i, (w, h)) in local.iter().enumerate() {
+        corners[i] = [
+            w * cos_z - h * sin_z + center.x,
+            w * sin_z + h * cos_z + center.y,
+        ];
+    }
+    if anchor & 1 != 0 {
+        for c in &mut corners {
+            c[0] += half_w;
+        }
+    }
+    if anchor & 2 != 0 {
+        for c in &mut corners {
+            c[1] += half_h;
+        }
+    }
+    Some(corners)
+}
+
+/// `AnmManager::DrawBillboard` (`AnmManager.cpp:1265-1288`).
+fn draw_billboard_effect(
+    mgr: &AnmManager,
+    e: &Effect,
+    color: u32,
+    cam_pos: [f32; 3],
+    cam_look: [f32; 3],
+    cam_up: [f32; 3],
+    cam_fov: f32,
+) {
+    if (color >> 24) == 0 {
+        return;
+    }
+    let Some(sp) = mgr.get_sprite(&e.anm_key, e.vm.active_sprite_id) else {
+        return;
+    };
+    let Some(corners) = billboard_screen_quad(
+        e.pos,
+        e.vm.scale,
+        e.vm.rotation[2],
+        e.vm.anchor,
+        sp.width,
+        sp.height,
+        cam_pos,
+        cam_look,
+        cam_up,
+        cam_fov,
+    ) else {
+        return;
+    };
+    let u0 = sp.u0 + e.vm.uv_scroll[0];
+    let v0 = sp.v0 + e.vm.uv_scroll[1];
+    let u1 = sp.u1 + e.vm.uv_scroll[0];
+    let v1 = sp.v1 + e.vm.uv_scroll[1];
+    let uvs = [[u0, v0], [u1, v0], [u0, v1], [u1, v1]];
+    crate::anm::draw_textured_quad_corners(sp.texture_id, corners, uvs, color, e.vm.additive);
+}
 
 /// `AnmManager::DrawProjected` / `CalcProjectedTransform`: projects the
 /// fixed `vertexBufferContents` quad (-128..128 in world units) through the
@@ -1241,6 +1393,47 @@ mod tests {
             fx.spawn_effect(3, [0.0; 3], 1, 0xffff_ffff, &ctx(), Some(&mgr))
                 .is_none(),
             "the normal bank is full"
+        );
+    }
+
+    #[test]
+    fn billboard_screen_quad_matches_camera_projection_and_rotation() {
+        // Camera at origin looking +z, playfield viewport center is (224, 240).
+        let quad = billboard_screen_quad(
+            [0.0, 0.0, 100.0],
+            [1.0, 1.0],
+            0.0,
+            0,
+            64.0,
+            64.0,
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 1.0, 0.0],
+            std::f32::consts::FRAC_PI_3,
+        )
+        .expect("quad in front of camera");
+        let cx = (quad[0][0] + quad[1][0]) * 0.5;
+        let cy = (quad[0][1] + quad[2][1]) * 0.5;
+        assert!((cx - (PLAYFIELD_X + PLAYFIELD_W * 0.5)).abs() < 1e-3);
+        assert!((cy - (PLAYFIELD_Y + PLAYFIELD_H * 0.5)).abs() < 1e-3);
+        let focal = (PLAYFIELD_H * 0.5) / (std::f32::consts::FRAC_PI_6).tan();
+        let expected_half = focal / 100.0 * 32.0;
+        assert!((quad[1][0] - quad[0][0]).abs() > 2.0 * expected_half * 0.95);
+        assert!(
+            billboard_screen_quad(
+                [0.0, 0.0, -100.0],
+                [1.0, 1.0],
+                0.0,
+                0,
+                64.0,
+                64.0,
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [0.0, 1.0, 0.0],
+                std::f32::consts::FRAC_PI_3,
+            )
+            .is_none(),
+            "behind-camera billboard is culled"
         );
     }
 

@@ -200,10 +200,14 @@ impl Supervisor {
         if let Ok(mut anm) = crate::anm::global_anm().lock() {
             let _ = anm.load_anm(crate::effect::stage_effect_anm(stage_num));
             let _ = anm.load_anm("etama.anm");
+            for file in crate::player::stage::spellcard_anm_files(stage_num) {
+                let _ = anm.load_anm(file);
+            }
         }
         if let Ok(mut fx) = crate::effect::global_effects().lock() {
             fx.reset_for_stage(stage_num);
         }
+        crate::player::stage::reset_spellcard_runtime(stage_num);
     }
 
     fn advance_next_stage(&mut self) {
@@ -360,6 +364,7 @@ impl Supervisor {
                             // `GuiImpl::MsgRead`: clear bullets, non-boss
                             // enemies and collect items when a dialogue starts.
                             combat.clear_for_msg();
+                            crate::player::stage::ack_msg_read(msg_id);
                             if let Some(dlg) = &mut self.dialogue {
                                 dlg.start(msg_id);
                             }
@@ -477,6 +482,16 @@ impl Supervisor {
                     st.draw(self.frame);
                 }
                 if let Ok(anm) = crate::anm::global_anm().lock() {
+                    // `Stage.cpp:646-675`: DrawLayer1Effects then the
+                    // spellcard transition square / background VMs.
+                    if crate::player::stage::spellcard_state()
+                        <= crate::player::stage::SPELLCARD_STATE_STARTING
+                    {
+                        if let Ok(fx) = crate::effect::global_effects().lock() {
+                            fx.draw_layer1(&anm);
+                        }
+                    }
+                    crate::player::stage::draw_spellcard_phase(&anm);
                     if let Ok(fx) = crate::effect::global_effects().lock() {
                         fx.draw(&anm);
                     }

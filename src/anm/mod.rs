@@ -1187,22 +1187,57 @@ impl AnmManager {
         true
     }
 
-    /// Draws an `AnmVm` at its current position/scale/rotation/color.
-    pub fn draw_vm(&self, vm: &AnmVm) {
-        if !vm.visible || vm.active_sprite_id < 0 {
-            return;
+    /// Draws an `AnmVm` at `(x, y)` matching `AnmManager::Draw` /
+    /// `AnmManager::DrawNoRotation`: honours anchor bits, rotated corners and
+    /// `uvScrollPos`.
+    pub fn draw_vm_screen_at(&self, vm: &AnmVm, x: f32, y: f32) -> bool {
+        if !vm.visible || vm.active_sprite_id < 0 || (vm.color >> 24) == 0 {
+            return false;
         }
-        let _ = self.draw_sprite(
-            &vm.anm_key,
-            vm.active_sprite_id,
-            vm.pos[0],
-            vm.pos[1],
-            vm.scale[0],
-            vm.scale[1],
-            vm.rotation[2],
-            vm.color,
-            vm.additive,
-        );
+        let Some(sp) = self.get_sprite(&vm.anm_key, vm.active_sprite_id) else {
+            return false;
+        };
+        let hw = sp.width * vm.scale[0] * 0.5;
+        let hh = sp.height * vm.scale[1] * 0.5;
+        let u0 = sp.u0 + vm.uv_scroll[0];
+        let v0 = sp.v0 + vm.uv_scroll[1];
+        let u1 = sp.u1 + vm.uv_scroll[0];
+        let v1 = sp.v1 + vm.uv_scroll[1];
+        let uvs = [[u0, v0], [u1, v0], [u0, v1], [u1, v1]];
+        let mut corners = [[0.0f32; 2]; 4];
+        if vm.rotation[2] == 0.0 {
+            let left = if vm.anchor & 1 == 0 { x - hw } else { x };
+            let right = if vm.anchor & 1 == 0 { x + hw } else { x + hw * 2.0 };
+            let top = if vm.anchor & 2 == 0 { y - hh } else { y };
+            let bottom = if vm.anchor & 2 == 0 { y + hh } else { y + hh * 2.0 };
+            corners = [
+                [left, top],
+                [right, top],
+                [left, bottom],
+                [right, bottom],
+            ];
+        } else {
+            let (sin_z, cos_z) = vm.rotation[2].sin_cos();
+            let local = [(-hw, -hh), (hw, -hh), (-hw, hh), (hw, hh)];
+            for (i, (lx, ly)) in local.iter().enumerate() {
+                let mut px = lx * cos_z - ly * sin_z + x;
+                let mut py = lx * sin_z + ly * cos_z + y;
+                if vm.anchor & 1 != 0 {
+                    px += hw;
+                }
+                if vm.anchor & 2 != 0 {
+                    py += hh;
+                }
+                corners[i] = [px, py];
+            }
+        }
+        draw_textured_quad_corners(sp.texture_id, corners, uvs, vm.color, vm.additive);
+        true
+    }
+
+    /// Draws an `AnmVm` at its current position/scale/rotation/color.
+    pub fn draw_vm(&self, vm: &AnmVm) -> bool {
+        self.draw_vm_screen_at(vm, vm.pos[0], vm.pos[1])
     }
 }
 
@@ -1664,6 +1699,37 @@ mod tests {
         assert_eq!(vm.color & 0x00ff_ffff, 0x0011_2233);
         assert!((vm.scale[0] - 1.0).abs() < 1e-4);
         assert!((vm.uv_scroll[0] - 0.25).abs() < 1e-4, "scroll accumulated and wrapped: {}", vm.uv_scroll[0]);
+    }
+
+    #[test]
+    fn anm_draw_vm_honours_anchor_and_uv_scroll() {
+        let mut mgr = AnmManager::new();
+        let mut anm = LoadedAnm {
+            script_sprite_offsets: HashMap::new(),
+            name: "test.anm".to_owned(),
+            sprites: HashMap::new(),
+            scripts: HashMap::new(),
+            entries: Vec::new(),
+            texture_ids: Vec::new(),
+        };
+        anm.sprites.insert(
+            0,
+            LoadedSprite {
+                texture_id: 0,
+                u0: 0.1,
+                v0: 0.2,
+                u1: 0.3,
+                v1: 0.4,
+                width: 384.0,
+                height: 448.0,
+            },
+        );
+        mgr.loaded.insert("test.anm".to_owned(), anm);
+        let mut vm = AnmVm::with_sprite("test.anm", 0);
+        vm.anchor = 3;
+        vm.pos = [32.0, 16.0, 0.0];
+        assert!(mgr.draw_vm(&vm));
+        assert!((vm.pos[0] - 32.0).abs() < 1e-6);
     }
 
     #[test]

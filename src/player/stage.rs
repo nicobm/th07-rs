@@ -5,7 +5,7 @@
 //! ticks each quad's `AnmVm`, projects world-space quads through a left-handed
 //! D3D perspective camera, and submits them with linear distance fog.
 
-use crate::anm::{draw_quad_3d, draw_solid_rect, global_anm, AnmVm};
+use crate::anm::{draw_quad_3d, draw_solid_rect, global_anm, AnmManager, AnmVm};
 use crate::compat::{
     d3dx_matrix_look_at_lh, d3dx_matrix_multiply, d3dx_matrix_perspective_fov_lh,
     d3dx_vec3_cross, d3dx_vec3_normalize, D3DXVECTOR3,
@@ -87,6 +87,201 @@ pub struct Stage {
 /// `g_Stage.scriptWaitTime` (`ECL_SET_SCRIPT_WAIT_TIME`, opcode 125). The
 /// combat VM arms it and the stage script consumes it at `STD_HALT`.
 static STAGE_SCRIPT_WAIT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// `Stage::spellCardState` values (`Stage.hpp:20-25`).
+pub const SPELLCARD_STATE_INACTIVE: i32 = 0;
+pub const SPELLCARD_STATE_STARTING: i32 = 1;
+pub const SPELLCARD_STATE_ACTIVE: i32 = 2;
+
+struct SpellcardVm {
+    vm: AnmVm,
+}
+
+struct SpellcardRuntime {
+    stage_num: i32,
+    state: i32,
+    ticks_since_started: i32,
+    vms_idx: usize,
+    num_vms: usize,
+    vms: Vec<SpellcardVm>,
+}
+
+impl Default for SpellcardRuntime {
+    fn default() -> Self {
+        Self {
+            stage_num: 1,
+            state: SPELLCARD_STATE_INACTIVE,
+            ticks_since_started: 0,
+            vms_idx: 0,
+            num_vms: 1,
+            vms: Vec::new(),
+        }
+    }
+}
+
+static SPELLCARD_RUNTIME: std::sync::OnceLock<std::sync::Mutex<SpellcardRuntime>> =
+    std::sync::OnceLock::new();
+
+fn spellcard_slot() -> &'static std::sync::Mutex<SpellcardRuntime> {
+    SPELLCARD_RUNTIME.get_or_init(|| std::sync::Mutex::new(SpellcardRuntime::default()))
+}
+
+/// `EffectManager::AddedCallback` / `GuiImpl::MsgRead` spellcard ANM files
+/// needed for each stage (loaded at the same global script offsets in C++).
+#[must_use]
+pub fn spellcard_anm_files(stage_num: i32) -> &'static [&'static str] {
+    match stage_num {
+        1 => &["eff01.anm"],
+        2 => &["eff02.anm"],
+        3 => &["eff03.anm"],
+        4 => &["eff04.anm", "eff04b.anm"],
+        5 => &["eff05.anm"],
+        6 => &["eff05.anm", "eff06.anm"],
+        7 => &["eff02.anm", "eff07.anm"],
+        8 => &["eff07.anm", "eff08.anm"],
+        _ => &["eff01.anm"],
+    }
+}
+
+/// Initialises `g_Stage.numSpellcardVms` / `spellcardVmsIdx` for a stage and
+/// clears any active spellcard background (`EffectManager::AddedCallback`).
+pub fn reset_spellcard_runtime(stage_num: i32) {
+    if let Ok(mut rt) = spellcard_slot().lock() {
+        rt.stage_num = stage_num;
+        rt.state = SPELLCARD_STATE_INACTIVE;
+        rt.ticks_since_started = 0;
+        rt.vms_idx = 0;
+        rt.num_vms = match stage_num {
+            4 | 5 | 6 | 8 => 2,
+            _ => 1,
+        };
+        rt.vms.clear();
+    }
+}
+
+/// `GuiImpl::MsgRead` adjustments for stages 6 / Extra / Phantasm.
+pub fn ack_msg_read(msg_id: i32) {
+    if msg_id % 10 != 0 {
+        return;
+    }
+    if let Ok(mut rt) = spellcard_slot().lock() {
+        match rt.stage_num {
+            6 => rt.vms_idx = 2,
+            7 => {
+                rt.vms_idx = 1;
+                rt.num_vms = 2;
+            }
+            8 => rt.vms_idx = 2,
+            _ => {}
+        }
+    }
+}
+
+/// `(anm key, relative script id)` for the active spellcard background VMs.
+fn spellcard_vm_specs(stage_num: i32, vms_idx: usize) -> Vec<(&'static str, u32)> {
+    match stage_num {
+        1 => vec![("eff01.anm", 0)],
+        2 => vec![("eff02.anm", 0)],
+        3 => vec![("eff03.anm", 0)],
+        4 => vec![("eff04.anm", 0), ("eff04b.anm", 0)],
+        5 => vec![("eff05.anm", 0), ("eff05.anm", 1)],
+        6 => {
+            if vms_idx >= 2 {
+                vec![("eff06.anm", 0), ("eff06.anm", 1)]
+            } else {
+                vec![("eff05.anm", 0), ("eff05.anm", 1)]
+            }
+        }
+        7 => {
+            if vms_idx >= 1 {
+                vec![("eff07.anm", 0), ("eff07.anm", 1)]
+            } else {
+                vec![("eff02.anm", 0)]
+            }
+        }
+        8 => {
+            if vms_idx >= 2 {
+                vec![("eff08.anm", 0), ("eff08.anm", 1)]
+            } else {
+                vec![("eff07.anm", 0), ("eff07.anm", 1)]
+            }
+        }
+        _ => vec![("eff01.anm", 0)],
+    }
+}
+
+#[must_use]
+pub fn spellcard_state() -> i32 {
+    spellcard_slot()
+        .lock()
+        .map_or(SPELLCARD_STATE_INACTIVE, |rt| rt.state)
+}
+
+/// `EclManager::BeginSpellcard` (`EclManager.cpp:661-710`): start the
+/// 60-frame fade and install the `eff0X.anm` spellcard background VMs.
+pub fn begin_spellcard(mgr: Option<&AnmManager>) {
+    if let Ok(mut rt) = spellcard_slot().lock() {
+        rt.state = SPELLCARD_STATE_STARTING;
+        rt.ticks_since_started = 0;
+        let specs = spellcard_vm_specs(rt.stage_num, rt.vms_idx);
+        let count = rt.num_vms.min(specs.len());
+        rt.vms.clear();
+        for &(key, script_id) in specs.iter().take(count) {
+            let mut vm = AnmVm::with_script(key, script_id);
+            if let Some(m) = mgr {
+                vm.tick(m);
+            }
+            rt.vms.push(SpellcardVm { vm });
+        }
+    }
+}
+
+/// `EclManager::EndSpellcard`: return the stage to `SPELLCARD_STATE_INACTIVE`.
+pub fn end_spellcard() {
+    if let Ok(mut rt) = spellcard_slot().lock() {
+        rt.state = SPELLCARD_STATE_INACTIVE;
+        rt.ticks_since_started = 0;
+    }
+}
+
+/// `Stage::OnUpdate` spellcard timer / VM step (`Stage.cpp:479-490`).
+pub fn update_spellcard(mgr: &AnmManager) {
+    if let Ok(mut rt) = spellcard_slot().lock() {
+        if rt.state >= SPELLCARD_STATE_STARTING {
+            if rt.ticks_since_started == 60 {
+                rt.state += 1;
+            }
+            rt.ticks_since_started += 1;
+            for sv in &mut rt.vms {
+                sv.vm.tick(mgr);
+            }
+        }
+    }
+}
+
+/// `Stage::OnDrawLowPrio` spellcard transition square and background VMs
+/// (`Stage.cpp:647-675`).
+pub fn draw_spellcard_phase(mgr: &AnmManager) {
+    let Ok(rt) = spellcard_slot().lock() else {
+        return;
+    };
+    if rt.state == SPELLCARD_STATE_STARTING {
+        let alpha = (rt.ticks_since_started * 255 / 60).clamp(0, 255) as u32;
+        draw_solid_rect(
+            PLAYFIELD_X,
+            PLAYFIELD_Y,
+            PLAYFIELD_W,
+            PLAYFIELD_H,
+            alpha << 24,
+            false,
+        );
+    }
+    if rt.state >= SPELLCARD_STATE_STARTING {
+        for sv in &rt.vms {
+            let _ = mgr.draw_vm(&sv.vm);
+        }
+    }
+}
 
 /// Last stage camera copied for the effect manager, which runs outside
 /// `Stage` (weather and stage background effects read the camera).
@@ -215,6 +410,7 @@ impl Stage {
         };
         // The script executes starting on the first `OnUpdate` (`Stage.cpp:185`).
         let _ = &mut stage;
+        reset_spellcard_runtime(stage_num);
         stage
     }
 
@@ -613,6 +809,9 @@ impl Stage {
             for vm in &mut self.quad_vms {
                 vm.tick(&mgr);
             }
+            // `Stage.cpp:479-490`: spellcard transition timer and background
+            // VMs run after UpdateObjects and before vm1/vm2.
+            update_spellcard(&mgr);
             // `Stage::OnUpdate`: `vm1` / `vm2` run only while a sprite is set.
             if let Some(vm) = &mut self.vm1 {
                 if vm.active_sprite_id > 0 {
@@ -631,6 +830,13 @@ impl Stage {
         // `Supervisor.cpp:637/644` clears the render target to black each
         // frame; the stage background is drawn by the 3D scene itself.
         draw_solid_rect(PLAYFIELD_X, PLAYFIELD_Y, PLAYFIELD_W, PLAYFIELD_H, 0xff00_0000, false);
+
+        // `Stage.cpp`: the stage background objects / VMs are skipped once a
+        // spellcard becomes ACTIVE (the eff0X spellcard background replaces
+        // them); during STARTING they remain visible under the black fade.
+        if spellcard_state() > SPELLCARD_STATE_STARTING {
+            return;
+        }
 
         // `OnDrawHighPrio` draws the stage background VMs before the 3D scene.
         self.draw_bg_vms();
@@ -963,6 +1169,27 @@ impl Stage {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn spellcard_background_specs_cover_stage_variants() {
+        use super::spellcard_vm_specs;
+        assert_eq!(spellcard_vm_specs(1, 0), vec![("eff01.anm", 0)]);
+        assert_eq!(
+            spellcard_vm_specs(4, 0),
+            vec![("eff04.anm", 0), ("eff04b.anm", 0)]
+        );
+        assert_eq!(
+            spellcard_vm_specs(5, 0),
+            vec![("eff05.anm", 0), ("eff05.anm", 1)]
+        );
+        assert_eq!(
+            spellcard_vm_specs(6, 2),
+            vec![("eff06.anm", 0), ("eff06.anm", 1)]
+        );
+        assert_eq!(
+            spellcard_vm_specs(8, 2),
+            vec![("eff08.anm", 0), ("eff08.anm", 1)]
+        );
+    }
     use super::*;
     use crate::player::std_parser::{StdFile, StdInstr};
 
