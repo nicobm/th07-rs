@@ -77,6 +77,8 @@ pub struct Player {
     pub pending_remove_all_items: bool,
     pub pending_clear_bullets: bool,
     pub pending_break_border: bool,
+    /// `CaptureScore = 0; isCapturing = 0` from `BreakBorder` / `UpdateDeath`.
+    pub pending_spellcard_fail: bool,
     pub pending_death_fx: bool,
     pub pending_game_over: bool,
     pub pending_screen_shakes: Vec<(i32, f32, f32)>,
@@ -194,6 +196,7 @@ impl Player {
             pending_remove_all_items: false,
             pending_clear_bullets: false,
             pending_break_border: false,
+            pending_spellcard_fail: false,
             pending_death_fx: false,
             pending_game_over: false,
             pending_screen_shakes: Vec::new(),
@@ -273,6 +276,7 @@ impl Player {
         self.pending_remove_all_items = false;
         self.pending_clear_bullets = false;
         self.pending_break_border = false;
+        self.pending_spellcard_fail = false;
         self.pending_death_fx = false;
         self.pending_game_over = false;
         self.pending_screen_shakes.clear();
@@ -327,6 +331,7 @@ impl Player {
         state.border_timer = 0;
         state.cherry_plus = 0;
         self.pending_break_border = true;
+        self.pending_spellcard_fail = true;
         // `SpawnCancelRegionCircle(&this->pos, 32.0f, 16.0f, 50, 8)`
         self.spawn_cancel_region_circle(self.x, self.y, 32.0, 16.0, 50, 8);
         if manual_bomb {
@@ -626,6 +631,7 @@ impl Player {
             self.respawn_timer -= 1;
             if self.respawn_timer == 0 {
                 state.power_item_count_for_score = 0;
+                self.pending_spellcard_fail = true;
                 if state.lives > 0 {
                     if state.power <= 16 {
                         state.power = 0;

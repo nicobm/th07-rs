@@ -21,6 +21,22 @@ pub use ecl_parser::EclFile;
 /// script cannot grow the bullet vector without bound.
 const MAX_BULLETS: usize = 2048;
 
+/// Official `g_SpellcardScore[141]` (`EnemyManager.cpp:15-37`).
+pub const SPELLCARD_SCORES: [u32; 141] = [
+    2000000, 2000000, 2200000, 2200000, 2400000, 2400000, 2400000, 2400000, 2400000, 2400000, 2600000, 2600000,
+    2600000, 2600000, 2600000, 2600000, 2600000, 2600000, 2600000, 2600000, 2600000, 2600000, 2600000, 2600000,
+    2600000, 2600000, 3000000, 3000000, 3000000, 3000000, 3000000, 3000000, 3000000, 3000000, 3000000, 3000000,
+    3000000, 3000000, 3000000, 3000000, 3000000, 3000000, 3000000, 3000000, 3500000, 3500000, 3500000, 3500000,
+    3500000, 3500000, 3500000, 3500000, 3500000, 3500000, 3500000, 3500000, 3500000, 3500000, 3500000, 3500000,
+    3500000, 3500000, 3500000, 3500000, 3500000, 3500000, 3500000, 3500000, 4000000, 4000000, 4000000, 4000000,
+    4000000, 4000000, 4000000, 4000000, 4000000, 4000000, 4000000, 4000000, 4000000, 4000000, 4000000, 4000000,
+    4000000, 4000000, 4000000, 4000000, 5000000, 5000000, 5000000, 5000000, 5000000, 5000000, 5000000, 5000000,
+    5000000, 5000000, 5000000, 5000000, 5000000, 5000000, 5000000, 5000000, 5000000, 5000000, 5000000, 5000000,
+    5000000, 5000000, 5000000, 5000000, 3000000, 3000000, 3000000, 3000000, 6000000, 6000000, 7000000, 7000000,
+    7000000, 7000000, 7000000, 7000000, 7000000, 7000000, 4000000, 7000000, 7000000, 7000000, 8000000, 8000000,
+    8000000, 8000000, 8000000, 8000000, 8000000, 8000000, 4000000, 8000000, 4000000,
+];
+
 /// `EclInterp` from `EclManager.hpp`: a value interpolation targeting one ECL
 /// variable (`ECL_INIT_INTERP`, 27).
 #[derive(Clone, Copy, Debug, Default)]
@@ -198,7 +214,22 @@ pub struct EnemyBullet {
 pub struct EclGlobals {
     pub ints: [i32; 4],
     pub floats: [f32; 4],
+    /// `spellcardInfo.isActive != 0`.
     pub spellcard_active: bool,
+    /// `spellcardInfo.isActive == 2` (failed via timer callback).
+    pub spellcard_failed: bool,
+    /// `spellcardInfo.isCapturing`.
+    pub spellcard_capturing: bool,
+    /// `spellcardInfo.captureScore` (drained over the spellcard timer).
+    pub spellcard_capture_score: i32,
+    /// `spellcardInfo.scoreDrainRate`.
+    pub spellcard_score_drain_rate: i32,
+    /// `spellcardInfo.spellcardIdx`.
+    pub spellcard_idx: usize,
+    /// `spellcardInfo.usedBomb`: set when a bomb starts during a spellcard.
+    pub spellcard_used_bomb: bool,
+    /// `g_EnemyManager.timer` while a spellcard is being captured.
+    pub spellcard_timer: i32,
     /// `g_EnemyManager.spellcardInfo.grazeBonusScore` (`Player::ScoreGraze`).
     pub graze_bonus_score: i32,
 }
@@ -825,8 +856,19 @@ pub struct CombatWorld {
 /// life, item drop, score, and the parent context's `eclContextArgs` copy.
 type PendingEnemySpawn = (usize, f32, f32, i32, i32, u64, Option<EclArgsSnapshot>);
 
+#[derive(Clone, Debug, Default)]
+struct SpellcardEndInfo {
+    failed: bool,
+    capturing: bool,
+    capture_score: i32,
+    graze_bonus_score: i32,
+    spellcard_idx: usize,
+    name: String,
+}
+
 #[derive(Default)]
 struct EclStepOutputs {
+    spellcard_end: Option<SpellcardEndInfo>,
     new_bullets: Vec<EnemyBullet>,
     laser_ops: Vec<LaserOp>,
     new_items: Vec<Item>,
@@ -1216,9 +1258,23 @@ impl CombatWorld {
                     }
                 }
             }
-            // `RemoveAllEnemies` also triggers non-dying enemies' death
-            // callbacks immediately; defer to the normal death pass via hp=0
-            // and clearing can_die so `reset_enemy_effects` still runs.
+            // `RemoveAllEnemies` triggers non-dying enemies' death callback
+            // immediately (`EnemyManager.cpp:1520-1526`).
+            if !e.can_die {
+                if let Some(cb) = e.death_cb_sub.take() {
+                    e.life_cb_thresholds.fill(-1);
+                    e.timer_cb_threshold = -1;
+                    e.timer_cb_sub = None;
+                    e.periodic_sub = None;
+                    e.bullet_props = None;
+                    e.shoot_interval = 0;
+                    e.call_stack.clear();
+                    e.wait_timer = 0;
+                    e.sub_id = Some(cb);
+                    e.pc = 0;
+                    e.ecl_time = 0;
+                }
+            }
         }
         self.pending_popups.extend(popups);
         total_score
@@ -1269,6 +1325,55 @@ impl CombatWorld {
         self.cancel_all_bullets_as(ItemKind::PointBullet, state);
     }
 
+    /// `BulletManager::DespawnBullets` (`BulletManager.cpp:529-600`): every
+    /// active bullet becomes an auto-collected point-bullet item and awards a
+    /// rising score popup (2000, +20 each, capped at `max_score`). When
+    /// `turn_into_item` is set, lasers also drop items at 32 px intervals.
+    pub fn despawn_bullets(&mut self, max_score: i32, turn_into_item: bool) -> i32 {
+        let mut score = 0i32;
+        let mut score_bonus = 2000i32;
+        let bullets = std::mem::take(&mut self.bullets);
+        for b in &bullets {
+            if !b.active {
+                continue;
+            }
+            self.items
+                .push(Self::make_auto_item(ItemKind::PointBullet, b.x, b.y));
+            let color = if score_bonus >= max_score {
+                0xffff_ff00
+            } else {
+                0xffff_ffff
+            };
+            self.push_popup1(b.x, b.y, score_bonus, color);
+            score += score_bonus;
+            score_bonus += 20;
+            if score_bonus > max_score {
+                score_bonus = max_score;
+            }
+        }
+        let lasers = std::mem::take(&mut self.lasers);
+        if turn_into_item {
+            for l in &lasers {
+                if !l.active {
+                    continue;
+                }
+                self.items
+                    .push(Self::make_auto_item(ItemKind::PointBullet, l.x, l.y));
+                let (sine, cosine) = l.angle.sin_cos();
+                let mut offset = l.start_offset;
+                while l.end_offset > offset {
+                    self.items.push(Self::make_auto_item(
+                        ItemKind::PointBullet,
+                        l.x + cosine * offset,
+                        l.y + sine * offset,
+                    ));
+                    offset += 32.0;
+                }
+            }
+        }
+        score
+    }
+
     /// Applies deferred side effects produced by `Player::update` / `Die` /
     /// `BreakBorder`, mirroring the direct manager calls in `Player.cpp`.
     fn apply_player_events(
@@ -1303,6 +1408,13 @@ impl CombatWorld {
             player.pending_clear_bullets = false;
             self.bullets.clear();
             self.lasers.clear();
+        }
+        if player.pending_spellcard_fail {
+            player.pending_spellcard_fail = false;
+            if let Ok(mut g) = self.ecl_globals.lock() {
+                g.spellcard_capture_score = 0;
+                g.spellcard_capturing = false;
+            }
         }
         let shakes = std::mem::take(&mut player.pending_screen_shakes);
         for (duration, start, end) in shakes {
@@ -3886,8 +3998,24 @@ impl CombatWorld {
             e.timer_cb_threshold = -1;
             e.timer_cb_sub = e.death_cb_sub;
             e.timer = 0;
-            if !e.is_survival_spellcard && out.clear_bullets.is_none() {
-                out.clear_bullets = Some(false);
+            if !e.is_survival_spellcard {
+                if out.clear_bullets.is_none() {
+                    out.clear_bullets = Some(false);
+                }
+                let globals = e.ecl_globals.clone();
+                if let Ok(mut g) = globals.lock() {
+                    g.spellcard_capture_score = 0;
+                    g.spellcard_capturing = false;
+                    if g.spellcard_active {
+                        // `isActive++` in `HandleTimerCallback`.
+                        g.spellcard_failed = true;
+                    }
+                }
+                // `cherryPenalty = (cherry - cherryStart) * 0.25` rounded down
+                // to a multiple of 10.
+                let mut penalty = ((state.cherry as f32) * 0.25) as i32;
+                penalty -= penalty % 10;
+                state.cherry = (state.cherry - penalty).max(0);
             }
             e.clear_minions = true;
             e.periodic_sub = None;
@@ -4715,11 +4843,23 @@ impl CombatWorld {
                         default_spell.to_owned()
                     };
                     e.spellcard = Some(name);
-                    // `EclManager::BeginSpellcard`: mark the spellcard active
-                    // globally and reset the rank scaling parameters for its
-                    // duration.
+                    // `EclManager::BeginSpellcard`: reset the spellcard capture
+                    // bookkeeping (the original reads the index from the high
+                    // 16 bits of args[0]).
+                    let spellcard_idx = ((ins.arg_i32(0) as u32 >> 16) & 0xffff) as usize;
+                    let capture_score =
+                        SPELLCARD_SCORES.get(spellcard_idx).copied().unwrap_or(0) as i32;
+                    let drain_divisor = (e.timer_cb_threshold / 60 + 10).max(1);
+                    let score_drain_rate = capture_score / drain_divisor;
                     if let Ok(mut g) = e.ecl_globals.lock() {
                         g.spellcard_active = true;
+                        g.spellcard_failed = false;
+                        g.spellcard_capturing = true;
+                        g.spellcard_capture_score = capture_score;
+                        g.spellcard_score_drain_rate = score_drain_rate;
+                        g.spellcard_idx = spellcard_idx;
+                        g.spellcard_timer = 0;
+                        g.graze_bonus_score = 0;
                     }
                     crate::player::stage::begin_spellcard(mgr);
                     e.bullet_rank_speed = [-0.5, 0.5];
@@ -4749,18 +4889,35 @@ impl CombatWorld {
                     }
                 }
                 91 => {
-                    // ECL_END_SPELLCARD
-                    e.spellcard = None;
+                    // ECL_END_SPELLCARD -> `EclManager::EndSpellcard`.
+                    // The actual bullet/enemy clearing and capture score are
+                    // deferred to the end of the enemy step (the VM cannot
+                    // mutably borrow the world from inside the enemy loop).
+                    let name = e.spellcard.take().unwrap_or_default();
+                    let mut end_info = None;
                     if let Ok(mut g) = e.ecl_globals.lock() {
-                        g.spellcard_active = false;
+                        if g.spellcard_active {
+                            end_info = Some(SpellcardEndInfo {
+                                failed: g.spellcard_failed,
+                                capturing: g.spellcard_capturing,
+                                capture_score: g.spellcard_capture_score,
+                                graze_bonus_score: g.graze_bonus_score,
+                                spellcard_idx: g.spellcard_idx,
+                                name,
+                            });
+                            g.spellcard_active = false;
+                            g.spellcard_capturing = false;
+                            g.spellcard_failed = false;
+                        }
+                    }
+                    if let Some(info) = end_info {
+                        out.spellcard_end = Some(info);
+                        out.clear_special_effects = true;
+                        if let Ok(snd) = global_sound().lock() {
+                            snd.play_sfx(sfx::ENEMY_SPELLCARD_END);
+                        }
                     }
                     crate::player::stage::end_spellcard();
-                    state.add_score(100_000);
-                    out.clear_bullets = Some(true);
-                    out.clear_special_effects = true;
-                    if let Ok(snd) = global_sound().lock() {
-                        snd.play_sfx(sfx::ENEMY_SPELLCARD_END);
-                    }
                 }
                 92 | 93 => {
                     // ECL_SPAWN_ENEMY_ABS / REL (`EclManager.cpp:1831-1859`).
@@ -5228,6 +5385,30 @@ impl CombatWorld {
             e.pc += 1;
         }
         e.ecl_time += 1;
+        // `EclManager.cpp:2247-2264`: drain the spellcard capture score once
+        // per frame for boss slot 0 while the spellcard is still capturing.
+        if e.is_boss && e.boss_id == 0 {
+            let survival = e.is_survival_spellcard;
+            let globals = e.ecl_globals.clone();
+            if let Ok(mut g) = globals.lock() {
+                if g.spellcard_active && g.spellcard_capturing {
+                    if !survival {
+                        let base = SPELLCARD_SCORES
+                            .get(g.spellcard_idx)
+                            .copied()
+                            .unwrap_or(0) as f32;
+                        let mut score = (base
+                            - g.spellcard_timer as f32
+                                * g.spellcard_score_drain_rate as f32
+                                / 60.0)
+                            as i32;
+                        score -= score % 10;
+                        g.spellcard_capture_score = score;
+                    }
+                    g.spellcard_timer += 1;
+                }
+            };
+        }
     }
 
     /// Advances enemies, bullets, lasers, items, collisions, and Supernatural Border.
@@ -5243,7 +5424,13 @@ impl CombatWorld {
 
         // Bomb damage/cancellation now comes from `BombData::Bomb*Calc`
         // opening real `bomb_damage_regions` and `bomb_cancel_regions`.
-        let _ = bomb_activated;
+        if bomb_activated {
+            if let Ok(mut g) = self.ecl_globals.lock() {
+                g.spellcard_capture_score = 0;
+                g.spellcard_capturing = false;
+                g.spellcard_used_bomb = g.spellcard_active;
+            }
+        }
 
         // Exactly ONE `global_anm()` lock for the whole frame. `run_enemy_ecl`,
         // `make_enemy` and `AnmVm::tick` all borrow this guard: taking the
@@ -5570,6 +5757,22 @@ impl CombatWorld {
         }
         self.update_screen_effects();
 
+        if let Some(info) = out.spellcard_end.take() {
+            // `EclManager::EndSpellcard` (`EclManager.cpp:760-846`).
+            if !info.failed {
+                let mut bonus_score = self.despawn_bullets(8000, true);
+                bonus_score = self.remove_all_enemies(8000, bonus_score);
+                if bonus_score != 0 {
+                    state.add_score(bonus_score as u64);
+                }
+                if info.capturing {
+                    let capture_bonus = info.capture_score + info.graze_bonus_score;
+                    state.add_score(capture_bonus.max(0) as u64);
+                    state.spell_cards_captured += 1;
+                }
+            }
+            let _ = (info.spellcard_idx, info.name);
+        }
         if let Some(spawn_items) = out.clear_bullets {
             if spawn_items {
                 self.cancel_all_bullets(state);
@@ -5612,6 +5815,9 @@ impl CombatWorld {
         if out.clear_special_effects {
             // `EndSpellcard` releases every boss's special ring.
             for e in &mut self.enemies {
+                if !e.is_boss {
+                    continue;
+                }
                 if let Some(slot) = e.special_effect.take() {
                     if let Ok(mut fx) = crate::effect::global_effects().lock() {
                         fx.clear_effect(slot);
@@ -5641,6 +5847,10 @@ impl CombatWorld {
         self.items.extend(out.new_items);
 
         let spellcard_active = self.spellcard_active();
+        let spellcard_used_bomb = self
+            .ecl_globals
+            .lock()
+            .is_ok_and(|g| g.spellcard_used_bomb);
         let stage_factor = if state.stage >= 5 { 10 } else { state.stage * 2 };
         let shot_ctx = Self::effect_ctx(player.x, player.y, state);
         let enemy_snapshots: Vec<_> = self
@@ -5788,11 +5998,23 @@ impl CombatWorld {
             state.add_score((damage / 5 * 10) as u64);
             if can_be_damaged {
                 if spellcard_active {
-                    // `collisionOut == 0` (normal shot): /7 while capturing.
-                    if damage > 7 {
-                        damage /= 7;
-                    } else if damage != 0 {
-                        damage = 1;
+                    // `EnemyManager.cpp:847-875`: normal shots /7, bomb damage
+                    // /2.5 only when the bomb was used during the spellcard,
+                    // otherwise bomb damage is nullified.
+                    if collision_out == 0 {
+                        if damage > 7 {
+                            damage /= 7;
+                        } else if damage != 0 {
+                            damage = 1;
+                        }
+                    } else if spellcard_used_bomb {
+                        if damage > 2 {
+                            damage = (damage as f32 / 2.5) as i32;
+                        } else if damage != 0 {
+                            damage = 1;
+                        }
+                    } else {
+                        damage = 0;
                     }
                 }
                 if e.invuln_timer > 0 {
@@ -5809,6 +6031,8 @@ impl CombatWorld {
 
         // Defeated enemies, death callbacks & item drops
         // (`EnemyManager.cpp:943-1040`).
+        let spellcard_active_on_death = self.spellcard_active();
+        let mut boss_death_clear = false;
         let mut pending_death_effects: Vec<(i32, [f32; 3], i32)> = Vec::new();
         for e in &mut self.enemies {
             if !e.active || e.hp > 0 || !e.can_die {
@@ -5896,6 +6120,9 @@ impl CombatWorld {
                     self.random_item_spawn_idx =
                         self.random_item_spawn_idx.wrapping_add(1);
                 }
+                if e.is_boss && !spellcard_active_on_death {
+                    boss_death_clear = true;
+                }
                 e.hp = 0;
             }
             if e.death_anm[0] >= 0 {
@@ -5935,6 +6162,15 @@ impl CombatWorld {
                 false
             }
         });
+        if boss_death_clear {
+            // `EnemyManager.cpp:999-1008`: boss death outside a spellcard
+            // clears bullets/enemies for bonus score.
+            let mut bonus_score = self.despawn_bullets(8000, true);
+            bonus_score = self.remove_all_enemies(8000, bonus_score);
+            if bonus_score != 0 {
+                state.add_score(bonus_score as u64);
+            }
+        }
 
         // Update bullets, lasers, graze, and player hit detection
         {
@@ -8868,6 +9104,225 @@ mod tests {
         assert_eq!(world.enemies[0].hp, 100, "projectile contact does not lose life");
         assert_eq!(state.graze, 1);
         assert_eq!(state.score, 2_000);
+    }
+
+    #[test]
+    fn begin_spellcard_initializes_capture_state_and_drains_score() {
+        // idx 0 => 2,000,000; timerCallbackThreshold 600 => 10 + 10 = 20
+        // divisor => scoreDrainRate 100,000.
+        let mut world = world_with_sub(vec![
+            ins(114, 0, 0, &[600]),
+            ins(90, 0, 12, &[0]),
+        ]);
+        let mut e = enemy_running(0);
+        e.is_boss = true;
+        e.boss_id = 0;
+        e.hp = 10_000;
+        e.ecl_globals = world.ecl_globals.clone();
+        world.enemies.push(e);
+        let mut player = Player::new(ShotType::ReimuA);
+        let mut state = GameState::default();
+
+        world.update(&mut player, &mut state, false, false);
+        {
+            let g = world.ecl_globals.lock().expect("globals");
+            assert!(g.spellcard_active);
+            assert!(!g.spellcard_failed);
+            assert!(g.spellcard_capturing);
+            assert_eq!(g.spellcard_idx, 0);
+            assert_eq!(g.spellcard_score_drain_rate, 100_000);
+            assert_eq!(g.spellcard_capture_score, 2_000_000);
+            assert_eq!(g.graze_bonus_score, 0);
+            assert_eq!(g.spellcard_timer, 1);
+        }
+        assert!(world.enemies[0].spellcard.is_some());
+
+        // One more frame: 2,000,000 - 100,000 / 60 = 1,998,333 -> rounded to
+        // the nearest lower multiple of 10 => 1,998,330.
+        world.update(&mut player, &mut state, false, false);
+        let g = world.ecl_globals.lock().expect("globals");
+        assert_eq!(g.spellcard_capture_score, 1_998_330);
+        assert_eq!(g.spellcard_timer, 2);
+    }
+
+    #[test]
+    fn spellcard_end_awards_capture_bonus_and_clears_bullets() {
+        let mut world = world_with_sub(vec![
+            ins(114, 0, 0, &[600]),
+            ins(90, 0, 12, &[0]),
+            ins(91, 1, 24, &[]),
+        ]);
+        let mut e = enemy_running(0);
+        e.is_boss = true;
+        e.boss_id = 0;
+        e.hp = 10_000;
+        e.ecl_globals = world.ecl_globals.clone();
+        world.enemies.push(e);
+        let mut player = Player::new(ShotType::ReimuA);
+        let mut state = GameState::default();
+
+        // Frame 1: BeginSpellcard.
+        world.update(&mut player, &mut state, false, false);
+        // Add a bullet before the EndSpellcard frame.
+        world
+            .bullets
+            .push(make_test_bullet(0, 0, PLAYFIELD_X + 100.0, PLAYFIELD_Y + 100.0, 0.0, 0.0));
+
+        // Frame 2: EndSpellcard => DespawnBullets(8000,true)=2000 +
+        // RemoveAllEnemies(8000,2000) + capture score 2,000,000.
+        world.update(&mut player, &mut state, false, false);
+        assert!(!world.ecl_globals.lock().expect("globals").spellcard_active);
+        assert_eq!(world.bullets.len(), 0);
+        assert_eq!(state.spell_cards_captured, 1);
+        assert_eq!(state.score, 2_002_000);
+        assert_eq!(world.items.len(), 1);
+        assert_eq!(world.items[0].kind, ItemKind::PointBullet);
+        assert_eq!(world.pending_popups.len(), 1);
+        assert_eq!(world.pending_popups[0].value, 2000);
+    }
+
+    #[test]
+    fn spellcard_bomb_and_timer_failure_paths() {
+        // Bomb during a spellcard clears capture state and marks usedBomb.
+        let mut world = world_with_sub(vec![
+            ins(114, 0, 0, &[600]),
+            ins(90, 0, 12, &[0]),
+            ins(91, 2, 24, &[]),
+        ]);
+        let mut e = enemy_running(0);
+        e.is_boss = true;
+        e.boss_id = 0;
+        e.hp = 10_000;
+        e.ecl_globals = world.ecl_globals.clone();
+        world.enemies.push(e);
+        let mut player = Player::new(ShotType::ReimuA);
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+
+        world.update(&mut player, &mut state, true, false);
+        {
+            let g = world.ecl_globals.lock().expect("globals");
+            assert!(g.spellcard_active);
+            assert!(g.spellcard_used_bomb);
+            assert!(!g.spellcard_capturing);
+            assert_eq!(g.spellcard_capture_score, 0);
+        }
+        // End on frame 3 (time 2): clears bullets/enemies but grants no capture
+        // bonus and does not increment the captured counter.
+        world.update(&mut player, &mut state, false, false);
+        assert!(!world.ecl_globals.lock().expect("globals").spellcard_active);
+        assert_eq!(state.spell_cards_captured, 0);
+        assert_eq!(state.score, 0);
+
+        // Timeout callback: non-survival timer callback fails the spellcard,
+        // removes bullets, and applies the 25% cherry penalty (multiple of 10).
+        let mut world = world_with_subs(vec![vec![]]);
+        let mut e = enemy_running(0);
+        e.is_boss = true;
+        e.boss_id = 0;
+        e.timer = 1;
+        e.timer_cb_threshold = 2;
+        e.ecl_globals = world.ecl_globals.clone();
+        world.enemies.push(e);
+        if let Ok(mut g) = world.ecl_globals.lock() {
+            g.spellcard_active = true;
+            g.spellcard_capturing = true;
+            g.spellcard_capture_score = 123_450;
+            g.spellcard_idx = 0;
+        }
+        world
+            .bullets
+            .push(make_test_bullet(0, 0, PLAYFIELD_X + 100.0, PLAYFIELD_Y + 100.0, 0.0, 0.0));
+        let mut state = GameState {
+            cherry: 1000,
+            ..GameState::default()
+        };
+        world.update(&mut player, &mut state, false, false);
+        let g = world.ecl_globals.lock().expect("globals");
+        assert!(g.spellcard_failed);
+        assert!(!g.spellcard_capturing);
+        assert_eq!(g.spellcard_capture_score, 0);
+        assert_eq!(state.cherry, 750); // 1000 - 250
+        assert!(world.bullets.is_empty());
+    }
+
+    #[test]
+    fn despawn_bullets_scores_and_spawns_items_and_popups() {
+        let mut world = world_with_sub(vec![]);
+        for (i, x) in [100.0f32, 120.0, 140.0].into_iter().enumerate() {
+            let mut b = make_test_bullet(
+                0,
+                0,
+                PLAYFIELD_X + x,
+                PLAYFIELD_Y + 80.0,
+                0.0,
+                0.0,
+            );
+            b.timer2 = i as i32;
+            world.bullets.push(b);
+        }
+        world.lasers.push(EnemyLaser {
+            id: 1,
+            x: PLAYFIELD_X + 200.0,
+            y: PLAYFIELD_Y + 100.0,
+            angle: 0.0,
+            speed: 0.0,
+            start_offset: 0.0,
+            end_offset: 100.0,
+            start_length: 100.0,
+            width: 16.0,
+            target_width: 16.0,
+            timer: 0,
+            start_time: 0,
+            duration: 100,
+            end_time: 10,
+            hitbox_start_time: 0,
+            hitbox_end_time: 100,
+            flags: 0,
+            hide_warning: 0,
+            state: LaserState::Active,
+            color: 0xffff_ffff,
+            grazed: false,
+            active: true,
+        });
+        let score = world.despawn_bullets(8000, true);
+        assert_eq!(score, 2000 + 2020 + 2040);
+        assert!(world.bullets.is_empty());
+        assert!(world.lasers.is_empty());
+        // 3 bullets + laser origin + offsets 0/32/64/96 (duplicating origin
+        // at startOffset 0, as in the C++) = 8 items.
+        assert_eq!(world.items.len(), 8);
+        assert!(world
+            .items
+            .iter()
+            .all(|i| i.kind == ItemKind::PointBullet && i.state == ItemState::AutoCollect));
+        assert_eq!(world.pending_popups.len(), 3);
+        assert_eq!(world.pending_popups[0].value, 2000);
+        assert_eq!(world.pending_popups[2].value, 2040);
+    }
+
+    #[test]
+    fn boss_death_outside_spellcard_clears_bullets_and_minions() {
+        let mut world = world_with_subs(vec![vec![]]);
+        let mut boss = enemy_running(0);
+        boss.is_boss = true;
+        boss.boss_id = 0;
+        boss.hp = 0;
+        boss.can_die = true;
+        boss.death_type = 0;
+        boss.score_value = 0;
+        boss.item_drop = -2;
+        boss.ecl_globals = world.ecl_globals.clone();
+        world.enemies.push(boss);
+        world
+            .bullets
+            .push(make_test_bullet(0, 0, PLAYFIELD_X + 100.0, PLAYFIELD_Y + 100.0, 0.0, 0.0));
+        let mut player = Player::new(ShotType::ReimuA);
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(state.score, 2000);
+        assert!(world.bullets.is_empty());
+        assert_eq!(world.items.len(), 1);
     }
 
     #[test]
