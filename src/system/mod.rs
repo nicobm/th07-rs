@@ -243,7 +243,7 @@ impl Supervisor {
         self.game.stage = next;
         self.game.stage_frame = 0;
         self.prev_game_input = 0;
-        self.player.bullets.clear();
+        self.player.reset_stage_shots();
         self.player.active_bomb = None;
         self.player.bomb_timer = 0;
         self.stage = Some(Stage::load(next));

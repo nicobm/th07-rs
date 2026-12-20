@@ -269,12 +269,15 @@ impl ShtFile {
         Ok(Self { header, levels })
     }
 
-    /// Selects the highest power level whose `required_power <= power`.
+    /// Selects the active power level the way `Player::SpawnBullets` does:
+    /// `while (power >= level->requiredPower) level++;` so each level's
+    /// `required_power` is the threshold of the *next* tier (e.g. a power of 0
+    /// uses the level whose `required_power` is 8).
     pub fn level_for_power(&self, power: i32) -> Option<&ShtLevel> {
         self.levels
             .iter()
-            .filter(|lvl| lvl.required_power <= power)
-            .max_by_key(|lvl| lvl.required_power)
+            .find(|lvl| power < lvl.required_power)
+            .or_else(|| self.levels.last())
     }
 }
 
@@ -324,9 +327,9 @@ mod tests {
         buf.extend_from_slice(&1.41f32.to_le_bytes()); // speed_diagonal_focus
         // 2 ShtLevel entries pointing to 0x44 and 0xac
         buf.extend_from_slice(&0x44u32.to_le_bytes());
-        buf.extend_from_slice(&0i32.to_le_bytes());
-        buf.extend_from_slice(&0xacu32.to_le_bytes());
         buf.extend_from_slice(&8i32.to_le_bytes());
+        buf.extend_from_slice(&0xacu32.to_le_bytes());
+        buf.extend_from_slice(&16i32.to_le_bytes());
         // Level 0: 1 entry + terminator (-1)
         assert_eq!(buf.len(), 0x44);
         push_entry(
@@ -401,7 +404,7 @@ mod tests {
         assert_eq!(parsed.header.poc_y, 128.0);
         assert_eq!(parsed.levels.len(), 2);
         assert_eq!(parsed.levels[0].entry_offset, 0x44);
-        assert_eq!(parsed.levels[0].required_power, 0);
+        assert_eq!(parsed.levels[0].required_power, 8);
         assert_eq!(parsed.levels[0].entries.len(), 1);
         let e0 = &parsed.levels[0].entries[0];
         assert_eq!(e0.fire_interval, 4);
@@ -413,8 +416,9 @@ mod tests {
         assert_eq!(e1.update_callback, ShtUpdateFunc::Homing);
         assert_eq!(e1.draw_callback, ShtDrawFunc::WithTrail);
         assert_eq!(e1.hit_callback, ShtHitFunc::OnMissileHit);
-        assert_eq!(parsed.level_for_power(4).map(|l| l.required_power), Some(0));
-        assert_eq!(parsed.level_for_power(8).map(|l| l.required_power), Some(8));
+        assert_eq!(parsed.level_for_power(4).map(|l| l.required_power), Some(8));
+        assert_eq!(parsed.level_for_power(8).map(|l| l.required_power), Some(16));
+        assert_eq!(parsed.level_for_power(100).map(|l| l.required_power), Some(16));
         assert_eq!(SHOOTER_FILES[0], "ply00a.sht");
         assert_eq!(SHOOTER_FILES_FOCUS[5], "ply02bs.sht");
     }

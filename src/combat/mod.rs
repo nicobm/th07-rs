@@ -5325,49 +5325,10 @@ impl CombatWorld {
         self.bullets.extend(out.new_bullets);
         Self::apply_laser_ops(&mut self.lasers, out.laser_ops, player);
         self.items.extend(out.new_items);
-        drop(anm_guard);
-
-        // Helper: only target/damage enemies that are actually inside the visible playfield.
-        let is_on_screen = |e: &Enemy| -> bool {
-            e.x >= PLAYFIELD_X
-                && e.x <= PLAYFIELD_X + PLAYFIELD_W
-                && e.y >= PLAYFIELD_Y
-                && e.y <= PLAYFIELD_Y + PLAYFIELD_H
-        };
-
-        // Homing steering runs before hit detection; damage is collected per
-        // enemy per frame like `Player::CalcDamageToEnemy` /
-        // `EnemyManager::OnUpdate` (`EnemyManager.cpp:776-936`).
-        for pb in &mut player.bullets {
-            if !pb.active || !pb.homing {
-                continue;
-            }
-            let target = self
-                .enemies
-                .iter()
-                .filter(|e| {
-                    e.active
-                        && e.invuln_timer == 0
-                        && e.can_die
-                        && e.is_hittable
-                        && e.can_be_damaged
-                        && !e.has_no_collision
-                        && is_on_screen(e)
-                })
-                .min_by(|a, b| {
-                    let da = (a.x - pb.x).powi(2) + (a.y - pb.y).powi(2);
-                    let db = (b.x - pb.x).powi(2) + (b.y - pb.y).powi(2);
-                    da.total_cmp(&db)
-                });
-            if let Some(target) = target {
-                let ang = (target.y - pb.y).atan2(target.x - pb.x);
-                pb.vx = pb.vx * 0.85 + ang.cos() * 9.5 * 0.15;
-                pb.vy = pb.vy * 0.85 + ang.sin() * 9.5 * 0.15;
-            }
-        }
 
         let spellcard_active = self.spellcard_active();
         let stage_factor = if state.stage >= 5 { 10 } else { state.stage * 2 };
+        let shot_ctx = Self::effect_ctx(player.x, player.y, state);
         let enemy_snapshots: Vec<_> = self
             .enemies
             .iter()
@@ -5407,34 +5368,69 @@ impl CombatWorld {
             if !active || !can_die || !is_hittable || has_no_collision {
                 continue;
             }
-            let hit_r = hitbox[0].max(hitbox[1]).max(0.1);
-            let graze_r = graze_box[0].max(graze_box[1]);
-            let mut raw_damage = 0i32;
-            for pb in &mut player.bullets {
-                if !pb.active {
-                    continue;
+            // `EnemyManager.cpp:776-793`: hitbox then graze-size
+            // `Player::CalcDamageToEnemy` calls with chef collisionOut.
+            let bomb_in_use = player.bomb_timer > 0;
+            let mut collision_out = 0i32;
+            let mut raw_damage = player.calc_damage_to_enemy(
+                [ex, ey],
+                [hitbox[0], hitbox[1]],
+                bomb_in_use,
+                &mut self.rng,
+                Some(&shot_ctx),
+                mgr,
+                &mut collision_out,
+            );
+            if graze_box[0] > 0.0 {
+                let graze_damage = player.calc_damage_to_enemy(
+                    [ex, ey],
+                    [graze_box[0], graze_box[1]],
+                    bomb_in_use,
+                    &mut self.rng,
+                    Some(&shot_ctx),
+                    mgr,
+                    &mut collision_out,
+                );
+                if collision_out == 0 {
+                    raw_damage += (graze_damage as f32 / 2.5) as i32;
                 }
-                let dx = pb.x - ex;
-                let dy = pb.y - ey;
-                let dist_sq = dx * dx + dy * dy;
-                let hit = dist_sq <= hit_r * hit_r;
-                let grazed = !hit && graze_box[0] > 0.0 && dist_sq <= graze_r * graze_r;
-                if !hit && !grazed {
-                    continue;
+            }
+            // Homing / Sakuya target selection (`EnemyManager.cpp:886-935`).
+            let sakuya = matches!(
+                state.shot_type,
+                crate::game::ShotType::SakuyaA | crate::game::ShotType::SakuyaB
+            );
+            if is_boss {
+                let diff_x = player.position_of_last_enemy_hit[0] - player.x;
+                let enemy_diff_x = ex - player.x;
+                if !player.targeting_enemy || diff_x.abs() > enemy_diff_x.abs() {
+                    player.position_of_last_enemy_hit = [ex, ey];
                 }
-                // `CalcDamageToEnemy`: during a bomb player shot damage is /3
-                // (minimum 1).
-                let mut dmg = if player.bomb_timer > 0 {
-                    (pb.damage / 3).max(1)
+                if sakuya {
+                    let diff_x = player.sakuya_target_position[0] - player.x;
+                    let angle = (ey - player.y).atan2(ex - player.x);
+                    if (-std::f32::consts::TAU / 3.0..=-std::f32::consts::PI / 3.0)
+                        .contains(&angle)
+                        && (!player.targeting_enemy || diff_x.abs() > enemy_diff_x.abs())
+                    {
+                        player.sakuya_target_position = [ex, ey];
+                        player.targeting_enemy = true;
+                    }
                 } else {
-                    pb.damage
-                };
-                if grazed {
-                    dmg = (dmg as f32 / 2.5) as i32;
+                    player.targeting_enemy = true;
                 }
-                if dmg > 0 {
-                    pb.active = false;
-                    raw_damage += dmg;
+            }
+            if !player.targeting_enemy {
+                if player.position_of_last_enemy_hit[1] < ey {
+                    player.position_of_last_enemy_hit = [ex, ey];
+                }
+                if sakuya && player.sakuya_target_position[1] < -900.0 {
+                    let angle = (ey - player.y).atan2(ex - player.x);
+                    if (-std::f32::consts::TAU / 3.0..=-std::f32::consts::PI / 3.0)
+                        .contains(&angle)
+                    {
+                        player.sakuya_target_position = [ex, ey];
+                    }
                 }
             }
             if raw_damage <= 0 {
@@ -5618,7 +5614,7 @@ impl CombatWorld {
             let ctx = Self::effect_ctx(player.x, player.y, state);
             if let Ok(mut fx) = crate::effect::global_effects().lock() {
                 for (id, pos, count) in pending_death_effects {
-                    fx.spawn_effect(id, pos, count, 0xffff_ffff, &ctx, None);
+                    fx.spawn_effect(id, pos, count, 0xffff_ffff, &ctx, mgr);
                 }
             }
         }
@@ -5994,6 +5990,7 @@ impl CombatWorld {
         if self.stage_cleared && self.clear_timer > 0 {
             self.clear_timer -= 1;
         }
+        drop(anm_guard);
         false
     }
 
@@ -6699,16 +6696,7 @@ mod tests {
         let mut player = Player::new(ShotType::ReimuA);
         player.invuln_timer = 0;
         player.bullets.clear();
-        player.bullets.push(PlayerBullet {
-            x: 220.0,
-            y: 200.0,
-            vx: 0.0,
-            vy: 0.0,
-            damage: 10,
-            homing: false,
-            color: 0,
-            active: true,
-        });
+        player.bullets.push(PlayerBullet::simple(220.0, 200.0, 0.0, 0.0, 10, false));
         let mut state = GameState::default();
         world.update(&mut player, &mut state, false, false);
         assert_eq!(
@@ -6718,16 +6706,7 @@ mod tests {
 
         // Widen the hitbox; the same shot must now connect.
         world.enemies[0].hitbox = [32.0, 32.0, 32.0];
-        player.bullets.push(PlayerBullet {
-            x: 220.0,
-            y: 200.0,
-            vx: 0.0,
-            vy: 0.0,
-            damage: 10,
-            homing: false,
-            color: 0,
-            active: true,
-        });
+        player.bullets.push(PlayerBullet::simple(220.0, 200.0, 0.0, 0.0, 10, false));
         world.update(&mut player, &mut state, false, false);
         assert!(
             world.enemies[0].hp < 100,
@@ -7443,32 +7422,14 @@ mod tests {
 
         let mut player = Player::new(ShotType::ReimuA);
         let mut state = GameState::default();
-        player.bullets.push(PlayerBullet {
-            x: 200.0,
-            y: 200.0,
-            vx: 0.0,
-            vy: 0.0,
-            damage: 10,
-            homing: false,
-            color: 0,
-            active: true,
-        });
+        player.bullets.push(PlayerBullet::simple(200.0, 200.0, 0.0, 0.0, 10, false));
         world.update(&mut player, &mut state, false, false);
         assert_eq!(world.enemies[0].hp, 100, "`isHittable` blocks damage");
 
         // `canBeDamaged = false` blocks it just the same.
         world.enemies[0].is_hittable = true;
         world.enemies[0].can_be_damaged = false;
-        player.bullets.push(PlayerBullet {
-            x: 200.0,
-            y: 200.0,
-            vx: 0.0,
-            vy: 0.0,
-            damage: 10,
-            homing: false,
-            color: 0,
-            active: true,
-        });
+        player.bullets.push(PlayerBullet::simple(200.0, 200.0, 0.0, 0.0, 10, false));
         world.update(&mut player, &mut state, false, false);
         assert_eq!(world.enemies[0].hp, 100, "`canBeDamaged` blocks damage");
     }
@@ -7907,16 +7868,7 @@ mod tests {
         let mut player = Player::new(ShotType::ReimuA);
         player.x = 192.0;
         player.y = 400.0;
-        player.bullets.push(PlayerBullet {
-            x: 192.0,
-            y: 100.0,
-            vx: 0.0,
-            vy: 0.0,
-            damage: 14,
-            homing: false,
-            color: 0xffff_ffff,
-            active: true,
-        });
+        player.bullets.push(PlayerBullet::simple(192.0, 100.0, 0.0, 0.0, 14, false));
         let mut state = GameState::default();
         world.update(&mut player, &mut state, false, false);
 
@@ -7999,16 +7951,7 @@ mod tests {
         let mut player = Player::new(ShotType::ReimuA);
         player.x = 1000.0;
         player.y = 1000.0;
-        player.bullets.push(crate::player::PlayerBullet {
-            x: ex,
-            y: ey,
-            vx: 0.0,
-            vy: 0.0,
-            damage: 50,
-            homing: false,
-            color: 0xffff_ffff,
-            active: true,
-        });
+        player.bullets.push(PlayerBullet::simple(ex, ey, 0.0, 0.0, 50, false));
 
         let mut state = GameState::default();
         world.update(&mut player, &mut state, false, false);
@@ -8230,35 +8173,61 @@ mod tests {
     }
 
     #[test]
-    fn homing_ignores_offscreen_enemies_and_picks_nearest_visible() {
+    fn enemy_target_selection_and_homing_update_match_cpp() {
         let mut world = CombatWorld::new(1);
         world.ecl = None;
         let mut state = GameState::new(Difficulty::Normal, ShotType::ReimuA, 1, false);
         let mut player = Player::new(ShotType::ReimuA);
         player.x = PLAYFIELD_X + 192.0;
         player.y = PLAYFIELD_Y + 380.0;
-        player.bullets.push(PlayerBullet {
-            x: player.x,
-            y: player.y - 20.0,
-            vx: 0.0,
-            vy: -10.0,
-            damage: 10,
-            homing: true,
-            color: 0xffff_ffff,
-            active: true,
-        });
+        player.bullets.push(PlayerBullet::simple(
+            player.x,
+            player.y - 20.0,
+            0.0,
+            -10.0,
+            10,
+            true,
+        ));
 
-        // Off-screen enemy below the player (must NOT be targeted or damaged).
-        let mut oob = CombatWorld::make_enemy("stg1enm.anm", None, 0, player.x, PLAYFIELD_Y + PLAYFIELD_H + 80.0, 100, 0, 500);
-        oob.hitbox = [32.0, 32.0, 0.0];
-        // Visible enemy above the player.
-        let mut vis = CombatWorld::make_enemy("stg1enm.anm", None, 0, player.x + 80.0, PLAYFIELD_Y + 120.0, 100, 0, 500);
-        vis.hitbox = [32.0, 32.0, 0.0];
-        world.enemies = vec![oob, vis];
-
+        // Two non-boss enemies: `EnemyManager.cpp:922-925` keeps the one with
+        // the larger y (lowest on screen) for homing shots.
+        let mut upper = CombatWorld::make_enemy(
+            "stg1enm.anm",
+            None,
+            0,
+            player.x + 80.0,
+            PLAYFIELD_Y + 120.0,
+            100,
+            0,
+            500,
+        );
+        upper.hitbox = [0.0, 0.0, 0.0];
+        let mut lower = CombatWorld::make_enemy(
+            "stg1enm.anm",
+            None,
+            0,
+            player.x - 80.0,
+            PLAYFIELD_Y + 220.0,
+            100,
+            0,
+            500,
+        );
+        lower.hitbox = [0.0, 0.0, 0.0];
+        world.enemies = vec![upper, lower];
         let _ = world.update(&mut player, &mut state, false, false);
-        assert!(player.bullets[0].vy < 0.0, "homing bullet must steer upward toward visible enemy, not downward");
-        assert_eq!(world.enemies[0].hp, 100, "off-screen enemy must not take damage");
+        assert_eq!(
+            player.position_of_last_enemy_hit,
+            [player.x - 80.0, world.enemies[1].y]
+        );
+
+        // `UpdateHomingBullet` steers toward `positionOfLastEnemyHit`.
+        let before_vy = player.bullets[0].vy;
+        player.update_shots();
+        assert!(
+            player.bullets[0].vy > before_vy,
+            "homing bullet must turn toward the recorded target below it"
+        );
+        assert!(player.bullets[0].vx < 0.0);
     }
 
     #[test]

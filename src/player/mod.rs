@@ -2,12 +2,17 @@
 //! & `etama.anm` sprites) and 3D `Stage` (`.std` background).
 
 pub mod bomb_data;
+pub mod shots;
 pub mod sht_parser;
 pub mod stage;
 pub mod std_parser;
 
 pub use bomb_data::{ActiveBombState, BombSpec};
 pub use sht_parser::{ShtFile, ShtHeader};
+pub use shots::{
+    BombDamageRegion, OptionState, PlayerBullet, PlayerBulletTimer, ShtEntryKey,
+    MAX_BULLET_HISTORY, MAX_PLAYER_BULLETS,
+};
 
 use crate::anm::{draw_solid_rect, global_anm};
 use crate::core::button;
@@ -18,32 +23,38 @@ pub use stage::Stage;
 pub use std_parser::StdFile;
 
 #[derive(Clone, Debug)]
-pub struct PlayerBullet {
-    pub x: f32,
-    pub y: f32,
-    pub vx: f32,
-    pub vy: f32,
-    pub damage: i32,
-    pub homing: bool,
-    pub color: u32,
-    pub active: bool,
-}
-
-#[derive(Clone, Debug)]
 pub struct Player {
     pub x: f32,
     pub y: f32,
     pub focused: bool,
     pub move_dir: i8,
     pub anim_tick: i32,
-    pub fire_cooldown: i32,
     pub invuln_timer: i32,
     pub bomb_timer: i32,
     pub active_bomb: Option<ActiveBombState>,
     pub deathbomb_timer: i32,
     pub anm_key: String,
     pub sht_header: Option<ShtHeader>,
+    pub sht: Option<ShtFile>,
+    pub sht_focus: Option<ShtFile>,
     pub bullets: Vec<PlayerBullet>,
+    pub shot_type: ShotType,
+
+    // `Player` option / shot state (`Player.hpp:229-282`).
+    pub option_state: OptionState,
+    pub option_angle: f32,
+    pub focus_movement_timer: i32,
+    pub options_position: [[f32; 2]; 2],
+    pub focus_effect: Option<usize>,
+    pub timers: [PlayerBulletTimer; 3],
+    pub fire_bullet_timer: i32,
+    pub fire_bullet_prev: i32,
+    pub position_of_last_enemy_hit: [f32; 2],
+    pub sakuya_target_position: [f32; 2],
+    pub targeting_enemy: bool,
+    pub bomb_damage_regions: [BombDamageRegion; 112],
+    pub bomb_particle_time: u8,
+    pub next_bullet_uid: u64,
 }
 
 impl Default for Player {
@@ -67,26 +78,79 @@ impl Player {
             let _ = anm.load_anm("etama.anm");
         }
 
-        let sht_header = crate::assets::read_game_file(sht_parser::SHOOTER_FILES[shot_type as usize])
+        let sht = crate::assets::read_game_file(sht_parser::SHOOTER_FILES[shot_type as usize])
             .ok()
-            .and_then(|bytes| ShtFile::parse(&bytes).ok())
-            .map(|sht| sht.header);
+            .and_then(|bytes| ShtFile::parse(&bytes).ok());
+        let sht_focus = crate::assets::read_game_file(
+            sht_parser::SHOOTER_FILES_FOCUS[shot_type as usize],
+        )
+        .ok()
+        .and_then(|bytes| ShtFile::parse(&bytes).ok());
+        let sht_header = sht.as_ref().map(|file| file.header.clone());
+        let x = PLAYFIELD_X + PLAYFIELD_W * 0.5;
+        let y = PLAYFIELD_Y + PLAYFIELD_H - 64.0;
 
         Self {
-            x: PLAYFIELD_X + PLAYFIELD_W * 0.5,
-            y: PLAYFIELD_Y + PLAYFIELD_H - 64.0,
+            x,
+            y,
             focused: false,
             move_dir: 0,
             anim_tick: 0,
-            fire_cooldown: 0,
             invuln_timer: 120,
             bomb_timer: 0,
             active_bomb: None,
             deathbomb_timer: 0,
             anm_key,
             sht_header,
+            sht,
+            sht_focus,
             bullets: Vec::with_capacity(128),
+            shot_type,
+            option_state: OptionState::Unfocused,
+            option_angle: -std::f32::consts::FRAC_PI_2,
+            focus_movement_timer: 0,
+            options_position: [[x, y], [x, y]],
+            focus_effect: None,
+            timers: [
+                PlayerBulletTimer::default(),
+                PlayerBulletTimer::default(),
+                PlayerBulletTimer::default(),
+            ],
+            fire_bullet_timer: -1,
+            fire_bullet_prev: -999,
+            position_of_last_enemy_hit: [-999.0, -999.0],
+            sakuya_target_position: [-999.0, -999.0],
+            targeting_enemy: false,
+            bomb_damage_regions: [BombDamageRegion::default(); 112],
+            bomb_particle_time: 0,
+            next_bullet_uid: 0,
         }
+    }
+
+    /// Resets per-stage shot/timer state, matching `Player::AddedCallback`'s
+    /// fresh `PlayerBullet[96]` table and `fireBulletTimer = -1`.
+    pub fn reset_stage_shots(&mut self) {
+        self.bullets.clear();
+        self.fire_bullet_timer = -1;
+        self.fire_bullet_prev = -999;
+        self.timers = [
+            PlayerBulletTimer::default(),
+            PlayerBulletTimer::default(),
+            PlayerBulletTimer::default(),
+        ];
+        self.focus_effect = None;
+        self.option_angle = -std::f32::consts::FRAC_PI_2;
+        self.option_state = OptionState::Unfocused;
+        self.focus_movement_timer = 0;
+        self.options_position = [[self.x, self.y], [self.x, self.y]];
+        self.position_of_last_enemy_hit = [-999.0, -999.0];
+        self.sakuya_target_position = [-999.0, -999.0];
+        self.targeting_enemy = false;
+        self.bomb_particle_time = 0;
+        for region in &mut self.bomb_damage_regions {
+            *region = BombDamageRegion::default();
+        }
+        self.init_shot_state();
     }
 
     pub fn update(&mut self, input: u16, prev_input: u16, state: &mut GameState) -> bool {
@@ -132,6 +196,7 @@ impl Player {
                 base
             }
         };
+        let horizontal_velocity = dx * speed;
 
         self.x = (self.x + dx * speed).clamp(PLAYFIELD_X + 12.0, PLAYFIELD_X + PLAYFIELD_W - 12.0);
         self.y = (self.y + dy * speed).clamp(PLAYFIELD_Y + 18.0, PLAYFIELD_Y + PLAYFIELD_H - 18.0);
@@ -147,9 +212,6 @@ impl Player {
             if !bomb.tick() {
                 self.active_bomb = None;
             }
-        }
-        if self.fire_cooldown > 0 {
-            self.fire_cooldown -= 1;
         }
 
         // Bomb / Spellcard (K or X) using official `BombData.cpp` parameters.
@@ -175,173 +237,282 @@ impl Player {
             }
         }
 
-        // Shooting (J or Z)
-        if (input & button::TH_BUTTON_SHOOT) != 0 && self.fire_cooldown == 0 {
-            self.fire_cooldown = 4;
-            self.spawn_shot(state.shot_type, state.power);
-            if let Ok(snd) = global_sound().lock() {
-                snd.play_sfx(sfx::SHOOTING);
+        // `UpdateBombProjectiles` clears all bomb damage-region widths every
+        // frame before `UpdateShots` (via PlayerLaser) repopulates them.
+        self.clear_bomb_damage_regions();
+
+        // `HandlePlayerInputs`: option placement state machine.
+        self.update_options(state);
+
+        // Shooting option-angle steering (Sakuya's rotating options).
+        let shoot_held = (input & button::TH_BUTTON_SHOOT) != 0;
+        if shoot_held && !self.focused {
+            let pi = std::f32::consts::PI;
+            if horizontal_velocity != 0.0 {
+                let angle_step = -(horizontal_velocity / 4.0) * pi / 5.0 / 10.0;
+                self.option_angle -= angle_step;
+                if self.option_angle < -(7.0 * pi / 10.0) {
+                    self.option_angle = -(7.0 * pi / 10.0);
+                } else if self.option_angle > -(3.0 * pi / 10.0) {
+                    self.option_angle = -(3.0 * pi / 10.0);
+                }
+            } else if (self.option_angle - (-pi / 2.0)).abs() > pi / 100.0 {
+                let angle_step = if self.option_angle < -pi / 2.0 {
+                    pi / 50.0
+                } else {
+                    -pi / 50.0
+                };
+                self.option_angle += angle_step;
+            } else {
+                self.option_angle = -pi / 2.0;
             }
+        }
+        if shoot_held {
+            self.start_fire_bullet_timer();
         }
 
-        for b in &mut self.bullets {
-            if !b.active {
-                continue;
-            }
-            b.x += b.vx;
-            b.y += b.vy;
-            if b.y < PLAYFIELD_Y
-                || b.y > PLAYFIELD_Y + PLAYFIELD_H
-                || b.x < PLAYFIELD_X
-                || b.x > PLAYFIELD_X + PLAYFIELD_W
-            {
-                b.active = false;
-            }
-        }
-        self.bullets.retain(|b| b.active);
+        // `UpdateShots` then `UpdateFireBulletTimer`, matching `Player::OnUpdate`.
+        self.update_shots();
+        self.update_fire_bullet_timer(state.power);
+        self.update_ui();
 
         bomb_just_activated
     }
 
-    fn spawn_shot(&mut self, shot: ShotType, power: i32) {
-        let dmg = 14 + (power / 16);
-        let spread = if self.focused { 0.6 } else { 2.4 };
-        match shot {
-            ShotType::ReimuA => {
-                // Spirit: twin ofuda + homing amulets
-                for ox in [-7.0, 7.0] {
-                    self.bullets.push(PlayerBullet {
-                        x: self.x + ox,
-                        y: self.y - 12.0,
-                        vx: 0.0,
-                        vy: -14.0,
-                        damage: dmg,
-                        homing: false,
-                        color: 0xffff_5566,
-                        active: true,
-                    });
-                }
-                if power >= 8 {
-                    for ox in [-18.0, 18.0] {
-                        self.bullets.push(PlayerBullet {
-                            x: self.x + ox,
-                            y: self.y - 4.0,
-                            vx: ox.signum() * spread,
-                            vy: -11.5,
-                            damage: (dmg / 4).max(3),
-                            homing: true,
-                            color: 0xffff_aacc,
-                            active: true,
-                        });
-                    }
-                }
-            }
-            ShotType::ReimuB => {
-                // Dream: high-damage focused persuasion needles
-                for ox in [-8.0, 0.0, 8.0] {
-                    self.bullets.push(PlayerBullet {
-                        x: self.x + ox,
-                        y: self.y - 14.0,
-                        vx: ox * (if self.focused { 0.02 } else { 0.12 }),
-                        vy: -16.0,
-                        damage: dmg + 2,
-                        homing: false,
-                        color: 0xffcc_88ff,
-                        active: true,
-                    });
-                }
-            }
-            ShotType::MarisaA => {
-                // Magic: fast stars + magic missiles
-                for ox in [-8.0, 8.0] {
-                    self.bullets.push(PlayerBullet {
-                        x: self.x + ox,
-                        y: self.y - 12.0,
-                        vx: 0.0,
-                        vy: -15.0,
-                        damage: dmg + 3,
-                        homing: false,
-                        color: 0xffff_dd55,
-                        active: true,
-                    });
-                }
-                if power >= 8 {
-                    for ox in [-20.0, 20.0] {
-                        self.bullets.push(PlayerBullet {
-                            x: self.x + ox,
-                            y: self.y - 6.0,
-                            vx: 0.0,
-                            vy: -10.5,
-                            damage: dmg + 6,
-                            homing: false,
-                            color: 0xff66_ccff,
-                            active: true,
-                        });
-                    }
-                }
-            }
-            ShotType::MarisaB => {
-                // Love: focused high-velocity piercing laser streams
-                for ox in [-10.0, -3.0, 3.0, 10.0] {
-                    self.bullets.push(PlayerBullet {
-                        x: self.x + ox,
-                        y: self.y - 14.0,
-                        vx: if self.focused { 0.0 } else { ox * 0.08 },
-                        vy: -17.0,
-                        damage: dmg,
-                        homing: false,
-                        color: 0xff88_ffff,
-                        active: true,
-                    });
-                }
-            }
-            ShotType::SakuyaA => {
-                // Illusion: wide fan of silver knives
-                let fan = if self.focused { 0.05 } else { 0.14 };
-                for i in -2..=2 {
-                    let a = -std::f32::consts::FRAC_PI_2 + i as f32 * fan;
-                    self.bullets.push(PlayerBullet {
-                        x: self.x + i as f32 * 5.0,
-                        y: self.y - 10.0,
-                        vx: a.cos() * 14.5,
-                        vy: a.sin() * 14.5,
-                        damage: dmg - 2,
-                        homing: false,
-                        color: 0xffcc_eeff,
-                        active: true,
-                    });
-                }
-            }
-            ShotType::SakuyaB => {
-                // Time: straight + homing time knives
-                for ox in [-7.0, 7.0] {
-                    self.bullets.push(PlayerBullet {
-                        x: self.x + ox,
-                        y: self.y - 12.0,
-                        vx: 0.0,
-                        vy: -15.0,
-                        damage: dmg,
-                        homing: false,
-                        color: 0xffcc_ddff,
-                        active: true,
-                    });
-                }
-                if power >= 8 {
-                    for ox in [-16.0, 16.0] {
-                        self.bullets.push(PlayerBullet {
-                            x: self.x + ox,
-                            y: self.y - 6.0,
-                            vx: ox.signum() * 1.4,
-                            vy: -13.0,
-                            damage: (dmg / 4 + 1).max(4),
-                            homing: true,
-                            color: 0xffdd_bbff,
-                            active: true,
-                        });
-                    }
+    fn spawn_focus_effect(&mut self, state: &GameState) {
+        let (cam_pos, cam_look) = stage::global_camera();
+        let ctx = crate::effect::EffectCtx {
+            cam_pos,
+            cam_look,
+            player_pos: [
+                self.x - PLAYFIELD_X,
+                self.y - PLAYFIELD_Y,
+                0.0,
+            ],
+            cherry: state.cherry,
+            cherry_max: state.cherry_max,
+        };
+        let guard = global_anm().lock().ok();
+        if let Ok(mut fx) = crate::effect::global_effects().lock() {
+            self.focus_effect = fx.spawn_special_effect(
+                24,
+                [self.x - PLAYFIELD_X, self.y - PLAYFIELD_Y, 0.0],
+                2,
+                0xffff_ffff,
+                &ctx,
+                guard.as_deref(),
+            );
+        }
+    }
+
+    fn interrupt_focus_effect(&mut self) {
+        if let Some(slot) = self.focus_effect.take() {
+            if let Ok(mut fx) = crate::effect::global_effects().lock() {
+                if let Some(effect) = fx.effect_mut(slot) {
+                    effect.vm.pending_interrupt = 1;
                 }
             }
         }
+    }
+
+    /// `Player::HandlePlayerInputs` option-position/state block
+    /// (`Player.cpp:1413-1610`), including Sakuya B's rotating option spread.
+    fn update_options(&mut self, state: &GameState) {
+        self.options_position[0] = [self.x, self.y];
+        self.options_position[1] = [self.x, self.y];
+        let focused = self.focused;
+        let pi = std::f32::consts::PI;
+
+        if self.shot_type != ShotType::SakuyaB {
+            let mut offset_x = 0.0f32;
+            let mut offset_y = 0.0f32;
+            let mut phase = self.option_state;
+            for _ in 0..4 {
+                let mut fallthrough = false;
+                match phase {
+                    OptionState::Hidden => {
+                        self.focus_movement_timer = 0;
+                    }
+                    OptionState::Unfocused => {
+                        offset_x = 24.0;
+                        self.focus_movement_timer = 0;
+                        if focused {
+                            self.option_state = OptionState::Focusing;
+                            self.spawn_focus_effect(state);
+                            phase = OptionState::Focusing;
+                            fallthrough = true;
+                        }
+                    }
+                    OptionState::Focusing => {
+                        self.focus_movement_timer += 1;
+                        let mut t = self.focus_movement_timer as f32 / 8.0;
+                        offset_y = -32.0 + (1.0 - t) * 32.0;
+                        t *= t;
+                        offset_x = -16.0 * t + 24.0;
+                        if self.focus_movement_timer >= 8 {
+                            self.option_state = OptionState::Focused;
+                        }
+                        if !focused {
+                            self.option_state = OptionState::Unfocusing;
+                            self.focus_movement_timer = 8 - self.focus_movement_timer;
+                            self.interrupt_focus_effect();
+                            phase = OptionState::Unfocusing;
+                            fallthrough = true;
+                        }
+                    }
+                    OptionState::Focused => {
+                        offset_x = 8.0;
+                        offset_y = -32.0;
+                        self.focus_movement_timer = 0;
+                        if !focused {
+                            self.option_state = OptionState::Unfocusing;
+                            self.interrupt_focus_effect();
+                            phase = OptionState::Unfocusing;
+                            fallthrough = true;
+                        }
+                    }
+                    OptionState::Unfocusing => {
+                        self.focus_movement_timer += 1;
+                        let mut t = self.focus_movement_timer as f32 / 8.0;
+                        offset_y = -32.0 + 32.0 * t;
+                        t *= t;
+                        t = 1.0 - t;
+                        offset_x = -16.0 * t + 24.0;
+                        if self.focus_movement_timer >= 8 {
+                            self.option_state = OptionState::Unfocused;
+                        }
+                        if focused {
+                            self.option_state = OptionState::Focusing;
+                            self.focus_movement_timer = 8 - self.focus_movement_timer;
+                            self.spawn_focus_effect(state);
+                            phase = OptionState::Focusing;
+                            fallthrough = true;
+                        }
+                    }
+                }
+                if !fallthrough {
+                    break;
+                }
+            }
+            self.options_position[0][0] -= offset_x;
+            self.options_position[1][0] += offset_x;
+            self.options_position[0][1] += offset_y;
+            self.options_position[1][1] += offset_y;
+        } else {
+            let mut phase = self.option_state;
+            for _ in 0..4 {
+                let mut fallthrough = false;
+                match phase {
+                    OptionState::Hidden => {
+                        self.focus_movement_timer = 0;
+                    }
+                    OptionState::Unfocused => {
+                        let ox = (self.option_angle + pi / 2.0).cos() * 24.0;
+                        let oy = (self.option_angle + pi / 2.0).sin() * 24.0;
+                        self.focus_movement_timer = 0;
+                        if focused {
+                            self.option_state = OptionState::Focusing;
+                            self.spawn_focus_effect(state);
+                            phase = OptionState::Focusing;
+                            fallthrough = true;
+                        } else {
+                            self.options_position[0][0] -= ox;
+                            self.options_position[1][0] += ox;
+                            self.options_position[0][1] -= oy;
+                            self.options_position[1][1] += oy;
+                        }
+                    }
+                    OptionState::Focusing => {
+                        if !focused {
+                            self.option_state = OptionState::Unfocusing;
+                            self.focus_movement_timer = 8 - self.focus_movement_timer;
+                            self.interrupt_focus_effect();
+                            phase = OptionState::Unfocusing;
+                            fallthrough = true;
+                        } else {
+                            self.focus_movement_timer += 1;
+                            let t = self.focus_movement_timer as f32 / 8.0;
+                            let ox = (self.option_angle + pi / 2.0).cos() * 24.0;
+                            let oy = (self.option_angle + pi / 2.0).sin() * 24.0;
+                            let mut tx = (self.option_angle + pi / 14.0).cos() * 24.0;
+                            let mut ty = (self.option_angle + pi / 14.0).sin() * 24.0;
+                            tx = (tx - ox) * t + ox;
+                            ty = (ty - oy) * t + oy;
+                            self.options_position[1][0] += tx;
+                            self.options_position[1][1] += ty;
+                            tx = (self.option_angle - pi / 14.0).cos() * 24.0;
+                            ty = (self.option_angle - pi / 14.0).sin() * 24.0;
+                            tx = (tx + ox) * t - ox;
+                            ty = (ty + oy) * t - oy;
+                            if self.focus_movement_timer >= 8 {
+                                self.option_state = OptionState::Focused;
+                            }
+                            self.options_position[0][0] += tx;
+                            self.options_position[0][1] += ty;
+                        }
+                    }
+                    OptionState::Focused => {
+                        self.focus_movement_timer = 0;
+                        if !focused {
+                            self.option_state = OptionState::Unfocusing;
+                            self.interrupt_focus_effect();
+                            phase = OptionState::Unfocusing;
+                            fallthrough = true;
+                        } else {
+                            let tx = (self.option_angle + pi / 14.0).cos() * 24.0;
+                            let ty = (self.option_angle + pi / 14.0).sin() * 24.0;
+                            self.options_position[1][0] += tx;
+                            self.options_position[1][1] += ty;
+                            let tx = (self.option_angle - pi / 14.0).cos() * 24.0;
+                            let ty = (self.option_angle - pi / 14.0).sin() * 24.0;
+                            self.options_position[0][0] += tx;
+                            self.options_position[0][1] += ty;
+                        }
+                    }
+                    OptionState::Unfocusing => {
+                        if focused {
+                            self.option_state = OptionState::Focusing;
+                            self.focus_movement_timer = 8 - self.focus_movement_timer;
+                            self.spawn_focus_effect(state);
+                            phase = OptionState::Focusing;
+                            fallthrough = true;
+                        } else {
+                            self.focus_movement_timer += 1;
+                            let t = 1.0 - self.focus_movement_timer as f32 / 8.0;
+                            let ox = (self.option_angle + pi / 2.0).cos() * 24.0;
+                            let oy = (self.option_angle + pi / 2.0).sin() * 24.0;
+                            let mut tx = (self.option_angle + pi / 14.0).cos() * 24.0;
+                            let mut ty = (self.option_angle + pi / 14.0).sin() * 24.0;
+                            tx = (tx - ox) * t + ox;
+                            ty = (ty - oy) * t + oy;
+                            self.options_position[1][0] += tx;
+                            self.options_position[1][1] += ty;
+                            tx = (self.option_angle - pi / 14.0).cos() * 24.0;
+                            ty = (self.option_angle - pi / 14.0).sin() * 24.0;
+                            tx = (tx + ox) * t - ox;
+                            ty = (ty + oy) * t - oy;
+                            if self.focus_movement_timer >= 8 {
+                                self.option_state = OptionState::Unfocused;
+                            }
+                            self.options_position[0][0] += tx;
+                            self.options_position[0][1] += ty;
+                        }
+                    }
+                }
+                if !fallthrough {
+                    break;
+                }
+            }
+        }
+    }
+
+    /// `Player::UpdateUI` resets the homing target positions every frame
+    /// (`Player.cpp:2187-2191`); `EnemyManager::OnUpdate` repopulates them
+    /// later in the same frame.
+    fn update_ui(&mut self) {
+        self.position_of_last_enemy_hit = [-999.0, -999.0];
+        self.sakuya_target_position = [-999.0, -999.0];
+        self.targeting_enemy = false;
     }
 
     pub fn draw(&self, state: &GameState, frame: i32) {
@@ -386,38 +557,24 @@ impl Player {
             });
         }
 
-        // Player shots (real sprites from `player00/01/02.anm`: sp 64 main, sp 65 sub)
-        // Strictly clipped to the playfield so shots never appear over the frame border.
-        for b in &self.bullets {
-            if b.x < PLAYFIELD_X
-                || b.x > PLAYFIELD_X + PLAYFIELD_W
-                || b.y < PLAYFIELD_Y
-                || b.y > PLAYFIELD_Y + PLAYFIELD_H
-            {
-                continue;
-            }
-            let sp_id = if b.homing { 65 } else { 64 };
-            let drew = anm_guard.as_ref().is_some_and(|anm| {
-                anm.draw_sprite(&self.anm_key, sp_id, b.x, b.y, 1.0, 1.0, 0.0, 0xccff_ffff, false)
-            });
-            if !drew {
-                draw_solid_rect(b.x - 3.0, b.y - 8.0, 6.0, 16.0, b.color, true);
-            }
-        }
-
-        // Player options (Yin-Yang Orbs / Mini-Hakkero / Knives) when power >= 8
-        if state.power >= 8 {
-            let opt_dx = if self.focused { 16.0 } else { 28.0 };
-            let opt_dy = if self.focused { -18.0 } else { 4.0 };
-            let opt_rot = frame as f32 * 0.08;
-            for sign in [-1.0f32, 1.0] {
-                let ox = (self.x + sign * opt_dx)
-                    .clamp(PLAYFIELD_X + 6.0, PLAYFIELD_X + PLAYFIELD_W - 6.0);
-                let oy = (self.y + opt_dy)
-                    .clamp(PLAYFIELD_Y + 6.0, PLAYFIELD_Y + PLAYFIELD_H - 6.0);
-                let _ = anm_guard.as_ref().is_some_and(|anm| {
-                    anm.draw_sprite(&self.anm_key, 128, ox, oy, 1.0, 1.0, opt_rot, 0xffff_ffff, false)
-                });
+        // Player shots: real `.sht` ANM scripts via `DrawBullets` /
+        // `DrawBulletExplosions` + `ShtData::DrawBulletWithTrail`.
+        if let Some(anm) = anm_guard.as_ref() {
+            let drew_any = self.draw_bullets(anm);
+            if !drew_any {
+                for b in &self.bullets {
+                    if b.bullet_state == 0 {
+                        continue;
+                    }
+                    if b.x < PLAYFIELD_X
+                        || b.x > PLAYFIELD_X + PLAYFIELD_W
+                        || b.y < PLAYFIELD_Y
+                        || b.y > PLAYFIELD_Y + PLAYFIELD_H
+                    {
+                        continue;
+                    }
+                    draw_solid_rect(b.x - 3.0, b.y - 8.0, 6.0, 16.0, b.color, true);
+                }
             }
         }
 
@@ -442,6 +599,25 @@ impl Player {
             }
         }
 
+        // Player options (`OPTION_HIDDEN` hides them): positions and spread
+        // come from `HandlePlayerInputs` (`optionsPosition[0..1]`).
+        if self.option_state != OptionState::Hidden {
+            let opt_rot = frame as f32 * 0.08;
+            for (i, pos) in self.options_position.iter().enumerate() {
+                let ox = pos[0].clamp(PLAYFIELD_X + 6.0, PLAYFIELD_X + PLAYFIELD_W - 6.0);
+                let oy = pos[1].clamp(PLAYFIELD_Y + 6.0, PLAYFIELD_Y + PLAYFIELD_H - 6.0);
+                let sp = if i == 0 { 128 } else { 129 };
+                let drew = anm_guard.as_ref().is_some_and(|anm| {
+                    anm.draw_sprite(&self.anm_key, sp, ox, oy, 1.0, 1.0, opt_rot, 0xffff_ffff, false)
+                });
+                if !drew {
+                    let _ = anm_guard.as_ref().is_some_and(|anm| {
+                        anm.draw_sprite(&self.anm_key, 128, ox, oy, 1.0, 1.0, opt_rot, 0xffff_ffff, false)
+                    });
+                }
+            }
+        }
+
         // TH07 signature visible focus hitbox!
         if self.focused {
             let rot = frame as f32 * 0.06;
@@ -458,13 +634,249 @@ impl Player {
 
 #[cfg(test)]
 mod tests {
+    use super::sht_parser::{
+        ShtDrawFunc, ShtEntry, ShtFireFunc, ShtHeader, ShtHitFunc, ShtLevel, ShtUpdateFunc,
+    };
     use super::*;
+    use crate::core::Rng;
+
+    fn entry(
+        interval: i16,
+        offset: i16,
+        damage: i16,
+        fire_callback: ShtFireFunc,
+        update_callback: ShtUpdateFunc,
+    ) -> ShtEntry {
+        ShtEntry {
+            fire_interval: interval,
+            fire_offset: offset,
+            offset: [1.0, 2.0],
+            hitbox_size: [4.0, 6.0],
+            angle: -std::f32::consts::FRAC_PI_2,
+            speed: 10.0,
+            damage,
+            option: 0,
+            bullet_state2: 0,
+            anm_file_idx: 1024 + 64,
+            sound_idx: -1,
+            fire_callback,
+            update_callback,
+            draw_callback: ShtDrawFunc::None,
+            hit_callback: ShtHitFunc::None,
+        }
+    }
+
+    fn header() -> ShtHeader {
+        ShtHeader {
+            num_levels: 3,
+            initial_bombs: 3.0,
+            initial_respawn_timer: 120,
+            hitbox_radius: 2.0,
+            grab_item_radius: 24.0,
+            item_collect_speed: 8.0,
+            item_collect_radius: 32.0,
+            cherry_penalty_multiplier: 1.0 / 3.0,
+            poc_y: 116.0,
+            speed: 4.0,
+            speed_focus: 1.6,
+            speed_diagonal: 2.828427,
+            speed_diagonal_focus: 1.1313709,
+        }
+    }
+
+    fn make_sht() -> ShtFile {
+        let mut e0 = entry(5, 0, 7, ShtFireFunc::Default, ShtUpdateFunc::None);
+        e0.hitbox_size = [4.0, 6.0];
+        e0.angle = -std::f32::consts::FRAC_PI_2;
+        e0.speed = 10.0;
+        ShtFile {
+            header: header(),
+            levels: vec![
+                ShtLevel {
+                    entry_offset: 0,
+                    required_power: 8,
+                    entries: vec![e0],
+                },
+                ShtLevel {
+                    entry_offset: 0,
+                    required_power: 16,
+                    entries: vec![entry(5, 0, 20, ShtFireFunc::Default, ShtUpdateFunc::None)],
+                },
+                ShtLevel {
+                    entry_offset: 0,
+                    required_power: 999,
+                    entries: vec![entry(5, 0, 33, ShtFireFunc::Default, ShtUpdateFunc::None)],
+                },
+            ],
+        }
+    }
+
+    fn player_with_sht() -> Player {
+        let mut p = Player::new(ShotType::ReimuA);
+        let sht = make_sht();
+        p.sht_header = Some(sht.header.clone());
+        p.sht_focus = Some(sht.clone());
+        p.sht = Some(sht);
+        p
+    }
+
+    #[test]
+    fn sht_spawn_bullets_selects_level_and_applies_entry_fields() {
+        let mut p = player_with_sht();
+        p.spawn_bullets(0, 0, None);
+        assert_eq!(p.bullets.len(), 1);
+        let b = &p.bullets[0];
+        assert!((b.x - (p.x + 1.0)).abs() < 1e-4);
+        assert!((b.y - (p.y + 2.0)).abs() < 1e-4);
+        assert_eq!(b.damage, 7);
+        assert_eq!(b.hitbox_size, [4.0, 6.0]);
+        assert!((b.vx).abs() < 1e-4);
+        assert!((b.vy + 10.0).abs() < 1e-4);
+        assert_eq!(b.bullet_state, 1);
+        assert_eq!(b.anm_file_idx, 1088);
+        assert_eq!(b.vm.script_id, 64);
+        assert!(b.vm.z_write_disable);
+
+        // Power 8 selects the next level (required_power 8 is its threshold).
+        p.bullets.clear();
+        p.spawn_bullets(0, 8, None);
+        assert_eq!(p.bullets[0].damage, 20);
+        p.bullets.clear();
+        p.spawn_bullets(0, 128, None);
+        assert_eq!(p.bullets[0].damage, 33);
+
+        // `fireTime % fireInterval == fireOffset` gates Default fire.
+        p.bullets.clear();
+        p.spawn_bullets(1, 0, None);
+        assert!(p.bullets.is_empty());
+    }
+
+    #[test]
+    fn fire_bullet_timer_resets_after_thirty_frames() {
+        let mut p = player_with_sht();
+        let mut st = GameState::new(crate::game::Difficulty::Normal, ShotType::ReimuA, 1, false);
+        st.power = 0;
+        if let Some(sht) = p.sht.as_mut() {
+            sht.levels[0].entries[0].speed = 0.0;
+        }
+        for _ in 0..30 {
+            p.update(button::TH_BUTTON_SHOOT, 0, &mut st);
+        }
+        assert_eq!(p.bullets.len(), 6, "fires at timers 0,5,10,15,20,25");
+        assert_eq!(p.fire_bullet_timer, -1);
+        p.update(button::TH_BUTTON_SHOOT, 0, &mut st);
+        assert_eq!(p.bullets.len(), 7, "holding shoot restarts timer at 0");
+    }
+
+    #[test]
+    fn orb_unfocused_keeps_one_persistent_bullet_per_timer() {
+        let mut p = player_with_sht();
+        let mut orb = entry(10, 0, 3, ShtFireFunc::OrbUnfocused, ShtUpdateFunc::OrbLaser);
+        orb.option = 1;
+        orb.bullet_state2 = 4;
+        orb.hit_callback = ShtHitFunc::SpawnHitParticles;
+        if let Some(sht) = p.sht.as_mut() {
+            sht.levels[0].entries = vec![orb];
+        }
+        p.option_state = OptionState::Unfocused;
+
+        p.spawn_bullets(0, 0, None);
+        assert_eq!(p.bullets.len(), 1);
+        assert!(p.timers[0].bullet_uid.is_some());
+        assert_eq!(p.timers[0].timer, 10);
+        p.spawn_bullets(0, 0, None);
+        assert_eq!(p.bullets.len(), 1, "occupied timer refuses a second orb");
+        assert_eq!(p.bullets[0].option_id, 1);
+        assert_eq!(p.bullets[0].bullet_state2, 4);
+    }
+
+    #[test]
+    fn update_shots_culls_bounds_except_orb_states() {
+        let mut p = Player::new(ShotType::ReimuA);
+        p.bullets.push(PlayerBullet::simple(
+            PLAYFIELD_X + 20.0,
+            PLAYFIELD_Y - 100.0,
+            0.0,
+            0.0,
+            10,
+            false,
+        ));
+        p.update_shots();
+        assert!(p.bullets.is_empty(), "normal shots outside playfield are culled");
+
+        let mut orb = PlayerBullet::simple(
+            PLAYFIELD_X + 20.0,
+            PLAYFIELD_Y - 100.0,
+            0.0,
+            0.0,
+            10,
+            false,
+        );
+        orb.bullet_state2 = 4;
+        p.bullets.push(orb);
+        p.update_shots();
+        assert_eq!(p.bullets.len(), 1, "state2 4/5 bullets skip bounds culls");
+    }
+
+    #[test]
+    fn calc_damage_to_enemy_uses_hitbox_rect_and_marks_explosion() {
+        let mut p = Player::new(ShotType::ReimuA);
+        let mut b = PlayerBullet::simple(100.0, 100.0, 0.0, -8.0, 20, false);
+        b.hitbox_size = [10.0, 10.0];
+        p.bullets.push(b);
+        let mut rng = Rng::new(1);
+        let mut hit_by_bomb = 0;
+
+        let miss = p.calc_damage_to_enemy(
+            [130.0, 100.0],
+            [20.0, 20.0],
+            false,
+            &mut rng,
+            None,
+            None,
+            &mut hit_by_bomb,
+        );
+        assert_eq!(miss, 0);
+        assert_eq!(p.bullets[0].bullet_state, 1);
+
+        let dmg = p.calc_damage_to_enemy(
+            [100.0, 100.0],
+            [20.0, 20.0],
+            false,
+            &mut rng,
+            None,
+            None,
+            &mut hit_by_bomb,
+        );
+        assert_eq!(dmg, 20);
+        assert_eq!(p.bullets[0].bullet_state, 2);
+        assert_eq!(p.bullets[0].anm_file_idx, 1088 + 32);
+        assert!((p.bullets[0].vy + 1.0).abs() < 1e-4, "velocity is /8 on hit");
+
+        // During a bomb player shot damage is /3 (minimum 1).
+        let mut p2 = Player::new(ShotType::ReimuA);
+        let b2 = PlayerBullet::simple(100.0, 100.0, 0.0, 0.0, 20, false);
+        p2.bullets.push(b2);
+        let dmg2 = p2.calc_damage_to_enemy(
+            [100.0, 100.0],
+            [20.0, 20.0],
+            true,
+            &mut rng,
+            None,
+            None,
+            &mut hit_by_bomb,
+        );
+        assert_eq!(dmg2, 6);
+    }
 
     #[test]
     fn player_movement_and_bullets_stay_inside_playfield() {
-        let mut p = Player::new(ShotType::SakuyaA);
-        let mut st = GameState::new(crate::game::Difficulty::Normal, ShotType::SakuyaA, 1, false);
+        let mut p = player_with_sht();
+        let mut st = GameState::new(crate::game::Difficulty::Normal, ShotType::ReimuA, 1, false);
         st.power = 128;
+        if let Some(sht) = p.sht.as_mut() {
+            sht.levels[2].entries[0].speed = 10.0;
+        }
 
         // Slam left and shoot for 80 frames
         for _ in 0..80 {
