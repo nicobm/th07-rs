@@ -22,6 +22,12 @@ use crate::core::button;
 
 const LOGICAL_WIDTH: f32 = 640.0;
 const LOGICAL_HEIGHT: f32 = 480.0;
+
+/// Default client area for windowed mode (`1024x768`). The game still starts
+/// borderless fullscreen on the active monitor; leaving fullscreen restores
+/// this fixed window size.
+pub const DEFAULT_WINDOW_WIDTH: u32 = 1024;
+pub const DEFAULT_WINDOW_HEIGHT: u32 = 768;
 const D3DCLEAR_TARGET: u32 = 0x0000_0001;
 
 const SHADER: &str = r#"
@@ -516,6 +522,12 @@ impl ApplicationHandler<PlatformEvent> for WaylandHandler {
                     None
                 };
                 self._window.set_fullscreen(next);
+                if !enabled {
+                    let _ = self._window.request_inner_size(winit::dpi::PhysicalSize::new(
+                        DEFAULT_WINDOW_WIDTH,
+                        DEFAULT_WINDOW_HEIGHT,
+                    ));
+                }
                 IS_FULLSCREEN.store(enabled, Ordering::Relaxed);
             }
         }
@@ -569,6 +581,12 @@ impl ApplicationHandler<PlatformEvent> for WaylandHandler {
                         None
                     };
                     self._window.set_fullscreen(next);
+                    if !enable {
+                        let _ = self._window.request_inner_size(winit::dpi::PhysicalSize::new(
+                            DEFAULT_WINDOW_WIDTH,
+                            DEFAULT_WINDOW_HEIGHT,
+                        ));
+                    }
                     IS_FULLSCREEN.store(enable, Ordering::Relaxed);
                     // Swallow Alt+Enter so it never triggers pause or menu confirm.
                     let bits = &self.input.bits;
@@ -2281,6 +2299,13 @@ mod tests {
         assert_eq!(parse_key_name("i"), 0);
         assert_eq!(parse_key_name("enter"), button::TH_BUTTON_ENTER);
         assert_eq!(parse_key_name("esc"), button::TH_BUTTON_MENU);
+    }
+
+    #[test]
+    fn starts_fullscreen_with_1024x768_default_windowed_size() {
+        assert!(IS_FULLSCREEN.load(Ordering::Relaxed));
+        assert_eq!(DEFAULT_WINDOW_WIDTH, 1024);
+        assert_eq!(DEFAULT_WINDOW_HEIGHT, 768);
     }
 
     #[test]

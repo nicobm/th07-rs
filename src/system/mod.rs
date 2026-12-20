@@ -1030,7 +1030,11 @@ pub fn run_game_loop() -> Result<(), String> {
             Err(format!("child process exited with {status}"))
         };
     }
-    crate::platform::init(1024, 768, WINDOW_TITLE)?;
+    crate::platform::init(
+        crate::platform::DEFAULT_WINDOW_WIDTH,
+        crate::platform::DEFAULT_WINDOW_HEIGHT,
+        WINDOW_TITLE,
+    )?;
     let mut supervisor = Supervisor::new();
     supervisor.init();
 
