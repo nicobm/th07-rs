@@ -7,10 +7,9 @@
 //! and `ECL_SET_SPECIAL_EFFECT_POS` (149) drive it, and `ECL_BEGIN_SPELLCARD`
 //! (90) spawns the spell ring (effect 25).
 //!
-//! Drawing is 2D through the shared `AnmManager`. Layer 0/3 effects use the
-//! original playfield offset; the billboard/weather layers (1/2) are drawn as
-//! 2D sprites at their playfield-local position as an approximation because the
-//! port has no D3D billboard path yet.
+//! Layer 0/3 effects use the shared 2D `AnmManager` path; billboard/weather
+//! layers (1/2) are projected through the active stage camera using the
+//! original `CalcBillboardTransform` / `DrawProjected` matrices.
 
 pub mod screen_effect;
 pub use screen_effect::{ScreenEffect, ScreenEffectKind};
@@ -297,6 +296,9 @@ pub struct EffectManager {
     /// `globalColorMultiplier{R,G,B,A}` (`ECL_SET_GLOBAL_EFFECT_COLOR_MUL`, 140).
     pub global_color_mul: [f32; 4],
     pub rng: Rng,
+    /// `g_Supervisor.effectiveFramerateMultiplier` used by effect init
+    /// callbacks (`EffectManager.cpp:112-113,134-135,338-339,...`).
+    pub framerate_multiplier: f32,
     pub stage_num: i32,
     pub stage_eff_anm: String,
     pub stage_bg_anm: String,
@@ -319,6 +321,7 @@ impl EffectManager {
             frame_counter: 0,
             global_color_mul: [1.0; 4],
             rng: Rng::new(0x7e57),
+            framerate_multiplier: 1.0,
             stage_num: 1,
             stage_eff_anm: stage_effect_anm(1).to_owned(),
             stage_bg_anm: "stg1bg.anm".to_owned(),
@@ -336,6 +339,7 @@ impl EffectManager {
         self.layer = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
         self.frame_counter = 0;
         self.global_color_mul = [1.0; 4];
+        self.framerate_multiplier = 1.0;
         self.stage_num = stage_num;
         self.stage_eff_anm = stage_effect_anm(stage_num).to_owned();
         self.stage_bg_anm = format!("stg{stage_num}bg.anm");
@@ -424,6 +428,7 @@ impl EffectManager {
     }
 
     fn run_init(&mut self, slot: usize, kind: InitKind, ctx: &EffectCtx) {
+        let mul = self.framerate_multiplier;
         let effect = &mut self.effects[slot];
         let rng = &mut self.rng;
         match kind {
@@ -439,6 +444,10 @@ impl EffectManager {
                     -effect.velocity[1] / 20.0,
                     -effect.velocity[2] / 20.0,
                 ];
+                for k in 0..3 {
+                    effect.velocity[k] *= mul;
+                    effect.accel[k] *= mul;
+                }
             }
             InitKind::DeceleratingBurstFast => {
                 effect.velocity = [
@@ -451,6 +460,10 @@ impl EffectManager {
                     -effect.velocity[1] / 19.0,
                     -effect.velocity[2] / 19.0,
                 ];
+                for k in 0..3 {
+                    effect.velocity[k] *= mul;
+                    effect.accel[k] *= mul;
+                }
             }
             InitKind::TwoD => effect.draw_type = 2,
             InitKind::RandomDir => {
@@ -471,11 +484,11 @@ impl EffectManager {
                 effect.direction = [angle.cos() * speed, angle.sin() * speed, 0.0];
             }
             InitKind::WeatherForward => {
-                weather_forward_init(effect, rng, ctx);
+                weather_forward_init(effect, rng, ctx, mul);
             }
             InitKind::WeatherVortex | InitKind::WeatherBackward
             | InitKind::WeatherSlow | InitKind::WeatherFalling => {
-                weather_spin_init(effect, kind, rng, ctx);
+                weather_spin_init(effect, kind, rng, ctx, mul);
             }
         }
     }
@@ -985,7 +998,7 @@ fn normalize3(v: [f32; 3]) -> [f32; 3] {
 }
 
 /// `EffectManager::InitWeatherForward`.
-fn weather_forward_init(e: &mut Effect, rng: &mut Rng, ctx: &EffectCtx) {
+fn weather_forward_init(e: &mut Effect, rng: &mut Rng, ctx: &EffectCtx, mul: f32) {
     let inv = [-ctx.cam_look[0], -ctx.cam_look[1], -ctx.cam_look[2]];
     e.base_pos = [
         ctx.cam_look[0] + ctx.cam_pos[0] + rng.get_random_f32_in_range(120.0) - 60.0
@@ -1005,6 +1018,10 @@ fn weather_forward_init(e: &mut Effect, rng: &mut Rng, ctx: &EffectCtx) {
         rng.get_random_f32_in_range(0.0002) - 0.0001,
         0.0,
     ];
+    for k in 0..3 {
+        e.velocity[k] *= mul;
+        e.accel[k] *= mul;
+    }
     e.draw_type = 1;
     e.vm.rotation[2] =
         rng.get_random_f32_in_range(std::f32::consts::TAU) - std::f32::consts::PI;
@@ -1015,7 +1032,7 @@ fn weather_forward_init(e: &mut Effect, rng: &mut Rng, ctx: &EffectCtx) {
 
 /// `InitWeather{Vortex,Backward,Slow,Falling}`: shared setup + per-variant
 /// velocity.
-fn weather_spin_init(e: &mut Effect, kind: InitKind, rng: &mut Rng, ctx: &EffectCtx) {
+fn weather_spin_init(e: &mut Effect, kind: InitKind, rng: &mut Rng, ctx: &EffectCtx, mul: f32) {
     match kind {
         InitKind::WeatherVortex => {
             e.base_pos = [
@@ -1080,6 +1097,16 @@ fn weather_spin_init(e: &mut Effect, kind: InitKind, rng: &mut Rng, ctx: &Effect
     e.base_pos[0] += ctx.cam_look[0] / 2.0 + ctx.cam_pos[0];
     e.base_pos[1] += ctx.cam_look[1] / 2.0 + ctx.cam_pos[1];
     e.base_pos[2] += ctx.cam_look[2] / 2.0 + ctx.cam_pos[2];
+    // `InitWeatherVortex/Backward/Falling` scale velocity; `WeatherSlow`
+    // does not (`EffectManager.cpp:415-465`).
+    if matches!(
+        kind,
+        InitKind::WeatherVortex | InitKind::WeatherBackward | InitKind::WeatherFalling
+    ) {
+        for v in &mut e.velocity {
+            *v *= mul;
+        }
+    }
     e.draw_type = 1;
     e.vm.rotation[2] =
         rng.get_random_f32_in_range(std::f32::consts::TAU) - std::f32::consts::PI;
@@ -1467,6 +1494,35 @@ mod tests {
         fx.modify_effect_1e_acceleration();
         assert!((fx.effects[s30].accel[2] - (-0.01)).abs() < 1e-6);
         assert!(fx.effects[s3].accel[2].abs() < 1e-6);
+    }
+
+    #[test]
+    fn effect_init_velocity_scales_with_framerate_multiplier() {
+        let mut a = EffectManager::new();
+        let mut b = EffectManager::new();
+        b.framerate_multiplier = 2.0;
+        let ctx = EffectCtx::default();
+        a.spawn_effect(3, [0.0; 3], 1, 0xffff_ffff, &ctx, None);
+        b.spawn_effect(3, [0.0; 3], 1, 0xffff_ffff, &ctx, None);
+        let ea = &a.effects[0];
+        let eb = &b.effects[0];
+        assert!((eb.velocity[0] - ea.velocity[0] * 2.0).abs() < 1e-5);
+        assert!((eb.velocity[1] - ea.velocity[1] * 2.0).abs() < 1e-5);
+        assert!((eb.accel[0] - ea.accel[0] * 2.0).abs() < 1e-5);
+        assert!((eb.accel[1] - ea.accel[1] * 2.0).abs() < 1e-5);
+
+        let mut c = EffectManager::new();
+        let mut d = EffectManager::new();
+        d.framerate_multiplier = 2.0;
+        c.spawn_effect(20, [0.0; 3], 1, 0xffff_ffff, &ctx, None);
+        d.spawn_effect(20, [0.0; 3], 1, 0xffff_ffff, &ctx, None);
+        let ec = &c.effects[0];
+        let ed = &d.effects[0];
+        assert!((ed.velocity[0] - ec.velocity[0] * 2.0).abs() < 1e-6);
+        assert!((ed.velocity[1] - ec.velocity[1] * 2.0).abs() < 1e-6);
+        assert!((ed.velocity[2] - ec.velocity[2] * 2.0).abs() < 1e-6);
+        assert!((ed.accel[0] - ec.accel[0] * 2.0).abs() < 1e-8);
+        assert!((ed.accel[1] - ec.accel[1] * 2.0).abs() < 1e-8);
     }
 }
 
