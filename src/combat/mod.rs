@@ -5245,8 +5245,8 @@ impl CombatWorld {
                 ItemKind::Bomb => 17,
                 ItemKind::FullPower => 18,
                 ItemKind::Life => 19,
-                ItemKind::Cherry => 20,
-                ItemKind::Star => 21,
+                ItemKind::Cherry => 21,
+                ItemKind::Star => 20,
             };
             let drew = anm_guard.as_ref().is_some_and(|anm| {
                 anm.draw_entry_sprite("etama.anm", 1, local_sp, item.x, item.y, 1.0, 1.0, 0.0, 0xffff_ffff, false)
