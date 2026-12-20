@@ -120,6 +120,9 @@ pub struct GuiHud {
     /// `GuiImpl` spellcard banner VMs (`face_*.anm`, `text.anm`, `ascii.anm`).
     pub face_anm: String,
     pub enemy_face_anm: String,
+    pub stage_text_anm: String,
+    /// `GuiImpl::stageTextVm[5]` (`std{N}txt.anm` scripts 0..4).
+    pub stage_text_vms: Vec<AnmVm>,
     pub bomb_spellcard_portrait: AnmVm,
     pub bomb_spellcard_decor_left: AnmVm,
     pub bomb_spellcard_decor_right: AnmVm,
@@ -174,6 +177,8 @@ impl GuiHud {
             clear_graze: 0,
             face_anm: "face_rm00.anm".to_owned(),
             enemy_face_anm: "face_01_00.anm".to_owned(),
+            stage_text_anm: "std1txt.anm".to_owned(),
+            stage_text_vms: Vec::new(),
             bomb_spellcard_portrait: AnmVm::default(),
             bomb_spellcard_decor_left: AnmVm::default(),
             bomb_spellcard_decor_right: AnmVm::default(),
@@ -250,6 +255,27 @@ impl GuiHud {
         }
         .to_owned();
         self.enemy_face_anm = format!("face_{stage:02}_00.anm");
+        self.stage_text_anm = format!("std{stage}txt.anm");
+    }
+
+    /// `MSG_MUSIC` (`Gui.cpp:956-978`): show the loaded BGM track on
+    /// `stageTextVm[0]` using script 4 (or 5 on Stage 6).
+    pub fn show_stage_music_text(
+        &mut self,
+        music_idx: i32,
+        is_stage6: bool,
+        anm: Option<&AnmManager>,
+    ) {
+        let key = self.stage_text_anm.clone();
+        let script = if is_stage6 { 5 } else { 4 };
+        if let Some(vm) = self.stage_text_vms.get_mut(0) {
+            init_script_vm(vm, &key, script, anm);
+            let base = anm
+                .and_then(|m| m.entry_sprite_offset(&key, 0))
+                .unwrap_or(0);
+            vm.active_sprite_id = base + 3 + music_idx;
+            vm.visible = true;
+        }
     }
 
     /// `Gui::ShowBombNamePortrait` (`Gui.cpp:341-362`).
@@ -434,6 +460,19 @@ impl GuiHud {
         self.enemy_spellcard_name_text.clear();
         self.bomb_name_bar_length = 0.0;
         self.spellcard_bar_length = 0.0;
+        // `Gui::ActualAddedCallback` (`Gui.cpp:670-671`): ExecuteVmsAnms with
+        // scripts 0..4 from the stage `std{N}txt.anm`.
+        let text_key = self.stage_text_anm.clone();
+        let mut text_vms = Vec::with_capacity(5);
+        for script in 0..5u32 {
+            let mut vm = AnmVm::with_script(&text_key, script);
+            vm.visible = false;
+            if let Some(mgr) = anm {
+                vm.tick(mgr);
+            }
+            text_vms.push(vm);
+        }
+        self.stage_text_vms = text_vms;
     }
 
     /// `Gui::UpdateGui`: executes all `vms0` scripts once per frame.
@@ -441,7 +480,11 @@ impl GuiHud {
         for vm in &mut self.vms0 {
             vm.tick(anm);
         }
-        // `Gui::UpdateGui` (`Gui.cpp:1290-1302`): spellcard banner scripts.
+        // `Gui::UpdateGui` (`Gui.cpp:1290-1302`): stage text and spellcard
+        // banner scripts.
+        for vm in &mut self.stage_text_vms {
+            vm.tick(anm);
+        }
         self.bomb_spellcard_portrait.tick(anm);
         self.bomb_spellcard_decor_left.tick(anm);
         self.bomb_spellcard_decor_right.tick(anm);
@@ -847,6 +890,10 @@ pub fn draw_hud(
     }
     let vms = &hud.vms0;
 
+    // `Gui::DrawStageElements` (`Gui.cpp:1720-1723`): stage intro/music text.
+    for vm in &hud.stage_text_vms {
+        let _ = anm.draw_vm(vm);
+    }
     draw_stage_spellcard_banners(&anm, hud, bomb_dims, enemy_dims, spellcard_stats);
 
     // `Gui::DrawGameScene` (`Gui.cpp:1456-1490`): tiled 32x32 backdrop
@@ -1607,5 +1654,24 @@ mod tests {
         assert_eq!(hud.enemy_spellcard_name.pending_interrupt, 1);
         assert_eq!(hud.enemy_spellcard_name_bg.pending_interrupt, 2);
         assert_eq!(hud.spellcard_bonus_indicator.pending_interrupt, 2);
+    }
+
+    #[test]
+    fn stage_text_vms_and_music_banner_match_gui_cpp() {
+        let mut hud = GuiHud::new();
+        hud.configure_stage(crate::game::ShotType::ReimuA, 3);
+        assert_eq!(hud.stage_text_anm, "std3txt.anm");
+        hud.reset_for_stage(false, None);
+        assert_eq!(hud.stage_text_vms.len(), 5);
+        for (i, vm) in hud.stage_text_vms.iter().enumerate() {
+            assert_eq!(vm.anm_key, "std3txt.anm");
+            assert_eq!(vm.script_id, i as u32);
+        }
+        hud.show_stage_music_text(1, false, None);
+        assert_eq!(hud.stage_text_vms[0].script_id, 4);
+        assert_eq!(hud.stage_text_vms[0].active_sprite_id, 3 + 1);
+        hud.show_stage_music_text(0, true, None);
+        assert_eq!(hud.stage_text_vms[0].script_id, 5);
+        assert_eq!(hud.stage_text_vms[0].active_sprite_id, 3);
     }
 }

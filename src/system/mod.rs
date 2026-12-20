@@ -280,6 +280,7 @@ impl Supervisor {
         if let Ok(mut anm) = crate::anm::global_anm().lock() {
             let _ = anm.load_anm(crate::effect::stage_effect_anm(stage_num));
             let _ = anm.load_anm("etama.anm");
+            let _ = anm.load_anm(&format!("std{stage_num}txt.anm"));
             for file in crate::player::stage::spellcard_anm_files(stage_num) {
                 let _ = anm.load_anm(file);
             }
@@ -454,11 +455,21 @@ impl Supervisor {
                     };
                     let mut next_level = false;
                     let mut stage_results = false;
+                    let mut stage_music_text = None;
                     if let Some(dlg) = &mut self.dialogue {
                         dlg.update(game_input, self.prev_game_input);
                         next_level = dlg.next_level;
                         stage_results = dlg.stage_results;
                         dlg.stage_results = false;
+                        stage_music_text = dlg.stage_music_text.take();
+                    }
+                    if let Some(idx) = stage_music_text {
+                        let guard = crate::anm::global_anm().lock().ok();
+                        self.gui.show_stage_music_text(
+                            idx,
+                            self.game.stage == 6,
+                            guard.as_deref(),
+                        );
                     }
                     if stage_results {
                         self.gui.begin_stage_results(&self.game);

@@ -150,6 +150,8 @@ pub struct DialogueVm {
     pub next_level: bool,
     /// Set by `MSG_STAGERESULTS` (9) to trigger stage-clear bookkeeping.
     pub stage_results: bool,
+    /// Set by `MSG_MUSIC` (7) so Supervisor can update `stageTextVm[0]`.
+    pub stage_music_text: Option<i32>,
     pub left_portrait: Option<i32>,
     pub right_portrait: Option<i32>,
     pub active_speaker: u8,
@@ -200,6 +202,7 @@ impl DialogueVm {
             intro_timer: 0,
             next_level: false,
             stage_results: false,
+            stage_music_text: None,
             left_portrait: None,
             right_portrait: None,
             active_speaker: 0,
@@ -238,6 +241,7 @@ impl DialogueVm {
                 self.intro_timer = 0;
                 self.next_level = false;
                 self.stage_results = false;
+                self.stage_music_text = None;
                 self.left_portrait = None;
                 self.right_portrait = None;
             }
@@ -358,6 +362,7 @@ impl DialogueVm {
                 7 => {
                     // MSG_MUSIC (`Gui.cpp:956-978`): `PlayLoadedAudio(idx)` and,
                     // if that slot is unavailable, `PlayAudio(std::bgmPaths[idx])`.
+                    self.stage_music_text = Some(ins.arg_i32(0));
                     let track_idx = ins.arg_i32(0).max(0) as usize;
                     if let Ok(mut snd) = global_sound().lock()
                         && !snd.play_loaded_audio(track_idx)
