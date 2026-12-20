@@ -5458,8 +5458,9 @@ impl CombatWorld {
                     }
                 }
                 149 => {
-                    // ECL_SET_SPECIAL_EFFECT_POS: arg0 != 0 keeps the ring on the
-                    // enemy; 0 pins it to the given position.
+                    // ECL_SET_SPECIAL_EFFECT_POS: when arg0 == 0 the ring
+                    // follows the enemy and is reset to args 1..3; arg0 != 0
+                    // marks a custom (non-following) position.
                     let custom = resolve_i(e, 0, rng) != 0;
                     e.custom_special_effect_pos = custom;
                     if !custom
@@ -5923,6 +5924,21 @@ impl CombatWorld {
                     }
                     e.y += e.vy * enemy_framerate_mul;
                     Self::clamp_pos(e);
+                    // `EnemyManager.cpp:677-680`: the spellcard ring follows
+                    // the enemy with 1/16 easing unless customSpecialEffectPos
+                    // is set.
+                    if !e.custom_special_effect_pos
+                        && let Some(slot) = e.special_effect
+                    {
+                        let target = [e.x - PLAYFIELD_X, e.y - PLAYFIELD_Y, 0.0];
+                        if let Ok(mut fx) = crate::effect::global_effects().lock()
+                            && let Some(effect) = fx.effect_mut(slot)
+                        {
+                            for k in 0..3 {
+                                effect.pos[k] += (target[k] - effect.pos[k]) / 16.0;
+                            }
+                        }
+                    }
                 }
                 e.delta_pos = [e.x - prev_x, e.y - prev_y, 0.0];
                 if e.trail_flags != 0 && e.trail_count > 0 {
@@ -11443,6 +11459,44 @@ mod tests {
         world.update(&mut player, &mut state, false, false);
         assert_eq!(world.lasers.len(), 1);
         assert!((world.lasers[0].end_offset - 102.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn spellcard_ring_follows_enemy_unless_custom_position_is_set() {
+        let mut world = world_with_subs(vec![vec![]]);
+        let ctx = crate::effect::EffectCtx::default();
+        let slot = {
+            let mut fx = crate::effect::global_effects().lock().expect("effects");
+            fx.spawn_special_effect(25, [0.0, 0.0, 0.0], 7, 0xffff_ffff, &ctx, None)
+                .expect("special effect slot")
+        };
+        let old_effect = crate::effect::global_effects()
+            .lock()
+            .expect("effects")
+            .effects[slot]
+            .clone();
+        let mut e = enemy_running(0);
+        e.sub_id = None;
+        e.x = PLAYFIELD_X + 160.0;
+        e.y = PLAYFIELD_Y + 100.0;
+        e.vx = 16.0;
+        e.vy = 0.0;
+        e.special_effect = Some(slot);
+        e.custom_special_effect_pos = false;
+        world.enemies.push(e);
+        let mut player = Player::new(ShotType::ReimuA);
+        player.player_state = PlayerState::Alive;
+        player.x = 1000.0;
+        player.y = 1000.0;
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+        {
+            let fx = crate::effect::global_effects().lock().expect("effects");
+            let pos = fx.effects[slot].pos;
+            assert!((pos[0] - 11.0).abs() < 1e-4, "1/16 toward local x=176");
+            assert!((pos[1] - 6.25).abs() < 1e-4, "1/16 toward local y=100");
+        }
+        crate::effect::global_effects().lock().expect("effects").effects[slot] = old_effect;
     }
 
     #[test]
