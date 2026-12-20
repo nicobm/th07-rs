@@ -33,6 +33,16 @@ pub struct HighScoreEntry {
     pub is_player_score: bool,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PlayDataCounts {
+    pub play_count: u32,
+    pub play_count_per_shot_type: [u32; 6],
+    pub retry_count: u32,
+    pub no_continue_clear_count: u32,
+    pub continue_count: u32,
+    pub practice_count: u32,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct SpellcardStat {
     pub id: u16,
@@ -47,9 +57,17 @@ pub struct ScoreData {
     pub spellcards: Vec<SpellcardStat>,
     pub total_play_seconds: u32,
     pub total_runs: u32,
-    /// `Plst.gameHours` (`ResultScreen.hpp:304`), used by `MainMenu.cpp:2555`
-    /// to choose `maxRetries` (3 / 4 / 5).
+    /// `Plst` (`ResultScreen.hpp:298-309`): total startup time, game time,
+    /// and per-difficulty (index 6 = total) play counters.
+    pub total_hours: u32,
+    pub total_minutes: u32,
+    pub total_seconds: u32,
+    pub total_milliseconds: u32,
     pub game_hours: u32,
+    pub game_minutes: u32,
+    pub game_seconds: u32,
+    pub game_milliseconds: u32,
+    pub play_data: [PlayDataCounts; 7],
     /// `Lsnm` record (`ResultScreen.hpp:311-315`): last entered player name.
     pub player_name: String,
     pub has_player_name: bool,
@@ -80,7 +98,15 @@ impl Default for ScoreData {
             spellcards: Vec::new(),
             total_play_seconds: 0,
             total_runs: 0,
+            total_hours: 0,
+            total_minutes: 0,
+            total_seconds: 0,
+            total_milliseconds: 0,
             game_hours: 0,
+            game_minutes: 0,
+            game_seconds: 0,
+            game_milliseconds: 0,
+            play_data: std::array::from_fn(|_| PlayDataCounts::default()),
             player_name: String::new(),
             has_player_name: false,
             extra_unlocked: true,
@@ -275,14 +301,68 @@ impl ScoreData {
                         seen,
                     });
                 }
-                b"PLST" if size >= 20 => {
-                    data.total_play_seconds =
-                        u32::from_le_bytes([chunk[12], chunk[13], chunk[14], chunk[15]]);
-                    data.total_runs =
-                        u32::from_le_bytes([chunk[16], chunk[17], chunk[18], chunk[19]]);
-                    if size >= 32 {
-                        data.game_hours =
-                            u32::from_le_bytes([chunk[28], chunk[29], chunk[30], chunk[31]]);
+                b"PLST" if size >= 44 => {
+                    data.total_hours = u32::from_le_bytes([chunk[12], chunk[13], chunk[14], chunk[15]]);
+                    data.total_minutes = u32::from_le_bytes([chunk[16], chunk[17], chunk[18], chunk[19]]);
+                    data.total_seconds = u32::from_le_bytes([chunk[20], chunk[21], chunk[22], chunk[23]]);
+                    data.total_milliseconds = u32::from_le_bytes([chunk[24], chunk[25], chunk[26], chunk[27]]);
+                    data.game_hours = u32::from_le_bytes([chunk[28], chunk[29], chunk[30], chunk[31]]);
+                    data.game_minutes = u32::from_le_bytes([chunk[32], chunk[33], chunk[34], chunk[35]]);
+                    data.game_seconds = u32::from_le_bytes([chunk[36], chunk[37], chunk[38], chunk[39]]);
+                    data.game_milliseconds = u32::from_le_bytes([chunk[40], chunk[41], chunk[42], chunk[43]]);
+                    data.total_play_seconds = data
+                        .total_hours
+                        .saturating_mul(3600)
+                        .saturating_add(data.total_minutes.saturating_mul(60))
+                        .saturating_add(data.total_seconds);
+                    if size >= 352 {
+                        for (d, counts) in data.play_data.iter_mut().enumerate() {
+                            let b = 44 + d * 44;
+                            let mut per_shot = [0u32; 6];
+                            for (j, slot) in per_shot.iter_mut().enumerate() {
+                                let o = b + 4 + j * 4;
+                                *slot = u32::from_le_bytes([
+                                    chunk[o],
+                                    chunk[o + 1],
+                                    chunk[o + 2],
+                                    chunk[o + 3],
+                                ]);
+                            }
+                            *counts = PlayDataCounts {
+                                play_count: u32::from_le_bytes([
+                                    chunk[b],
+                                    chunk[b + 1],
+                                    chunk[b + 2],
+                                    chunk[b + 3],
+                                ]),
+                                play_count_per_shot_type: per_shot,
+                                retry_count: u32::from_le_bytes([
+                                    chunk[b + 28],
+                                    chunk[b + 29],
+                                    chunk[b + 30],
+                                    chunk[b + 31],
+                                ]),
+                                no_continue_clear_count: u32::from_le_bytes([
+                                    chunk[b + 32],
+                                    chunk[b + 33],
+                                    chunk[b + 34],
+                                    chunk[b + 35],
+                                ]),
+                                continue_count: u32::from_le_bytes([
+                                    chunk[b + 36],
+                                    chunk[b + 37],
+                                    chunk[b + 38],
+                                    chunk[b + 39],
+                                ]),
+                                practice_count: u32::from_le_bytes([
+                                    chunk[b + 40],
+                                    chunk[b + 41],
+                                    chunk[b + 42],
+                                    chunk[b + 43],
+                                ]),
+                            };
+                        }
+                        data.total_runs = data.play_data[6].play_count;
                     }
                 }
                 _ => {}
@@ -316,6 +396,8 @@ impl ScoreData {
             100.0,
             0,
         );
+        self.total_runs += 1;
+        self.play_data[6].play_count = self.play_data[6].play_count.saturating_add(1);
     }
 
     /// `ResultScreen::HandleResultKeyboard` score insertion (`LinkScore`):
@@ -342,7 +424,6 @@ impl ScoreData {
                     && e.score > score
             })
             .count() as i32;
-        self.total_runs += 1;
         let mut stored_name: String = name.chars().take(8).collect();
         while stored_name.chars().count() < 8 {
             stored_name.push(' ');
@@ -371,6 +452,65 @@ impl ScoreData {
     pub fn set_player_name(&mut self, name: &str) {
         self.player_name = name.chars().take(8).collect();
         self.has_player_name = true;
+    }
+
+    /// `GameManager::AddedCallback` (`GameManager.cpp:634-670`): increments
+    /// play/retry/practice counters for a fresh run (not NEXT_STAGE).
+    pub fn increment_play_counts(
+        &mut self,
+        difficulty: Difficulty,
+        shot_type: ShotType,
+        practice: bool,
+        restart_from_beginning: bool,
+    ) {
+        fn inc(v: &mut u32) {
+            if *v < 999_999 {
+                *v += 1;
+            }
+        }
+        let d = difficulty as usize;
+        let s = shot_type as usize;
+        if d < 6 && s < 6 {
+            inc(&mut self.play_data[d].play_count);
+            inc(&mut self.play_data[6].play_count);
+            inc(&mut self.play_data[d].play_count_per_shot_type[s]);
+            inc(&mut self.play_data[6].play_count_per_shot_type[s]);
+            if restart_from_beginning {
+                inc(&mut self.play_data[d].retry_count);
+                inc(&mut self.play_data[6].retry_count);
+            }
+            if practice {
+                inc(&mut self.play_data[d].practice_count);
+                inc(&mut self.play_data[6].practice_count);
+            }
+        }
+        self.total_runs = self.play_data[6].play_count;
+    }
+
+    /// `RetryMenu::OnUpdate` continue path (`AsciiManager.cpp:988-1005`):
+    /// increments play/continue counters for the difficulty, shot type, and
+    /// total bucket (index 6), capped at 999999.
+    pub fn increment_continue_counts(
+        &mut self,
+        difficulty: Difficulty,
+        shot_type: ShotType,
+    ) {
+        fn inc(v: &mut u32) {
+            if *v < 999_999 {
+                *v += 1;
+            }
+        }
+        let d = difficulty as usize;
+        let s = shot_type as usize;
+        if d < 6 && s < 6 {
+            inc(&mut self.play_data[d].play_count);
+            inc(&mut self.play_data[6].play_count);
+            inc(&mut self.play_data[d].play_count_per_shot_type[s]);
+            inc(&mut self.play_data[6].play_count_per_shot_type[s]);
+            inc(&mut self.play_data[d].continue_count);
+            inc(&mut self.play_data[6].continue_count);
+        }
+        self.total_runs = self.play_data[6].play_count;
     }
 
     pub fn record_spellcard(&mut self, id: u16, name: &str, captured: bool) {
@@ -425,13 +565,31 @@ impl ScoreData {
         lsnm[12..12 + pnlen].copy_from_slice(&pnb[..pnlen]);
         plain.extend_from_slice(&lsnm);
 
-        let mut plst = [0u8; 32];
+        let mut plst = [0u8; 352];
         plst[0..4].copy_from_slice(b"PLST");
-        plst[4..6].copy_from_slice(&32u16.to_le_bytes());
-        plst[6..8].copy_from_slice(&32u16.to_le_bytes());
-        plst[12..16].copy_from_slice(&self.total_play_seconds.to_le_bytes());
-        plst[16..20].copy_from_slice(&self.total_runs.to_le_bytes());
+        plst[4..6].copy_from_slice(&352u16.to_le_bytes());
+        plst[6..8].copy_from_slice(&352u16.to_le_bytes());
+        plst[8] = 1;
+        plst[12..16].copy_from_slice(&self.total_hours.to_le_bytes());
+        plst[16..20].copy_from_slice(&self.total_minutes.to_le_bytes());
+        plst[20..24].copy_from_slice(&self.total_seconds.to_le_bytes());
+        plst[24..28].copy_from_slice(&self.total_milliseconds.to_le_bytes());
         plst[28..32].copy_from_slice(&self.game_hours.to_le_bytes());
+        plst[32..36].copy_from_slice(&self.game_minutes.to_le_bytes());
+        plst[36..40].copy_from_slice(&self.game_seconds.to_le_bytes());
+        plst[40..44].copy_from_slice(&self.game_milliseconds.to_le_bytes());
+        for (d, counts) in self.play_data.iter().enumerate() {
+            let b = 44 + d * 44;
+            plst[b..b + 4].copy_from_slice(&counts.play_count.to_le_bytes());
+            for (j, value) in counts.play_count_per_shot_type.iter().enumerate() {
+                let o = b + 4 + j * 4;
+                plst[o..o + 4].copy_from_slice(&value.to_le_bytes());
+            }
+            plst[b + 28..b + 32].copy_from_slice(&counts.retry_count.to_le_bytes());
+            plst[b + 32..b + 36].copy_from_slice(&counts.no_continue_clear_count.to_le_bytes());
+            plst[b + 36..b + 40].copy_from_slice(&counts.continue_count.to_le_bytes());
+            plst[b + 40..b + 44].copy_from_slice(&counts.practice_count.to_le_bytes());
+        }
         plain.extend_from_slice(&plst);
 
         let mut comp = lzss::compress(&plain);
@@ -579,13 +737,15 @@ mod tests {
     #[test]
     fn parses_official_score_dat_header_and_body() {
         let mut plain_chunks = Vec::new();
-        // Minimal PLST chunk (size = 20, total_play_seconds = 777, total_runs = 42).
-        plain_chunks.extend_from_slice(b"PLST");
-        plain_chunks.extend_from_slice(&20u16.to_le_bytes());
-        plain_chunks.extend_from_slice(&20u16.to_le_bytes());
-        plain_chunks.extend_from_slice(&0u32.to_le_bytes());
-        plain_chunks.extend_from_slice(&777u32.to_le_bytes());
-        plain_chunks.extend_from_slice(&42u32.to_le_bytes());
+        // Official 352-byte PLST chunk: total_seconds = 777, total play count = 42.
+        let mut plst = [0u8; 352];
+        plst[0..4].copy_from_slice(b"PLST");
+        plst[4..6].copy_from_slice(&352u16.to_le_bytes());
+        plst[6..8].copy_from_slice(&352u16.to_le_bytes());
+        plst[8] = 1;
+        plst[20..24].copy_from_slice(&777u32.to_le_bytes());
+        plst[44 + 6 * 44..44 + 6 * 44 + 4].copy_from_slice(&42u32.to_le_bytes());
+        plain_chunks.extend_from_slice(&plst);
 
         let comp = lzss::compress(&plain_chunks);
         let mut raw = vec![0u8; 0x1c + comp.len()];
@@ -620,5 +780,43 @@ mod tests {
         let loaded = ScoreData::parse(&raw).expect("valid official score.dat");
         assert_eq!(loaded.total_play_seconds, 777);
         assert_eq!(loaded.total_runs, 42);
+    }
+
+    #[test]
+    fn plst_play_and_continue_counts_roundtrip_official_layout() {
+        let mut sc = ScoreData::default();
+        sc.increment_play_counts(Difficulty::Normal, ShotType::ReimuA, false, false);
+        sc.increment_continue_counts(Difficulty::Normal, ShotType::ReimuA);
+        sc.increment_play_counts(Difficulty::Normal, ShotType::ReimuB, true, true);
+        assert_eq!(sc.play_data[1].play_count, 3);
+        assert_eq!(sc.play_data[6].play_count, 3);
+        assert_eq!(sc.play_data[1].retry_count, 1);
+        assert_eq!(sc.play_data[1].practice_count, 1);
+        assert_eq!(sc.play_data[1].continue_count, 1);
+        assert_eq!(sc.play_data[1].play_count_per_shot_type[0], 2);
+        assert_eq!(sc.play_data[1].play_count_per_shot_type[1], 1);
+        assert_eq!(sc.total_runs, 3);
+        sc.total_hours = 1;
+        sc.total_minutes = 2;
+        sc.total_seconds = 3;
+        sc.total_milliseconds = 4;
+        sc.game_hours = 5;
+        sc.game_minutes = 6;
+        sc.game_seconds = 7;
+        sc.game_milliseconds = 8;
+        let bytes = sc.to_bytes();
+        let parsed = ScoreData::parse(&bytes).expect("valid score.dat");
+        assert_eq!(parsed.total_hours, 1);
+        assert_eq!(parsed.total_minutes, 2);
+        assert_eq!(parsed.total_seconds, 3);
+        assert_eq!(parsed.total_milliseconds, 4);
+        assert_eq!(parsed.total_play_seconds, 3723);
+        assert_eq!(parsed.game_hours, 5);
+        assert_eq!(parsed.game_minutes, 6);
+        assert_eq!(parsed.game_seconds, 7);
+        assert_eq!(parsed.game_milliseconds, 8);
+        assert_eq!(parsed.play_data[1], sc.play_data[1]);
+        assert_eq!(parsed.play_data[6], sc.play_data[6]);
+        assert_eq!(parsed.total_runs, 3);
     }
 }

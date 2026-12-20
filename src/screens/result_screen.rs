@@ -178,6 +178,44 @@ impl ResultScreen {
         }
     }
 
+    /// `ResultScreen::RegisterChain(0)` from the title menu: fresh ResultScreen
+    /// with the default cursor on Normal (`ResultScreen()` constructor cursor=1).
+    pub fn begin_from_menu(&mut self, scores: &ScoreData) {
+        self.state = RESULT_STATE_INIT;
+        self.frame_timer = 0;
+        self.state_step = 0;
+        self.cursor = 1;
+        self.prev_cursor = 0;
+        self.saved_cursor = 0;
+        self.chosen_replay_idx = 0;
+        self.selected_char = 0;
+        self.spellcard_list_page = 6;
+        self.prev_spellcard_list_page = 6;
+        self.list_scroll_anim_state = 0;
+        self.char_used = -1;
+        self.last_spellcard_selected = -1;
+        self.diff_played = 0;
+        self.cheat_code_step = 0;
+        self.is_clearing_replay_name = scores.has_player_name;
+        self.cur_name = name_to_bytes(&scores.player_name);
+        self.replay_name = self.cur_name;
+        let captured = scores
+            .spellcards
+            .iter()
+            .filter(|s| s.captured > 0)
+            .count() as i32;
+        self.spells_captured_per_shot = [captured; 7];
+        self.replays = std::array::from_fn(|_| None);
+        self.default_date = current_mmdd();
+        self.default_score = 0;
+        self.slow_rate_percent = 100.0;
+        self.score_entry_inserted = false;
+        if let Ok(mut anm) = crate::anm::global_anm().lock() {
+            let _ = anm.load_image("result.jpg");
+            let _ = anm.load_anm("result00.anm");
+        }
+    }
+
     fn play_sfx(idx: usize) {
         if let Ok(snd) = global_sound().lock() {
             snd.play_sfx(idx);
@@ -206,6 +244,83 @@ impl ResultScreen {
             return 1;
         }
         0
+    }
+
+    fn move_cursor2(&mut self, max: i32, input: u16, prev_input: u16) -> i32 {
+        if Self::pressed(input, prev_input, button::TH_BUTTON_UP) {
+            self.spellcard_list_page -= 1;
+            if self.spellcard_list_page < 0 {
+                self.spellcard_list_page += max;
+            }
+            Self::play_sfx(sfx::MOVE_MENU);
+            return -1;
+        }
+        if Self::pressed(input, prev_input, button::TH_BUTTON_DOWN) {
+            self.spellcard_list_page += 1;
+            if self.spellcard_list_page >= max {
+                self.spellcard_list_page -= max;
+            }
+            Self::play_sfx(sfx::MOVE_MENU);
+            return 1;
+        }
+        0
+    }
+
+    fn handle_difficulty_select(
+        &mut self,
+        input: u16,
+        prev_input: u16,
+        scores: &ScoreData,
+    ) {
+        let delta = self.move_cursor(9, input, prev_input);
+        if self.cursor == 5 && !scores.phantasm_unlocked {
+            self.cursor += delta;
+        }
+        if self.cursor == 5 && !scores.phantasm_unlocked {
+            // Defensive wrap if the cursor started at 5 while locked.
+            self.cursor += if delta != 0 { delta } else { 1 };
+        }
+        if Self::pressed(input, prev_input, button::TH_BUTTON_RETURNMENU) {
+            if self.cursor == 8 {
+                self.finish_to_exit();
+                return;
+            }
+            self.cursor = 8;
+            Self::play_sfx(sfx::BACK);
+        }
+        if Self::pressed(input, prev_input, button::TH_BUTTON_SELECTMENU) {
+            match self.cursor {
+                0..=5 => {
+                    self.diff_played = self.cursor;
+                    self.state = self.cursor + 3;
+                    self.state_step = self.state;
+                    self.frame_timer = 0;
+                    self.cursor = self.prev_cursor;
+                    self.char_used = -1;
+                    self.last_spellcard_selected = -1;
+                }
+                6 => {
+                    self.diff_played = self.cursor;
+                    self.state = RESULT_STATE_SPELLCARD_LIST;
+                    self.state_step = self.state;
+                    self.frame_timer = 0;
+                    self.char_used = -1;
+                    self.cursor = self.saved_cursor;
+                    self.last_spellcard_selected = -1;
+                }
+                7 => {
+                    self.diff_played = self.cursor;
+                    self.state = RESULT_STATE_OVERALL_STATS_INIT;
+                    self.state_step = self.state;
+                    self.frame_timer = 0;
+                    self.char_used = -1;
+                }
+                8 => {
+                    self.finish_to_exit();
+                }
+                _ => {}
+            }
+        }
     }
 
     fn move_cursor_horizontally(
@@ -444,6 +559,81 @@ impl ResultScreen {
                 return ResultScreenAction::ExitToMainMenu;
             }
             RESULT_STATE_INIT_PARSE_ONLY => return ResultScreenAction::None,
+            RESULT_STATE_INIT => {
+                if self.frame_timer >= 20 {
+                    self.state = RESULT_STATE_DIFFICULTY_SELECT;
+                    self.frame_timer = 0;
+                    // C++ falls through from INIT into DIFFICULTY_SELECT.
+                    self.handle_difficulty_select(input, prev_input, scores);
+                }
+            }
+            RESULT_STATE_DIFFICULTY_SELECT => {
+                self.handle_difficulty_select(input, prev_input, scores);
+            }
+            state if (RESULT_STATE_SCORE_EASY..=RESULT_STATE_SCORE_PHANTASM)
+                .contains(&state) =>
+            {
+                if self.char_used != self.cursor && self.frame_timer == 20 {
+                    self.char_used = self.cursor;
+                }
+                if self.frame_timer >= 30 {
+                    if self.move_cursor_horizontally(6, input, prev_input) != 0 {
+                        self.frame_timer = 0;
+                    }
+                    if Self::pressed(input, prev_input, button::TH_BUTTON_RETURNMENU) {
+                        Self::play_sfx(sfx::BACK);
+                        self.state = RESULT_STATE_INIT;
+                        self.frame_timer = 0;
+                        self.prev_cursor = self.cursor;
+                        self.cursor = self.diff_played;
+                    }
+                }
+            }
+            RESULT_STATE_SPELLCARD_LIST => {
+                if (self.last_spellcard_selected != self.cursor
+                    || self.prev_spellcard_list_page != self.spellcard_list_page)
+                    && self.frame_timer == 20
+                {
+                    self.last_spellcard_selected = self.cursor;
+                    self.prev_spellcard_list_page = self.spellcard_list_page;
+                }
+                if self.frame_timer >= 30 {
+                    if self.move_cursor_horizontally(15, input, prev_input) != 0 {
+                        self.frame_timer = 0;
+                    } else if self.move_cursor2(7, input, prev_input) != 0 {
+                        self.frame_timer = 0;
+                        self.list_scroll_anim_state = 1;
+                    }
+                    if Self::pressed(input, prev_input, button::TH_BUTTON_RETURNMENU) {
+                        Self::play_sfx(sfx::BACK);
+                        self.state = RESULT_STATE_INIT;
+                        self.frame_timer = 0;
+                        self.saved_cursor = self.cursor;
+                        self.cursor = self.diff_played;
+                    }
+                }
+            }
+            RESULT_STATE_OVERALL_STATS_INIT => {
+                if self.frame_timer >= 40 {
+                    self.state = RESULT_STATE_OVERALL_STATS_INPUT;
+                }
+            }
+            RESULT_STATE_OVERALL_STATS_INPUT => {
+                let any = button::TH_BUTTON_SHOOT
+                    | button::TH_BUTTON_BOMB
+                    | button::TH_BUTTON_MENU
+                    | button::TH_BUTTON_ENTER;
+                if Self::pressed(input, prev_input, any) {
+                    self.state = RESULT_STATE_OVERALL_STATS_EXIT;
+                    self.frame_timer = 0;
+                }
+            }
+            RESULT_STATE_OVERALL_STATS_EXIT => {
+                if self.frame_timer >= 20 {
+                    self.state = RESULT_STATE_INIT;
+                    self.frame_timer = 0;
+                }
+            }
             RESULT_STATE_ENTER_NAME => {
                 if self.frame_timer == 0 && !self.score_entry_inserted {
                     self.score_entry_inserted = true;
@@ -905,15 +1095,227 @@ impl ResultScreen {
         }
     }
 
+    fn draw_difficulty_select(&self, scores: &ScoreData) {
+        use crate::ui::ascii_manager::draw_text;
+        let mut drew_header = false;
+        if let Ok(anm) = crate::anm::global_anm().lock() {
+            drew_header = anm.draw_entry_sprite(
+                "result00.anm",
+                0,
+                self.cursor.clamp(0, 5),
+                320.0,
+                42.0,
+                1.0,
+                1.0,
+                0.0,
+                0xffff_ffff,
+                false,
+            );
+        }
+        if !drew_header {
+            draw_text("RESULT", 270.0, 30.0, 2.4, 0xffff_ccff);
+        }
+        let items = [
+            "Easy",
+            "Normal",
+            "Hard",
+            "Lunatic",
+            "Extra",
+            "Phantasm",
+            "Spell Card List",
+            "Overall Statistics",
+            "Return",
+        ];
+        let mut visible_row = 0usize;
+        for (idx, label) in items.iter().enumerate() {
+            if idx == 5 && !scores.phantasm_unlocked {
+                continue;
+            }
+            let selected = self.cursor == idx as i32;
+            let color = if selected {
+                0xffff_ffff
+            } else {
+                0xb0ff_ffff
+            };
+            let y = 112.0 + visible_row as f32 * 32.0;
+            draw_text(label, 232.0, y, 2.0, color);
+            if selected {
+                draw_text(">", 208.0, y, 2.0, 0xffff_8080);
+            }
+            visible_row += 1;
+        }
+    }
+
+    fn draw_spellcard_list(&self, scores: &ScoreData) {
+        use crate::ui::ascii_manager::draw_text;
+        let page = self.prev_spellcard_list_page.clamp(0, 6) as usize;
+        let group = self.last_spellcard_selected.max(0) as usize;
+        let page_label = CHARACTER_SHOT_LABELS
+            .get(page)
+            .copied()
+            .unwrap_or("Total   ");
+        draw_text("SPELL CARD LIST", 220.0, 26.0, 2.2, 0xffff_ccff);
+        draw_text(
+            &format!(
+                "{}  {}/{}",
+                page_label,
+                self.spells_captured_per_shot
+                    .get(page)
+                    .copied()
+                    .unwrap_or(0),
+                141
+            ),
+            250.0,
+            60.0,
+            1.5,
+            0xffe0_e0ef,
+        );
+        for i in 0..10usize {
+            let spell_idx = group * 10 + i;
+            if spell_idx >= 141 {
+                break;
+            }
+            let y = 92.0 + i as f32 * 28.0;
+            let stat = scores
+                .spellcards
+                .iter()
+                .find(|s| s.id as usize == spell_idx);
+            let (name, ratio, color) = if let Some(stat) = stat {
+                let color = if stat.seen == 0 {
+                    0xc0c0_c0ff
+                } else if stat.captured == 0 {
+                    0xffc0_a0a0
+                } else {
+                    0xfff0_f0ff
+                };
+                (
+                    if stat.name.is_empty() {
+                        "---".to_owned()
+                    } else {
+                        stat.name.clone()
+                    },
+                    format!("{:3}/{:3}", stat.captured, stat.seen),
+                    color,
+                )
+            } else {
+                (
+                    "---".to_owned(),
+                    "---/---".to_owned(),
+                    0xc0c0_c0ff,
+                )
+            };
+            draw_text(
+                &format!("No.{:02}  {:28} {}", spell_idx + 1, name, ratio),
+                70.0,
+                y,
+                1.25,
+                color,
+            );
+        }
+        draw_text(
+            "LEFT/RIGHT: GROUP   UP/DOWN: SHOT TYPE   K/X/ESC: BACK",
+            74.0,
+            430.0,
+            1.1,
+            0xffdd_ccee,
+        );
+    }
+
+    fn draw_overall_stats(&self, scores: &ScoreData) {
+        use crate::ui::ascii_manager::draw_text;
+        draw_text("OVERALL STATISTICS", 190.0, 22.0, 2.2, 0xffff_ccff);
+        let lines = [
+            format!(
+                "Total startup time  {:3}h {:02}m {:02}s",
+                scores.total_hours, scores.total_minutes, scores.total_seconds
+            ),
+            format!(
+                "Total play time     {:3}h {:02}m {:02}s",
+                scores.game_hours, scores.game_minutes, scores.game_seconds
+            ),
+            "Play count          Easy  Normal  Hard  Lunatic Extra Phantasm Total".to_owned(),
+        ];
+        let mut y = 68.0f32;
+        for line in &lines {
+            draw_text(line, 64.0, y, 1.35, 0xfff0_f0ff);
+            y += 22.0;
+        }
+        for (shot_idx, label) in CHARACTER_SHOT_LABELS.iter().enumerate() {
+            let mut line = format!("{:8}", label.trim());
+            for counts in scores.play_data.iter().take(6) {
+                line.push_str(&format!(
+                    " {:6}",
+                    counts.play_count_per_shot_type[shot_idx]
+                ));
+            }
+            line.push_str(&format!(
+                " {:6}",
+                scores.play_data[6].play_count_per_shot_type[shot_idx]
+            ));
+            draw_text(&line, 64.0, y, 1.15, 0xffe0_e0ef);
+            y += 20.0;
+        }
+        let mut totals = "Total   ".to_owned();
+        for counts in scores.play_data.iter().take(6) {
+            totals.push_str(&format!(" {:6}", counts.play_count));
+        }
+        totals.push_str(&format!(" {:6}", scores.play_data[6].play_count));
+        draw_text(&totals, 64.0, y, 1.15, 0xfff0_f0ff);
+        y += 28.0;
+        let total = &scores.play_data[6];
+        for (label, value) in [
+            ("No-continue clears", total.no_continue_clear_count),
+            ("Continues", total.continue_count),
+            ("Practice runs", total.practice_count),
+            ("Retries", total.retry_count),
+        ] {
+            draw_text(
+                &format!("{:20} {:9}", label, value),
+                64.0,
+                y,
+                1.25,
+                0xffe8_e0ff,
+            );
+            y += 20.0;
+        }
+        draw_text("Press Z / Enter to return", 190.0, 430.0, 1.4, 0xffff_ccff);
+    }
+
     pub fn draw(&self, game: &GameState, scores: &ScoreData) {
         Self::draw_background();
+        if self.state == RESULT_STATE_INIT || self.state == RESULT_STATE_DIFFICULTY_SELECT {
+            self.draw_difficulty_select(scores);
+        }
+        if self.state == RESULT_STATE_SPELLCARD_LIST {
+            self.draw_spellcard_list(scores);
+        }
+        if (RESULT_STATE_OVERALL_STATS_INIT..=RESULT_STATE_OVERALL_STATS_EXIT)
+            .contains(&self.state)
+        {
+            self.draw_overall_stats(scores);
+        }
         if matches!(
             self.state,
             RESULT_STATE_ENTER_NAME
                 | RESULT_STATE_FINAL_STATS_SHOW
                 | RESULT_STATE_FINAL_STATS_WAIT
-        ) {
+        ) || (RESULT_STATE_SCORE_EASY..=RESULT_STATE_SCORE_PHANTASM).contains(&self.state)
+        {
             self.draw_score_table(scores);
+            if (RESULT_STATE_SCORE_EASY..=RESULT_STATE_SCORE_PHANTASM).contains(&self.state) {
+                use crate::ui::ascii_manager::draw_text;
+                let shot = ShotType::ALL
+                    .get(self.char_used.max(0) as usize)
+                    .copied()
+                    .unwrap_or(ShotType::ReimuA);
+                draw_text(
+                    &format!("LEFT/RIGHT: {}    K/X/ESC: BACK", shot.label()),
+                    130.0,
+                    438.0,
+                    1.35,
+                    0xffdd_ccee,
+                );
+            }
         }
         if self.state == RESULT_STATE_ENTER_NAME {
             use crate::ui::ascii_manager::draw_text;
@@ -971,7 +1373,6 @@ mod tests {
         assert_eq!(rs.frame_timer, 1);
         assert_eq!(rs.cursor, 0);
         assert_eq!(rs.selected_char, 0);
-        assert_eq!(scores.total_runs, 1);
         let top = scores.top_for(Difficulty::Normal, ShotType::ReimuA);
         assert_eq!(top[0].score, 1_500_000);
         assert!(top[0].is_player_score);
@@ -1128,5 +1529,132 @@ mod tests {
         rs.begin_from_game(true, &practice, &scores);
         assert_eq!(rs.state, RESULT_STATE_REPLAY_SAVE_PROMPT);
         assert_eq!(rs.replay_name, rs.cur_name);
+    }
+
+    #[test]
+    fn result_menu_difficulty_select_score_page_and_exit_flow() {
+        let mut rs = ResultScreen::new();
+        let scores = ScoreData::default();
+        let mut game = GameState::default();
+        rs.begin_from_menu(&scores);
+        assert_eq!(rs.state, RESULT_STATE_INIT);
+        assert_eq!(rs.cursor, 1);
+        assert_eq!(rs.char_used, -1);
+
+        for _ in 0..21 {
+            no_input(&mut rs, &mut game, &mut ScoreData::default());
+        }
+        assert_eq!(rs.state, RESULT_STATE_DIFFICULTY_SELECT);
+        assert_eq!(rs.frame_timer, 1);
+
+        // Move Normal -> Hard -> Normal and enter the Normal score page.
+        let mut scores_mut = scores.clone();
+        rs.update(button::TH_BUTTON_DOWN, 0, &mut game, &mut scores_mut, false);
+        assert_eq!(rs.cursor, 2);
+        rs.update(button::TH_BUTTON_UP, 0, &mut game, &mut scores_mut, false);
+        assert_eq!(rs.cursor, 1);
+        rs.update(button::TH_BUTTON_SHOOT, 0, &mut game, &mut scores_mut, false);
+        assert_eq!(rs.state, RESULT_STATE_SCORE_NORMAL);
+        assert_eq!(rs.diff_played, 1);
+        assert_eq!(rs.cursor, 0);
+        assert_eq!(rs.char_used, -1);
+
+        // Character/shot selection updates at frame 20, then horizontal wrap.
+        for _ in 0..20 {
+            no_input(&mut rs, &mut game, &mut scores_mut);
+        }
+        assert_eq!(rs.char_used, 0);
+        rs.frame_timer = 30;
+        rs.update(button::TH_BUTTON_LEFT, 0, &mut game, &mut scores_mut, false);
+        assert_eq!(rs.cursor, 5);
+        assert_eq!(rs.frame_timer, 1);
+        rs.frame_timer = 30;
+        rs.update(button::TH_BUTTON_RIGHT, 0, &mut game, &mut scores_mut, false);
+        assert_eq!(rs.cursor, 0);
+
+        // Return to difficulty select remembering the char cursor.
+        rs.frame_timer = 30;
+        rs.cursor = 3;
+        rs.update(button::TH_BUTTON_MENU, 0, &mut game, &mut scores_mut, false);
+        assert_eq!(rs.state, RESULT_STATE_INIT);
+        assert_eq!(rs.frame_timer, 1);
+        assert_eq!(rs.prev_cursor, 3);
+        assert_eq!(rs.cursor, 1);
+    }
+
+    #[test]
+    fn result_menu_phantasm_lock_spellcard_list_and_overall_stats() {
+        let mut rs = ResultScreen::new();
+        let mut game = GameState::default();
+        let mut scores = ScoreData {
+            phantasm_unlocked: false,
+            ..ScoreData::default()
+        };
+        rs.begin_from_menu(&scores);
+        for _ in 0..21 {
+            no_input(&mut rs, &mut game, &mut scores);
+        }
+        assert_eq!(rs.state, RESULT_STATE_DIFFICULTY_SELECT);
+        // Down from Extra (4) skips locked Phantasm (5) to Spell Card List (6).
+        rs.cursor = 4;
+        rs.update(button::TH_BUTTON_DOWN, 0, &mut game, &mut scores, false);
+        assert_eq!(rs.cursor, 6);
+
+        // Spellcard list: horizontal group moves, vertical page wraps at 7.
+        rs.state = RESULT_STATE_SPELLCARD_LIST;
+        rs.frame_timer = 30;
+        rs.cursor = 0;
+        rs.spellcard_list_page = 6;
+        rs.prev_spellcard_list_page = 6;
+        rs.last_spellcard_selected = 0;
+        rs.update(button::TH_BUTTON_RIGHT, 0, &mut game, &mut scores, false);
+        assert_eq!(rs.cursor, 1);
+        assert_eq!(rs.frame_timer, 1);
+        rs.frame_timer = 30;
+        rs.update(button::TH_BUTTON_DOWN, 0, &mut game, &mut scores, false);
+        assert_eq!(rs.spellcard_list_page, 0);
+        assert_eq!(rs.list_scroll_anim_state, 1);
+
+        // Overall statistics init -> input -> exit -> init.
+        rs.state = RESULT_STATE_OVERALL_STATS_INIT;
+        rs.frame_timer = 40;
+        no_input(&mut rs, &mut game, &mut scores);
+        assert_eq!(rs.state, RESULT_STATE_OVERALL_STATS_INPUT);
+        rs.update(button::TH_BUTTON_SHOOT, 0, &mut game, &mut scores, false);
+        assert_eq!(rs.state, RESULT_STATE_OVERALL_STATS_EXIT);
+        assert_eq!(rs.frame_timer, 1);
+        for _ in 0..19 {
+            no_input(&mut rs, &mut game, &mut scores);
+        }
+        no_input(&mut rs, &mut game, &mut scores);
+        assert_eq!(rs.state, RESULT_STATE_INIT);
+        assert_eq!(rs.frame_timer, 1);
+    }
+
+    #[test]
+    fn result_menu_return_item_exits_after_60_frames() {
+        let mut rs = ResultScreen::new();
+        let mut game = GameState::default();
+        let mut scores = ScoreData::default();
+        rs.begin_from_menu(&scores);
+        for _ in 0..21 {
+            no_input(&mut rs, &mut game, &mut scores);
+        }
+        rs.cursor = 1;
+        rs.update(button::TH_BUTTON_MENU, 0, &mut game, &mut scores, false);
+        assert_eq!(rs.cursor, 8);
+        rs.update(button::TH_BUTTON_SHOOT, 0, &mut game, &mut scores, false);
+        assert_eq!(rs.state, RESULT_STATE_EXITING);
+        assert_eq!(rs.frame_timer, 1);
+        for _ in 0..59 {
+            assert_eq!(
+                no_input(&mut rs, &mut game, &mut scores),
+                ResultScreenAction::None
+            );
+        }
+        assert_eq!(
+            no_input(&mut rs, &mut game, &mut scores),
+            ResultScreenAction::ExitToMainMenu
+        );
     }
 }

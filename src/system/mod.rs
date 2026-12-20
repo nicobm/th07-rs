@@ -365,10 +365,20 @@ impl Supervisor {
                         stage,
                         practice,
                     } => {
+                        self.scores.increment_play_counts(
+                            difficulty,
+                            shot_type,
+                            practice,
+                            false,
+                        );
                         self.start_stage(difficulty, shot_type, stage, practice);
                     }
                     MenuAction::PlayReplay(filename) => {
                         self.start_replay_file(&filename);
+                    }
+                    MenuAction::OpenResult => {
+                        self.result_screen.begin_from_menu(&self.scores);
+                        self.state = SupervisorState::Result;
                     }
                     MenuAction::SaveConfig => {
                         self.save_config();
@@ -590,6 +600,7 @@ impl Supervisor {
                         let s = self.game.shot_type;
                         let st = self.game.stage;
                         let p = self.game.practice;
+                        self.scores.increment_play_counts(d, s, p, true);
                         self.start_stage(d, s, st, p);
                     }
                 }
@@ -614,6 +625,10 @@ impl Supervisor {
                 match outcome {
                     RetryMenuOutcome::Continue => {}
                     RetryMenuOutcome::ContinueGame => {
+                        self.scores.increment_continue_counts(
+                            self.game.difficulty,
+                            self.game.shot_type,
+                        );
                         self.state = SupervisorState::InGame;
                     }
                     RetryMenuOutcome::ResultFromGame => {
@@ -862,6 +877,19 @@ mod tests {
         assert_eq!(sup.game.lives, 8);
         sup.start_stage(Difficulty::Extra, ShotType::ReimuA, 7, false);
         assert_eq!(sup.game.lives, 2);
+    }
+
+    #[test]
+    fn supervisor_title_result_menu_opens_full_result_screen() {
+        let mut sup = Supervisor::new();
+        sup.menu.enter();
+        sup.menu.cursor = 4;
+        sup.tick(button::TH_BUTTON_SHOOT);
+        assert_eq!(sup.state, SupervisorState::Result);
+        assert_eq!(
+            sup.result_screen.state,
+            crate::screens::result_screen::RESULT_STATE_INIT
+        );
     }
 
     #[test]

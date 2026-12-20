@@ -40,6 +40,7 @@ pub enum MenuAction {
         practice: bool,
     },
     PlayReplay(String),
+    OpenResult,
     SaveConfig,
     Quit,
 }
@@ -225,7 +226,7 @@ impl MainMenu {
                             self.cursor = 0;
                         }
                         4 => {
-                            self.page = MenuPage::Result;
+                            return MenuAction::OpenResult;
                         }
                         5 => {
                             self.page = MenuPage::MusicRoom;
