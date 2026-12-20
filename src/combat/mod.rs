@@ -845,6 +845,12 @@ pub struct CombatWorld {
     pub ecl_globals: EclGlobalsHandle,
     /// `g_Supervisor.effectiveFramerateMultiplier` (modified by Youmu's EX 10/11).
     pub effective_framerate_multiplier: f32,
+    /// `BulletManager::screenClearTime`: newly spawned bullets/lasers are
+    /// suppressed for 10 frames after a screen clear.
+    pub screen_clear_time: i32,
+    /// `BulletManager::itemType` (starts as PointBullet; stages 6/7/8 switch
+    /// it to Star on dialogue start, `Gui.cpp:797-808`).
+    pub bullet_item_type: ItemKind,
     /// Active playfield pulse overlays (`SCREEN_EFFECT_PULSE`).
     pub screen_pulses: Vec<ScreenEffect>,
     /// Active screen shake effects (`SCREEN_EFFECT_SHAKE`).
@@ -914,7 +920,6 @@ struct EclStepOutputs {
     new_items: Vec<Item>,
     new_enemies: Vec<PendingEnemySpawn>,
     clear_bullets: Option<bool>, // Some(true) = spawn items, Some(false) = no items
-    clear_lasers: bool,
     remove_non_boss_enemies: bool,
     /// `ECL_END_SPELLCARD` (91): release every boss's special ring effect.
     clear_special_effects: bool,
@@ -1027,6 +1032,8 @@ impl CombatWorld {
             random_item_table_idx,
             ecl_globals: std::sync::Arc::default(),
             effective_framerate_multiplier: 1.0,
+            screen_clear_time: 0,
+            bullet_item_type: ItemKind::PointBullet,
             screen_pulses: Vec::new(),
             screen_shakes: Vec::new(),
             shake_offset: [0.0, 0.0],
@@ -1349,14 +1356,11 @@ impl CombatWorld {
         total_score
     }
 
-    pub fn clear_for_msg(&mut self) {
-        self.bullets.clear();
-        self.lasers.clear();
-        for e in &mut self.enemies {
-            if e.active && !e.is_boss {
-                e.hp = 0;
-            }
-        }
+    /// `GuiImpl::MsgRead` (`Gui.cpp:772-774`): `RemoveAllBullets(AUTOCOLLECT)`,
+    /// `RemoveAllEnemies(0, 0)`, `RemoveAllItems()`.
+    pub fn clear_for_msg(&mut self, state: &mut GameState) {
+        self.cancel_all_bullets(state);
+        self.remove_all_enemies(0, 0);
         self.remove_all_items();
     }
 
@@ -1374,6 +1378,11 @@ impl CombatWorld {
             if !l.active || l.state == LaserState::Despawning {
                 continue;
             }
+            // `BulletManager::RemoveAllBullets` (`BulletManager.cpp:491`):
+            // `flags & 4` lasers survive non-10 screen clears.
+            if l.flags & 4 != 0 {
+                continue;
+            }
             let (sine, cosine) = l.angle.sin_cos();
             let mut offset = l.start_offset;
             while l.end_offset > offset {
@@ -1386,12 +1395,14 @@ impl CombatWorld {
             }
         }
         self.bullets.clear();
-        self.lasers.clear();
+        self.lasers.retain(|l| l.active && l.flags & 4 != 0);
         self.items.extend(spawned);
+        self.screen_clear_time = 10;
     }
 
     pub fn cancel_all_bullets(&mut self, state: &mut GameState) {
-        self.cancel_all_bullets_as(ItemKind::PointBullet, state);
+        let kind = self.bullet_item_type;
+        self.cancel_all_bullets_as(kind, state);
     }
 
     /// `BulletManager::DespawnBullets` (`BulletManager.cpp:529-600`): every
@@ -1401,13 +1412,14 @@ impl CombatWorld {
     pub fn despawn_bullets(&mut self, max_score: i32, turn_into_item: bool) -> i32 {
         let mut score = 0i32;
         let mut score_bonus = 2000i32;
+        let item_kind = self.bullet_item_type;
         let bullets = std::mem::take(&mut self.bullets);
         for b in &bullets {
             if !b.active {
                 continue;
             }
             self.items
-                .push(Self::make_auto_item(ItemKind::PointBullet, b.x, b.y));
+                .push(Self::make_auto_item(item_kind, b.x, b.y));
             let color = if score_bonus >= max_score {
                 0xffff_ff00
             } else {
@@ -1421,18 +1433,19 @@ impl CombatWorld {
             }
         }
         let lasers = std::mem::take(&mut self.lasers);
+        self.screen_clear_time = 10;
         if turn_into_item {
             for l in &lasers {
                 if !l.active {
                     continue;
                 }
                 self.items
-                    .push(Self::make_auto_item(ItemKind::PointBullet, l.x, l.y));
+                    .push(Self::make_auto_item(item_kind, l.x, l.y));
                 let (sine, cosine) = l.angle.sin_cos();
                 let mut offset = l.start_offset;
                 while l.end_offset > offset {
                     self.items.push(Self::make_auto_item(
-                        ItemKind::PointBullet,
+                        item_kind,
                         l.x + cosine * offset,
                         l.y + sine * offset,
                     ));
@@ -1475,8 +1488,10 @@ impl CombatWorld {
         }
         if player.pending_clear_bullets {
             player.pending_clear_bullets = false;
+            // `RemoveAllBullets(ITEM_STATE_DEFAULT)` (`Player.cpp:1904`).
             self.bullets.clear();
-            self.lasers.clear();
+            self.lasers.retain(|l| l.active && l.flags & 4 != 0);
+            self.screen_clear_time = 10;
         }
         if player.pending_spellcard_fail {
             player.pending_spellcard_fail = false;
@@ -2300,10 +2315,20 @@ impl CombatWorld {
     }
 
     /// Applies the ECL laser operations gathered for this frame.
-    fn apply_laser_ops(lasers: &mut Vec<EnemyLaser>, ops: Vec<LaserOp>, player: &crate::player::Player) {
+    fn apply_laser_ops(
+        lasers: &mut Vec<EnemyLaser>,
+        ops: Vec<LaserOp>,
+        player: &crate::player::Player,
+        screen_clear_time: i32,
+    ) {
         for op in ops {
             match op {
                 LaserOp::Spawn { id, props, x, y } => {
+                    // `SpawnLaserPattern` (`BulletManager.cpp:671`): suppress
+                    // non-immune lasers while screenClearTime is active.
+                    if screen_clear_time != 0 && props.flags & 4 == 0 {
+                        continue;
+                    }
                     let angle = if props.laser_type == 0 {
                         // MOVING: `AngleToPlayer + angle1`.
                         (player.y - y).atan2(player.x - x) + props.angle1
@@ -5433,7 +5458,12 @@ impl CombatWorld {
                     // ECL_IDFK: writes the unused `g_EnemyManager.unused_9545f0`
                     // slot in the original; nothing reads it.
                 }
-                134 => out.clear_lasers = true,
+                134 => {
+                    // `ECL_CLEAR_LASERS` (`EclManager.cpp:1484-1488`) only
+                    // clears this enemy's laser slot pointers; it does not stop
+                    // the global laser instances.
+                    e.laser_ids = [0; 32];
+                }
                 142 => e.invuln_timer = resolve_i(e, 0, rng).max(0),
                 146 => out.clear_bullets = Some(false),
                 101 => {
@@ -5903,11 +5933,11 @@ impl CombatWorld {
             if spawn_items {
                 self.cancel_all_bullets(state);
             } else {
+                // `RemoveAllBullets(ITEM_STATE_DEFAULT)` (`BulletManager.cpp:479-483`).
                 self.bullets.clear();
+                self.lasers.retain(|l| l.active && l.flags & 4 != 0);
+                self.screen_clear_time = 10;
             }
-        }
-        if out.clear_lasers {
-            self.lasers.clear();
         }
         // `ECL_REMOVE_BULLETS_RADIUS` (143): each cleared bullet becomes an
         // auto-collected point item (`BulletManager::RemoveBulletsInRadius`).
@@ -5969,14 +5999,27 @@ impl CombatWorld {
             }
             self.enemies.push(enemy);
         }
-        // `MAX_BULLETS` guard: the original refuses to spawn past its array
-        // capacity, so cap before appending this frame's new bullets.
-        let budget = MAX_BULLETS.saturating_sub(self.bullets.len());
-        if out.new_bullets.len() > budget {
-            out.new_bullets.truncate(budget);
+        // `SpawnSingleBullet` (`BulletManager.cpp:335-338`): bullets spawned
+        // while `screenClearTime != 0` are immediately put into despawn unless
+        // they carry `moreFlags & 0x1000`. The port drops them instead of
+        // keeping the donut animation.
+        if self.screen_clear_time != 0 {
+            out.new_bullets.clear();
+        } else {
+            // `MAX_BULLETS` guard: the original refuses to spawn past its array
+            // capacity, so cap before appending this frame's new bullets.
+            let budget = MAX_BULLETS.saturating_sub(self.bullets.len());
+            if out.new_bullets.len() > budget {
+                out.new_bullets.truncate(budget);
+            }
+            self.bullets.extend(out.new_bullets);
         }
-        self.bullets.extend(out.new_bullets);
-        Self::apply_laser_ops(&mut self.lasers, out.laser_ops, player);
+        Self::apply_laser_ops(
+            &mut self.lasers,
+            out.laser_ops,
+            player,
+            self.screen_clear_time,
+        );
         self.items.extend(out.new_items);
 
         let spellcard_active = self.spellcard_active();
@@ -6614,6 +6657,9 @@ impl CombatWorld {
             }
         }
         self.lasers.retain(|l| l.active);
+        if self.screen_clear_time != 0 {
+            self.screen_clear_time -= 1;
+        }
         self.apply_player_events(player, state, mgr);
 
         // `ItemManager::OnUpdate` (`ItemManager.cpp:104-486`).
@@ -10632,5 +10678,196 @@ mod tests {
         // 8th frame finishes spawning
         world.update(&mut player, &mut state, false, false);
         assert_eq!(world.bullets[0].spawn_state, BulletSpawnState::Normal);
+    }
+
+    #[test]
+    fn screen_clear_time_suppresses_new_bullets_and_non_immune_lasers() {
+        use crate::combat::ecl_parser::EclInstr;
+
+        // ECL 67 spawns one bullet; with screenClearTime active it is dropped.
+        let mut world = world_with_sub(vec![
+            bullet_ins(67, 0, 0, 1, 1, 0.5, 0.5, 0.0, 0.0),
+        ]);
+        let mut e = enemy_running(0);
+        e.x = PLAYFIELD_X + 100.0;
+        e.y = PLAYFIELD_Y + 100.0;
+        world.enemies.push(e);
+        world.screen_clear_time = 5;
+        let mut player = Player::new(ShotType::ReimuA);
+        player.player_state = PlayerState::Alive;
+        player.x = 1000.0;
+        player.y = 1000.0;
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+        assert!(world.bullets.is_empty(), "bullets suppressed during clear");
+        assert_eq!(world.screen_clear_time, 4, "decremented once per frame");
+
+        // After the clear expires the pattern spawns normally.
+        world.screen_clear_time = 0;
+        world.enemies[0].pc = 0;
+        world.enemies[0].ecl_time = 0;
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(world.bullets.len(), 1);
+
+        // lasers with flags & 4 survive RemoveAllBullets, others are cleared.
+        let mut world = world_with_sub(vec![]);
+        let mut laser = EnemyLaser {
+            id: 1,
+            x: PLAYFIELD_X + 100.0,
+            y: PLAYFIELD_Y + 100.0,
+            angle: 0.0,
+            speed: 0.0,
+            start_offset: 0.0,
+            end_offset: 100.0,
+            start_length: 100.0,
+            width: 16.0,
+            target_width: 16.0,
+            timer: 0,
+            start_time: 10,
+            duration: 100,
+            end_time: 10,
+            hitbox_start_time: 0,
+            hitbox_end_time: 100,
+            flags: 4,
+            hide_warning: 0,
+            state: LaserState::Active,
+            color: 0xffff_ffff,
+            grazed: false,
+            active: true,
+        };
+        world.lasers.push(laser.clone());
+        laser.id = 2;
+        laser.flags = 0;
+        world.lasers.push(laser);
+        world.cancel_all_bullets(&mut state);
+        assert_eq!(world.lasers.len(), 1);
+        assert_eq!(world.lasers[0].id, 1);
+        assert_eq!(world.screen_clear_time, 10);
+
+        // An ECL laser spawn is skipped while screenClearTime is active.
+        let args = [
+            0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 16.0f32.to_bits() as i32, 0i32, 60i32,
+            10i32, 0i32, 60i32, 0i32,
+        ];
+        let mut world = world_with_sub(vec![EclInstr {
+            byte_offset: 0,
+            time: 0,
+            id: 82,
+            size: (12 + args.len() * 4) as i16,
+            difficulty_mask: 0xff,
+            param_mask: 0,
+            args: args
+                .iter()
+                .flat_map(|a| a.to_le_bytes())
+                .collect(),
+        }]);
+        let mut e = enemy_running(0);
+        e.x = PLAYFIELD_X + 100.0;
+        e.y = PLAYFIELD_Y + 100.0;
+        world.enemies.push(e);
+        world.screen_clear_time = 5;
+        world.update(&mut player, &mut state, false, false);
+        assert!(world.lasers.is_empty(), "laser suppressed during clear");
+    }
+
+    #[test]
+    fn clear_for_msg_spawns_auto_items_and_clears_non_boss_enemies() {
+        let mut world = world_with_sub(vec![]);
+        let mut player = Player::new(ShotType::ReimuA);
+        player.player_state = PlayerState::Alive;
+        player.x = 1000.0;
+        player.y = 1000.0;
+        let mut state = GameState::default();
+        world.bullets.push(make_test_bullet(
+            0,
+            0,
+            PLAYFIELD_X + 100.0,
+            PLAYFIELD_Y + 100.0,
+            0.0,
+            0.0,
+        ));
+        world.items.push(Item::new(ItemKind::Point, 50.0, 50.0));
+        let mut e = enemy_running(0);
+        e.is_projectile = true;
+        e.can_die = true;
+        e.x = PLAYFIELD_X + 120.0;
+        e.y = PLAYFIELD_Y + 120.0;
+        world.enemies.push(e);
+        world.clear_for_msg(&mut state);
+        assert!(world.bullets.is_empty());
+        assert_eq!(world.screen_clear_time, 10);
+        assert!(world.items.iter().all(|i| i.state == ItemState::AutoCollect));
+        assert!(world
+            .items
+            .iter()
+            .any(|i| i.kind == ItemKind::PointBullet));
+        assert_eq!(world.enemies[0].hp, 0);
+    }
+
+    #[test]
+    fn ecl_clear_lasers_134_only_unlinks_enemy_slots() {
+        use crate::combat::ecl_parser::EclInstr;
+        let mut world = world_with_subs(vec![vec![EclInstr {
+            byte_offset: 0,
+            time: 0,
+            id: 134,
+            size: 12,
+            difficulty_mask: 0xff,
+            param_mask: 0,
+            args: Vec::new(),
+        }]]);
+        let mut e = enemy_running(0);
+        e.laser_ids[0] = 77;
+        world.enemies.push(e);
+        world.lasers.push(EnemyLaser {
+            id: 77,
+            x: PLAYFIELD_X + 100.0,
+            y: PLAYFIELD_Y + 100.0,
+            angle: 0.0,
+            speed: 0.0,
+            start_offset: 0.0,
+            end_offset: 100.0,
+            start_length: 100.0,
+            width: 16.0,
+            target_width: 16.0,
+            timer: 0,
+            start_time: 0,
+            duration: 100,
+            end_time: 10,
+            hitbox_start_time: 0,
+            hitbox_end_time: 100,
+            flags: 0,
+            hide_warning: 0,
+            state: LaserState::Active,
+            color: 0xffff_ffff,
+            grazed: false,
+            active: true,
+        });
+        let mut player = Player::new(ShotType::ReimuA);
+        player.player_state = PlayerState::Alive;
+        player.x = 1000.0;
+        player.y = 1000.0;
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(world.lasers.len(), 1, "global laser must keep existing");
+        assert_eq!(world.enemies[0].laser_ids, [0; 32]);
+    }
+
+    #[test]
+    fn screen_clear_uses_bullet_manager_item_type() {
+        let mut world = world_with_sub(vec![]);
+        world.bullet_item_type = ItemKind::Star;
+        world.bullets.push(make_test_bullet(
+            0,
+            0,
+            PLAYFIELD_X + 100.0,
+            PLAYFIELD_Y + 100.0,
+            0.0,
+            0.0,
+        ));
+        let score = world.despawn_bullets(8000, true);
+        assert_eq!(score, 2000);
+        assert_eq!(world.items.len(), 1);
+        assert_eq!(world.items[0].kind, ItemKind::Star);
     }
 }

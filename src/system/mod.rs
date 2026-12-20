@@ -552,7 +552,11 @@ impl Supervisor {
                         if let Some(msg_id) = combat.pending_msg.take() {
                             // `GuiImpl::MsgRead`: clear bullets, non-boss
                             // enemies and collect items when a dialogue starts.
-                            combat.clear_for_msg();
+                            combat.clear_for_msg(&mut self.game);
+                            popup_requests.extend(std::mem::take(&mut combat.pending_popups));
+                            if msg_id % 10 == 0 && self.game.stage >= 6 {
+                                combat.bullet_item_type = crate::game::ItemKind::Star;
+                            }
                             crate::player::stage::ack_msg_read(msg_id);
                             if let Some(dlg) = &mut self.dialogue {
                                 dlg.start(msg_id);
