@@ -354,7 +354,6 @@ impl Supervisor {
                     }
                     let mut game_over = false;
                     let mut stage_done = false;
-                    let score_before = self.game.score;
                     if let Some(combat) = &mut self.combat {
                         game_over = combat.update(&mut self.player, &mut self.game, bomb, msg_wait);
                         if let Some(msg_id) = combat.pending_msg.take() {
@@ -368,20 +367,6 @@ impl Supervisor {
                         if combat.stage_cleared && combat.clear_timer == 0 {
                             stage_done = true;
                         }
-                    }
-                    let score_gain = self.game.score.saturating_sub(score_before);
-                    if score_gain > 0 {
-                        let col = if score_gain >= 5000 {
-                            0xffff_ee66
-                        } else {
-                            0xffff_ffff
-                        };
-                        self.popups.spawn(
-                            self.player.x,
-                            self.player.y - 16.0,
-                            score_gain.min(i32::MAX as u64) as i32,
-                            col,
-                        );
                     }
                     self.popups.update();
                     if game_over {

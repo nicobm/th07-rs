@@ -39,6 +39,35 @@ pub struct EclInterp {
     pub m1: f32,
 }
 
+/// `EclContextArgs` local-variable banks (`EclManager.hpp`). The `int3` /
+/// `float3` banks are this context's copy of `g_GlobalEclVars`, refreshed on
+/// `ECL_SUB_CALL` and restored with the saved context on `ECL_SUB_RET`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EclArgsSnapshot {
+    pub vars_i: [i32; 8],
+    pub vars_f: [f32; 8],
+    pub vars_f2: [f32; 2],
+    pub vars_i3: [i32; 4],
+    pub vars_f3: [f32; 4],
+}
+
+/// Saved `EnemyEclContext` for `ECL_SUB_CALL` / interrupts. The original
+/// stores the complete context (instruction pointer, time, locals, wait timer,
+/// interps), so callee writes to local variables must not leak back to the
+/// caller when it returns.
+#[derive(Clone, Copy, Debug)]
+pub struct EclCallFrame {
+    pub sub_id: usize,
+    pub pc: usize,
+    pub time: i32,
+    pub wait_timer: i32,
+    pub args: EclArgsSnapshot,
+    pub interps: [EclInterp; 2],
+    pub persistent_ex: Option<(u8, [i32; 8])>,
+    pub laser_not_in_use: bool,
+    pub is_periodic_sub: bool,
+}
+
 /// `BulletCommand` from `BulletManager.hpp`: a per-bullet movement command
 /// added by `ECL_INIT_BULLET_CMD` (79).
 #[derive(Clone, Copy, Debug, Default)]
@@ -180,6 +209,7 @@ pub type EclGlobalsHandle = std::sync::Arc<std::sync::Mutex<EclGlobals>>;
 struct EclVarsView {
     vars_i: [i32; 8],
     vars_f: [f32; 8],
+    vars_f2: [f32; 2],
     vars_i3: [i32; 4],
     vars_f3: [f32; 4],
     x: f32,
@@ -209,6 +239,7 @@ impl EclVarsView {
         Self {
             vars_i: e.vars_i,
             vars_f: e.vars_f,
+            vars_f2: e.vars_f2,
             vars_i3: e.vars_i3,
             vars_f3: e.vars_f3,
             x: e.x,
@@ -280,7 +311,7 @@ impl EclVarsView {
             10067 => self.life_cb_thresholds[1] as f32,
             10068 => self.life_cb_thresholds[2] as f32,
             10069 => self.life_cb_thresholds[3] as f32,
-            10072 | 10073 => 0.0,
+            10072..=10073 => self.vars_f2[(var_id - 10072) as usize],
             10060 => rng.get_random_f32() * std::f32::consts::TAU - std::f32::consts::PI,
             other => other as f32,
         }
@@ -575,6 +606,10 @@ pub struct Enemy {
     pub periodic_timer: i32,
     pub periodic_sub: Option<usize>,
     pub periodic_counter: i32,
+    /// `Enemy::savedEclContextArgs` (`ECL_SET_PERIODIC_CALLBACK`).
+    pub saved_ecl_args: EclArgsSnapshot,
+    /// `EnemyEclContext::isPeriodicSub`.
+    pub is_periodic_sub: bool,
     /// `Enemy::effects[24]` / `effectsNum` / `effectDistance`: effect slots
     /// owned by this enemy (`ECL_SPAWN_EFFECT`, 100).
     pub effects: [Option<usize>; 24],
@@ -616,7 +651,7 @@ pub struct Enemy {
     pub ecl_time: i32,
     /// `ECL_SET_WAIT_TIMER` (45): while non-zero the ECL context time is held.
     pub wait_timer: i32,
-    pub call_stack: Vec<(usize, usize, i32)>,
+    pub call_stack: Vec<EclCallFrame>,
     /// `Enemy::lifeCallbackThreshold[4]` / `lifeCallbackSub[4]`
     /// (`ECL_SET_LIFE_CALLBACK_THRESHOLD` 112, `_SUB` 113, `_CALLBACK` 148).
     pub life_cb_thresholds: [i32; 4],
@@ -637,6 +672,8 @@ pub struct Enemy {
     pub death_cb_sub: Option<usize>,
     pub vars_i: [i32; 8],
     pub vars_f: [f32; 8],
+    /// `ECL_VAR_LOCAL_FLOAT2_*` (10072/10073).
+    pub vars_f2: [f32; 2],
     /// `ECL_VAR_LOCAL_INT3_*` / `ECL_VAR_LOCAL_FLOAT3_*` banks.
     pub vars_i3: [i32; 4],
     pub vars_f3: [f32; 4],
@@ -686,12 +723,16 @@ pub struct CombatWorld {
     pub clear_timer: i32,
 }
 
+/// Deferred `ECL_SPAWN_ENEMY_*` (92/93) spawn: sub id, screen position,
+/// life, item drop, score, and the parent context's `eclContextArgs` copy.
+type PendingEnemySpawn = (usize, f32, f32, i32, i32, u64, Option<EclArgsSnapshot>);
+
 #[derive(Default)]
 struct EclStepOutputs {
     new_bullets: Vec<EnemyBullet>,
     laser_ops: Vec<LaserOp>,
     new_items: Vec<Item>,
-    new_enemies: Vec<(usize, f32, f32, i32, i32, u64)>,
+    new_enemies: Vec<PendingEnemySpawn>,
     clear_bullets: Option<bool>, // Some(true) = spawn items, Some(false) = no items
     clear_lasers: bool,
     remove_non_boss_enemies: bool,
@@ -859,6 +900,8 @@ impl CombatWorld {
             periodic_timer: 0,
             periodic_sub: None,
             periodic_counter: 0,
+            saved_ecl_args: EclArgsSnapshot::default(),
+            is_periodic_sub: false,
             effects: [None; 24],
             effects_num: 0,
             effect_distance: 0.0,
@@ -896,11 +939,12 @@ impl CombatWorld {
             boss_id: -1,
             delta_pos: [0.0; 3],
             ecl_globals: std::sync::Arc::default(),
-            timer_cb_threshold: 0,
+            timer_cb_threshold: -1,
             timer_cb_sub: None,
             death_cb_sub: None,
             vars_i: [0; 8],
             vars_f: [0.0; 8],
+            vars_f2: [0.0; 2],
             vars_i3: [0; 4],
             vars_f3: [0.0; 4],
             move_interp: [0.0; 3],
@@ -1149,6 +1193,7 @@ impl CombatWorld {
         match var_id {
             10004..=10011 => e.vars_f[(var_id - 10004) as usize],
             10033..=10036 => e.vars_f3[(var_id - 10033) as usize],
+            10072..=10073 => e.vars_f2[(var_id - 10072) as usize],
             // `g_GlobalEclVars.floatVars[0..4]`
             10041..=10044 => e
                 .ecl_globals
@@ -1177,7 +1222,6 @@ impl CombatWorld {
             10067 => e.life_cb_thresholds[1] as f32,
             10068 => e.life_cb_thresholds[2] as f32,
             10069 => e.life_cb_thresholds[3] as f32,
-            10072 | 10073 => 0.0,
             10060 => rng.get_random_f32() * std::f32::consts::TAU - std::f32::consts::PI,
             other => other as f32,
         }
@@ -1936,6 +1980,7 @@ impl CombatWorld {
         match var_id {
             10004..=10011 => e.vars_f[(var_id - 10004) as usize] = val,
             10033..=10036 => e.vars_f3[(var_id - 10033) as usize] = val,
+            10072..=10073 => e.vars_f2[(var_id - 10072) as usize] = val,
             10018 => e.x = PLAYFIELD_X + val,
             10019 => e.y = PLAYFIELD_Y + val,
             10045 => e.angle = val,
@@ -3104,6 +3149,60 @@ impl CombatWorld {
         e.effects_num = 0;
     }
 
+    fn snapshot_ecl_args(e: &Enemy) -> EclArgsSnapshot {
+        EclArgsSnapshot {
+            vars_i: e.vars_i,
+            vars_f: e.vars_f,
+            vars_f2: e.vars_f2,
+            vars_i3: e.vars_i3,
+            vars_f3: e.vars_f3,
+        }
+    }
+
+    fn apply_ecl_args(e: &mut Enemy, args: EclArgsSnapshot) {
+        e.vars_i = args.vars_i;
+        e.vars_f = args.vars_f;
+        e.vars_f2 = args.vars_f2;
+        e.vars_i3 = args.vars_i3;
+        e.vars_f3 = args.vars_f3;
+    }
+
+    fn push_ecl_frame(e: &mut Enemy, sub_id: usize, pc: usize, time: i32) {
+        if e.call_stack.len() < 15 {
+            let args = Self::snapshot_ecl_args(e);
+            e.call_stack.push(EclCallFrame {
+                sub_id,
+                pc,
+                time,
+                wait_timer: e.wait_timer,
+                args,
+                interps: e.interps,
+                persistent_ex: e.persistent_ex,
+                laser_not_in_use: e.laser_not_in_use,
+                is_periodic_sub: e.is_periodic_sub,
+            });
+        }
+    }
+
+    fn restore_ecl_frame(e: &mut Enemy, frame: EclCallFrame) {
+        e.sub_id = Some(frame.sub_id);
+        e.pc = frame.pc;
+        e.ecl_time = frame.time;
+        e.wait_timer = frame.wait_timer;
+        Self::apply_ecl_args(e, frame.args);
+        e.interps = frame.interps;
+        e.persistent_ex = frame.persistent_ex;
+        e.laser_not_in_use = frame.laser_not_in_use;
+        e.is_periodic_sub = frame.is_periodic_sub;
+    }
+
+    fn copy_global_vars_to_locals(e: &mut Enemy) {
+        if let Ok(g) = e.ecl_globals.lock() {
+            e.vars_i3 = g.ints;
+            e.vars_f3 = g.floats;
+        }
+    }
+
     /// Executes one frame of an enemy's `.ecl` subroutine instructions.
     #[allow(clippy::too_many_arguments)]
     fn run_enemy_ecl(
@@ -3132,9 +3231,11 @@ impl CombatWorld {
             let target = e.interrupts[slot];
             e.run_interrupt = -1;
             if target >= 0 && (target as usize) < ecl.subs.len() {
-                if !e.no_stack_ret && e.call_stack.len() < 8 {
+                if !e.no_stack_ret {
                     if let Some(cur_sub) = e.sub_id {
-                        e.call_stack.push((cur_sub, e.pc, e.ecl_time));
+                        // `EclManager.cpp:1682`: the interrupt saves the
+                        // context *after* advancing past the pending instruction.
+                        Self::push_ecl_frame(e, cur_sub, e.pc + 1, e.ecl_time);
                     }
                 }
                 e.sub_id = Some(target as usize);
@@ -3146,31 +3247,23 @@ impl CombatWorld {
 
         // `ECL_SET_PERIODIC_CALLBACK` (144): every `periodic_timer` frames the
         // configured sub runs in place of the main script for one frame
-        // (`EnemyManager.cpp` calls it from the `restart` label, so it fires
-        // even while the main context is waiting).
-        let mut periodic_fired = false;
+        // (`EclManager.cpp:910-925`). The periodic context starts from
+        // `savedEclContextArgs` and saves its locals back on `ECL_SUB_RET`.
         if let Some(sub) = e.periodic_sub {
             e.periodic_counter = e.periodic_counter.saturating_add(1);
             if e.periodic_counter >= e.periodic_timer {
                 e.periodic_counter = 0;
                 if let Some(cur_sub) = e.sub_id {
-                    if e.call_stack.len() < 8 {
-                        e.call_stack.push((cur_sub, e.pc, e.ecl_time));
-                        e.sub_id = Some(sub);
-                        e.pc = 0;
-                        e.ecl_time = 0;
-                        periodic_fired = true;
-                    }
+                    Self::push_ecl_frame(e, cur_sub, e.pc, e.ecl_time);
+                    let args = e.saved_ecl_args;
+                    Self::apply_ecl_args(e, args);
+                    e.sub_id = Some(sub);
+                    e.pc = 0;
+                    e.ecl_time = 0;
+                    e.wait_timer = 0;
+                    e.is_periodic_sub = true;
                 }
             }
-        }
-
-        // `ECL_SET_WAIT_TIMER` (45) holds the context time for N frames. The
-        // waiting context is not held while its periodic sub runs that frame
-        // (the original saves and restores the whole context around the call).
-        if e.wait_timer > 0 && !periodic_fired {
-            e.wait_timer -= 1;
-            return;
         }
 
         // `Enemy::HandleLifeCallback` (`EnemyManager.cpp:371-427`): the first
@@ -3183,7 +3276,6 @@ impl CombatWorld {
                 e.life_cb_thresholds[i] = -1;
                 e.clear_minions = true;
                 e.timer_cb_threshold = -1;
-                e.timer_cb_sub = None;
                 e.periodic_sub = None;
                 e.periodic_counter = 0;
                 e.wait_timer = 0;
@@ -3199,13 +3291,45 @@ impl CombatWorld {
                 break;
             }
         }
-        if let Some(sub) = e.timer_cb_sub {
-            if e.timer >= e.timer_cb_threshold {
-                e.timer_cb_sub = None;
-                e.sub_id = Some(sub);
-                e.pc = 0;
-                e.ecl_time = 0;
+        // `Enemy::HandleTimerCallback` (`EnemyManager.cpp:429-519`).
+        if e.timer_cb_threshold >= 0 && e.timer >= e.timer_cb_threshold {
+            let mut max = 0i32;
+            let mut max_idx = None;
+            for (i, &threshold) in e.life_cb_thresholds.iter().enumerate() {
+                if threshold >= 0 && max < threshold {
+                    max = threshold;
+                    max_idx = Some(i);
+                }
             }
+            if max > 0 {
+                e.hp = max;
+                if let Some(idx) = max_idx {
+                    e.life_cb_thresholds[idx] = -1;
+                }
+            }
+            // `EnemyManager.cpp:465`: `CallEclSub(timerCallbackSub)`; the
+            // template zero-initialises the sub id, and opcode 133 copies
+            // `deathCallbackSub` here.
+            let sub = e.timer_cb_sub.unwrap_or(0);
+            e.timer_cb_threshold = -1;
+            e.timer_cb_sub = e.death_cb_sub;
+            e.timer = 0;
+            if !e.is_survival_spellcard && out.clear_bullets.is_none() {
+                out.clear_bullets = Some(false);
+            }
+            e.clear_minions = true;
+            e.periodic_sub = None;
+            e.periodic_counter = 0;
+            e.bullet_props = None;
+            e.shoot_interval = 0;
+            e.bullet_rank_speed = [-0.5, 0.5];
+            e.bullet_rank_amount1 = [0, 0];
+            e.bullet_rank_amount2 = [0, 0];
+            e.call_stack.clear();
+            e.wait_timer = 0;
+            e.sub_id = Some(sub);
+            e.pc = 0;
+            e.ecl_time = 0;
         }
 
         // `g_GameManager.difficultyMask` is `1 << difficulty` and an instruction
@@ -3215,6 +3339,14 @@ impl CombatWorld {
         let mut steps = 0usize;
 
         while steps < 48 {
+            // `EclManager.cpp:927-935`: the wait timer is tested before every
+            // instruction. The original decrements both waitTimer and time and
+            // jumps to `exit`, whose trailing `time++` cancels the decrement.
+            if e.wait_timer > 0 {
+                e.wait_timer -= 1;
+                e.ecl_time -= 1;
+                break;
+            }
             let Some(sub_id) = e.sub_id else {
                 break;
             };
@@ -3222,16 +3354,27 @@ impl CombatWorld {
                 break;
             };
             if e.pc >= instrs.len() {
-                if let Some((ret_sub, ret_pc, ret_time)) = e.call_stack.pop() {
-                    e.sub_id = Some(ret_sub);
-                    e.pc = ret_pc;
-                    e.ecl_time = ret_time;
+                if let Some(frame) = e.call_stack.pop() {
+                    // Scripts without an explicit ECL_SUB_RET (synthetic tests
+                    // and malformed tails) return to the caller's instruction
+                    // stream while keeping the writes to locals.
+                    if e.is_periodic_sub {
+                        e.saved_ecl_args = Self::snapshot_ecl_args(e);
+                        e.is_periodic_sub = false;
+                    }
+                    e.sub_id = Some(frame.sub_id);
+                    e.pc = frame.pc;
+                    e.ecl_time = frame.time;
+                    e.wait_timer = frame.wait_timer;
                     continue;
                 }
                 break;
             }
             let ins = &instrs[e.pc];
-            if ins.time as i32 > e.ecl_time {
+            // `EclManager.cpp:936`: instructions only execute on their exact
+            // time; otherwise `RunEcl` exits and the trailing `time++` waits
+            // for the next frame.
+            if ins.time as i32 != e.ecl_time {
                 break;
             }
             steps += 1;
@@ -3494,23 +3637,29 @@ impl CombatWorld {
                     // a tail call: no return frame is pushed.
                     let target_sub = resolve_i(e, 0, rng).max(0) as usize;
                     let can_call =
-                        target_sub < ecl.subs.len() && (e.no_stack_ret || e.call_stack.len() < 8);
+                        target_sub < ecl.subs.len() && (e.no_stack_ret || e.call_stack.len() < 15);
                     if can_call {
                         if !e.no_stack_ret {
-                            e.call_stack.push((sub_id, e.pc + 1, e.ecl_time));
+                            Self::push_ecl_frame(e, sub_id, e.pc + 1, e.ecl_time);
                         }
                         e.sub_id = Some(target_sub);
                         e.pc = 0;
                         e.ecl_time = 0;
+                        e.wait_timer = 0;
+                        // `EclManager.cpp:1180`: SUB_CALL refreshes the
+                        // context's local globalVars copy from g_GlobalEclVars.
+                        Self::copy_global_vars_to_locals(e);
                         continue;
                     }
                 }
                 42 => {
-                    // ECL_SUB_RET
-                    if let Some((ret_sub, ret_pc, ret_time)) = e.call_stack.pop() {
-                        e.sub_id = Some(ret_sub);
-                        e.pc = ret_pc;
-                        e.ecl_time = ret_time;
+                    // ECL_SUB_RET (`EclManager.cpp:1186-1199`).
+                    if let Some(frame) = e.call_stack.pop() {
+                        if e.is_periodic_sub {
+                            e.saved_ecl_args = Self::snapshot_ecl_args(e);
+                            e.is_periodic_sub = false;
+                        }
+                        Self::restore_ecl_frame(e, frame);
                         continue;
                     }
                 }
@@ -4019,17 +4168,30 @@ impl CombatWorld {
                     }
                 }
                 92 | 93 => {
-                    // ECL_SPAWN_ENEMY_ABS / REL
-                    let child_sub = resolve_i(e, 0, rng).max(0) as usize;
-                    let cx = resolve_f(e, 1, rng);
-                    let cy = resolve_f(e, 2, rng);
-                    let (sx, sy) = if ins.id == 92 {
-                        (PLAYFIELD_X + cx, PLAYFIELD_Y + cy)
-                    } else {
-                        (e.x + cx, e.y + cy)
-                    };
-                    let life = resolve_i(e, 4, rng).max(15);
-                    out.new_enemies.push((child_sub, sx, sy, life, 0, 1000));
+                    // ECL_SPAWN_ENEMY_ABS / REL (`EclManager.cpp:1831-1859`).
+                    if e.hp > 0 {
+                        let child_sub = resolve_i(e, 0, rng).max(0) as usize;
+                        let cx = resolve_f(e, 1, rng);
+                        let cy = resolve_f(e, 2, rng);
+                        let (sx, sy) = if ins.id == 92 {
+                            (PLAYFIELD_X + cx, PLAYFIELD_Y + cy)
+                        } else {
+                            (e.x + cx, e.y + cy)
+                        };
+                        let life = resolve_i(e, 4, rng);
+                        let drop = (resolve_i(e, 5, rng) as i8) as i32;
+                        let score = resolve_i(e, 6, rng);
+                        let score_value = if score >= 0 { score as u64 } else { 100 };
+                        out.new_enemies.push((
+                            child_sub,
+                            sx,
+                            sy,
+                            if life >= 0 { life } else { 1 },
+                            drop,
+                            score_value,
+                            Some(Self::snapshot_ecl_args(e)),
+                        ));
+                    }
                 }
                 94 => out.remove_non_boss_enemies = true,
                 95 => {
@@ -4159,14 +4321,15 @@ impl CombatWorld {
                     let target = e.interrupts[slot];
                     let can_call = target >= 0
                         && (target as usize) < ecl.subs.len()
-                        && (e.no_stack_ret || e.call_stack.len() < 8);
+                        && (e.no_stack_ret || e.call_stack.len() < 15);
                     if can_call {
                         if !e.no_stack_ret {
-                            e.call_stack.push((sub_id, e.pc + 1, e.ecl_time));
+                            Self::push_ecl_frame(e, sub_id, e.pc + 1, e.ecl_time);
                         }
                         e.sub_id = Some(target as usize);
                         e.pc = 0;
                         e.ecl_time = 0;
+                        e.wait_timer = 0;
                         e.run_interrupt = -1;
                         continue;
                     }
@@ -4357,6 +4520,7 @@ impl CombatWorld {
                     e.periodic_timer = timer;
                     e.periodic_sub = if sub >= 0 { Some(sub as usize) } else { None };
                     e.periodic_counter = 0;
+                    e.saved_ecl_args = Self::snapshot_ecl_args(e);
                 }
                 145 => {
                     // ECL_SET_BOSS_RUN_INTERRUPT: arm another boss's interrupt
@@ -4426,7 +4590,7 @@ impl CombatWorld {
                     } else {
                         rng.get_random_f32() * (PI / 2.0) - PI / 4.0
                     };
-                    Self::set_float_var(e, ins.arg_i32(0), angle);
+                    Self::set_float_var(e, float_var_id(0), angle);
                 }
                 161 => {
                     // ECL_FREEZE_ECL_DURING_BOMB: skip this enemy's script while
@@ -4848,9 +5012,15 @@ impl CombatWorld {
                 }
             }
         }
-        for (sub, sx, sy, life, drop_id, sc) in out.new_enemies {
+        for (sub, sx, sy, life, drop_id, sc, args) in out.new_enemies {
             let mut enemy = Self::make_enemy(&self.enm_anm, mgr, sub, sx, sy, life, drop_id, sc);
             enemy.ecl_globals = self.ecl_globals.clone();
+            // `EnemyManager::SpawnEnemyEx`: the child starts with a copy of
+            // the spawning enemy's `eclContextArgs` (int1/2, float1/2 and the
+            // local `globalVars` copy).
+            if let Some(args) = args {
+                Self::apply_ecl_args(&mut enemy, args);
+            }
             self.enemies.push(enemy);
         }
         // `MAX_BULLETS` guard: the original refuses to spawn past its array
@@ -5836,21 +6006,21 @@ mod tests {
     fn wait_timer_holds_ecl_time() {
         let world = world_with_sub(vec![ins(45, 0, 0, &[2])]);
         let mut e = enemy_running(0);
-        step_enemy(&mut e, &world);
-        assert_eq!(e.wait_timer, 2, "ECL_SET_WAIT_TIMER arms the hold");
-        assert_eq!(e.ecl_time, 1);
 
-        // The next two frames are held: `ecl_time` stays put.
+        // `EclManager.cpp:927-935`: after ECL_SET_WAIT_TIMER sets the counter,
+        // the next loop iteration immediately decrements waitTimer and time,
+        // then `exit` increments time again (net time unchanged).
         step_enemy(&mut e, &world);
-        assert_eq!(e.wait_timer, 1);
-        assert_eq!(e.ecl_time, 1, "wait timer must hold the context time");
+        assert_eq!(e.wait_timer, 1, "the set frame consumes one wait tick");
+        assert_eq!(e.ecl_time, 0, "wait timer must hold the context time");
 
         step_enemy(&mut e, &world);
         assert_eq!(e.wait_timer, 0);
-        assert_eq!(e.ecl_time, 1);
+        assert_eq!(e.ecl_time, 0, "wait timer must hold the context time");
 
         step_enemy(&mut e, &world);
-        assert_eq!(e.ecl_time, 2);
+        assert_eq!(e.wait_timer, 0);
+        assert_eq!(e.ecl_time, 1, "time resumes once the wait counter is empty");
     }
 
     #[test]
@@ -6436,6 +6606,140 @@ mod tests {
             CombatWorld::ecl_int_var(&b, 10037, &GameState::default(), &mut Rng::new(1)),
             7,
             "a different enemy sees the shared global"
+        );
+    }
+
+    fn ins_masked(
+        id: i16,
+        time: u32,
+        byte_offset: usize,
+        param_mask: u16,
+        args: &[i32],
+    ) -> EclInstr {
+        let mut instr = ins(id, time, byte_offset, args);
+        instr.param_mask = param_mask;
+        instr
+    }
+
+    #[test]
+    fn sub_call_refreshes_local_global_vars_and_restores_caller_context() {
+        // Sub 0: caller locals float1_1 = 1.0, local global copy = 0.25, real
+        // global float1 = 0.5, call sub 1, then write float1_2 = 9.0.
+        // Sub 1: verify the callee received global 0.5 in its local global copy
+        // (shared global int marker = 42), clobber locals, and return with
+        // ECL_SUB_RET.
+        let f = |v: f32| v.to_bits() as i32;
+        let sub0 = vec![
+            ins_masked(5, 0, 0, 1, &[10004.0f32.to_bits() as i32, f(1.0)]),
+            ins_masked(5, 0, 20, 1, &[10033.0f32.to_bits() as i32, f(0.25)]),
+            ins_masked(5, 0, 40, 1, &[10041.0f32.to_bits() as i32, f(0.5)]),
+            ins(41, 0, 60, &[1]),
+            ins_masked(5, 0, 72, 1, &[10005.0f32.to_bits() as i32, f(9.0)]),
+            ins(42, 0, 92, &[]),
+        ];
+        let sub1 = vec![
+            // JUMP_IF_EQ_FLOAT(var10033, 0.5, time=0, offset -> marker)
+            ins_masked(
+                29,
+                0,
+                0,
+                1,
+                &[10033.0f32.to_bits() as i32, f(0.5), 0, 44],
+            ),
+            ins(2, 0, 28, &[0, 16]),
+            ins(4, 0, 44, &[10038, 42]),
+            ins_masked(5, 0, 56, 1, &[10004.0f32.to_bits() as i32, f(2.0)]),
+            ins_masked(5, 0, 76, 1, &[10033.0f32.to_bits() as i32, f(0.75)]),
+            ins(42, 0, 96, &[]),
+        ];
+        let world = world_with_subs(vec![sub0, sub1]);
+        let mut e = enemy_running(0);
+        step_enemy(&mut e, &world);
+
+        assert_eq!(
+            e.ecl_globals.lock().expect("globals").ints[1],
+            42,
+            "callee saw g_GlobalEclVars.floatVars[0]"
+        );
+        assert_eq!(e.vars_f[0], 1.0, "caller local float1_1 was restored");
+        assert_eq!(e.vars_f[1], 9.0, "caller continued after ECL_SUB_RET");
+        assert_eq!(e.vars_f3[0], 0.25, "caller local globalVars copy was restored");
+        assert!(e.call_stack.is_empty());
+    }
+
+    #[test]
+    fn spawn_enemy_inherits_parent_context_args_and_spawn_fields() {
+        let mut world = world_with_subs(vec![
+            vec![ins(93, 0, 0, &[1, 0, 0, 0, 7, 2, 555])],
+            vec![ins(45, 0, 0, &[100])],
+        ]);
+        let mut parent = enemy_running(0);
+        parent.x = PLAYFIELD_X + 100.0;
+        parent.y = PLAYFIELD_Y + 80.0;
+        parent.vars_i3[0] = 123;
+        parent.vars_f3[0] = 0.5;
+        world.enemies.push(parent);
+
+        let mut player = Player::new(ShotType::ReimuA);
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+
+        let child = world
+            .enemies
+            .iter()
+            .find(|e| e.sub_id == Some(1))
+            .expect("ECL 93 spawned the child");
+        assert_eq!(child.vars_i3[0], 123, "int3 local-global copy inherited");
+        assert_eq!(child.vars_f3[0], 0.5, "float3 local-global copy inherited");
+        assert_eq!(child.hp, 7, "ECL 93 arg4 is the child's life");
+        assert_eq!(child.item_drop, 2, "ECL 93 arg5 is itemDrop");
+        assert_eq!(child.score_value, 555, "ECL 93 arg6 is score");
+    }
+
+    #[test]
+    fn periodic_sub_keeps_its_own_persistent_locals() {
+        let world = world_with_subs(vec![
+            vec![
+                ins(4, 0, 0, &[10000, 5]),
+                ins(144, 0, 12, &[1, 1]),
+            ],
+            vec![ins(17, 0, 0, &[10000]), ins(42, 0, 12, &[])],
+        ]);
+        let mut e = enemy_running(0);
+        step_enemy(&mut e, &world);
+        assert_eq!(e.vars_i[0], 5);
+
+        step_enemy(&mut e, &world);
+        assert_eq!(e.saved_ecl_args.vars_i[0], 6);
+        assert_eq!(e.vars_i[0], 5, "main context locals are restored");
+
+        step_enemy(&mut e, &world);
+        assert_eq!(
+            e.saved_ecl_args.vars_i[0], 7,
+            "periodic sub sees its previous locals"
+        );
+        assert_eq!(e.vars_i[0], 5);
+    }
+
+    #[test]
+    fn opcode_155_accepts_f32_encoded_float_var_ids() {
+        // ECL_RAND_EXIT_ANGLE arg0 is stored as f32 10004.0f like all float
+        // variable ids in the real ECL files.
+        let world = world_with_sub(vec![ins(
+            155,
+            0,
+            0,
+            &[10004.0f32.to_bits() as i32],
+        )]);
+        let mut e = enemy_running(0);
+        e.x = PLAYFIELD_X + 192.0;
+        e.y = PLAYFIELD_Y + 200.0;
+        step_enemy_at(&mut e, &world, PLAYFIELD_X + 100.0, PLAYFIELD_Y + 200.0);
+        let a = e.vars_f[0];
+        assert!(a.is_finite(), "exit angle was {a}");
+        assert!(
+            a.abs() >= std::f32::consts::FRAC_PI_2,
+            "angle {a} should point away from the player"
         );
     }
 
@@ -7188,7 +7492,7 @@ mod tests {
         let mut state = GameState::default();
         world.update(&mut player, &mut state, false, false);
         assert_eq!(world.enemies[0].vars_i[0], 0);
-        assert_eq!(world.enemies[0].wait_timer, 999);
+        assert_eq!(world.enemies[0].wait_timer, 998);
 
         // Armed externally (e.g. timeline opcode 10 or ECL_SET_BOSS_RUN_INTERRUPT 145).
         world.enemies[0].run_interrupt = 2;
