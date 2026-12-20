@@ -520,7 +520,11 @@ impl Supervisor {
                         for e in &combat.enemies {
                             if e.active && e.is_boss && (0..4).contains(&e.boss_id) {
                                 let marker_x = if e.has_no_collision { -999.0 } else { e.x };
-                                boss_marker_updates.push((e.boss_id as usize, marker_x));
+                                boss_marker_updates.push((
+                                    e.boss_id as usize,
+                                    marker_x,
+                                    i32::from(e.use_color2),
+                                ));
                             }
                         }
                         if let Some(msg_id) = combat.pending_msg.take() {
@@ -562,8 +566,9 @@ impl Supervisor {
                     {
                         self.gui.set_boss_marker_interrupt(idx, interrupt);
                     }
-                    for (idx, marker_x) in boss_marker_updates {
-                        self.gui.set_boss_marker(idx, marker_x, 472.0, 0);
+                    for (idx, marker_x, damage_tint) in boss_marker_updates {
+                        self.gui
+                            .set_boss_marker(idx, marker_x, 472.0, damage_tint);
                     }
                     if let Some((arg, popup_type)) = self.game.pending_status_popup.take() {
                         self.gui.show_status_popup(arg, popup_type);

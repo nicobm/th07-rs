@@ -205,6 +205,9 @@ pub struct EnemyBullet {
     /// `Bullet::state2`: per-bullet gate reused by the EX instructions
     /// (Alice's curve bullets, Youmu's redirects, and the laser reflections).
     pub state2: i32,
+    /// `Bullet::outOfBoundsTime`: frames spent outside `IsInBounds`; bouncing
+    /// bullets (`exFlags & 0xdc0`) survive up to 128 frames.
+    pub out_of_bounds_time: i32,
 }
 
 /// `g_GlobalEclVars`: the four int and four float variables every enemy in a
@@ -760,6 +763,10 @@ pub struct Enemy {
     pub clear_minions: bool,
     /// `Enemy::lastDamage` (`ECL_VAR_LAST_DAMAGE`).
     pub last_damage: f32,
+    /// `Enemy::damageTintTimer`: one-frame `primaryVm.useColor2` flash.
+    pub damage_tint_timer: i32,
+    /// `Enemy::primaryVm.useColor2` (draws `color2 = ff:80:c0`).
+    pub use_color2: bool,
     /// `collisionOut` from this frame's `Player::CalcDamageToEnemy` calls
     /// (1 = hit by a bomb damage region), used as the item drop state.
     pub last_collision_out: i32,
@@ -966,6 +973,25 @@ fn despawn_pool_items(pool: &mut [Item], skip_item_idx: usize) -> Vec<[f32; 3]> 
     effect_positions
 }
 
+/// `EnemyManager.cpp:1042-1061`: per-frame hit flash timer and damage sound.
+/// The C++ `if/else if` means hits on consecutive frames only retrigger the
+/// flash and `SOUND_ENEMY_DAMAGED` every other frame while the 1-frame timer
+/// clears.
+fn apply_enemy_damage_feedback(e: &mut Enemy, played_damage_sound: bool) {
+    if e.damage_tint_timer != 0 {
+        e.damage_tint_timer -= 1;
+        e.use_color2 = false;
+    } else if played_damage_sound {
+        if let Ok(snd) = global_sound().lock() {
+            snd.play_sfx(sfx::ENEMY_DAMAGED);
+        }
+        e.use_color2 = true;
+        e.damage_tint_timer = 1;
+    } else {
+        e.use_color2 = false;
+    }
+}
+
 impl CombatWorld {
     pub fn new(stage: i32) -> Self {
         let ecl_name = format!("ecldata{stage}.ecl");
@@ -1165,6 +1191,8 @@ impl CombatWorld {
             life_cb_subs: [0; 4],
             clear_minions: false,
             last_damage: 0.0,
+            damage_tint_timer: 0,
+            use_color2: false,
             last_collision_out: 0,
             boss_id: -1,
             delta_pos: [0.0; 3],
@@ -2540,6 +2568,7 @@ impl CombatWorld {
                     spawn_state,
                     spawn_timer: 0,
                     state2: 0,
+                    out_of_bounds_time: 0,
                 };
                 // `SpawnSingleBullet` runs the command list right after the
                 // bullet is initialised.
@@ -5987,7 +6016,11 @@ impl CombatWorld {
             ),
         ) in self.enemies.iter_mut().zip(enemy_snapshots)
         {
-            if !active || !can_die || !is_hittable || has_no_collision {
+            if !active {
+                continue;
+            }
+            if !can_die || !is_hittable || has_no_collision {
+                apply_enemy_damage_feedback(e, false);
                 continue;
             }
             e.last_damage = 0.0;
@@ -6058,6 +6091,7 @@ impl CombatWorld {
             }
             e.last_collision_out = collision_out;
             if raw_damage <= 0 {
+                apply_enemy_damage_feedback(e, false);
                 continue;
             }
             let mut damage = raw_damage;
@@ -6124,6 +6158,7 @@ impl CombatWorld {
                 e.hp -= damage;
                 e.last_damage = damage as f32;
             }
+            apply_enemy_damage_feedback(e, true);
         }
 
         // Defeated enemies, death callbacks & item drops
@@ -6132,7 +6167,7 @@ impl CombatWorld {
         let mut boss_death_clear = false;
         let mut boss_removed = false;
         let mut pending_death_effects: Vec<(i32, [f32; 3], i32)> = Vec::new();
-        for e in &mut self.enemies {
+        for (slot_idx, e) in self.enemies.iter_mut().enumerate() {
             if !e.active || e.hp > 0 || !e.can_die {
                 continue;
             }
@@ -6233,7 +6268,9 @@ impl CombatWorld {
                 pending_death_effects.push((e.death_anm[1] + 4, pos, 4));
             }
             if let Ok(snd) = global_sound().lock() {
-                snd.play_sfx(sfx::ENEMY_DAMAGED);
+                // `EnemyManager.cpp:1014`: `PlaySoundByIdx(i % 2 + 2)`, the
+                // two pitched enemy-death samples.
+                snd.play_sfx(2 + (slot_idx & 1));
             }
             if let Some(cb) = e.death_cb_sub.take() {
                 e.life_cb_thresholds.fill(-1);
@@ -6242,6 +6279,11 @@ impl CombatWorld {
                 e.periodic_sub = None;
                 e.bullet_props = None;
                 e.shoot_interval = 0;
+                // `EnemyManager.cpp:1022-1029`: reset bullet rank params and
+                // the ECL stack before running the death callback.
+                e.bullet_rank_speed = [-0.5, 0.5];
+                e.bullet_rank_amount1 = [0, 0];
+                e.bullet_rank_amount2 = [0, 0];
                 e.call_stack.clear();
                 e.wait_timer = 0;
                 e.sub_id = Some(cb);
@@ -6357,13 +6399,38 @@ impl CombatWorld {
                     b.timer2 += 1;
                     continue;
                 }
-                if b.x < PLAYFIELD_X - 16.0
-                    || b.x > PLAYFIELD_X + PLAYFIELD_W + 16.0
-                    || b.y < PLAYFIELD_Y - 16.0
-                    || b.y > PLAYFIELD_Y + PLAYFIELD_H + 16.0
-                {
-                    b.active = false;
-                    continue;
+                // `GameManager::IsInBounds` (`GameManager.cpp:40-63`) uses the
+                // active bullet sprite's width/height in playfield-local
+                // coordinates. Normal bullets die as soon as they leave the
+                // bounds; bullets with active command bits (`exFlags & 0xdc0`)
+                // survive up to 128 OOB frames, and still run collisions while
+                // outside.
+                let (bw, bh) = mgr
+                    .and_then(|m| m.get_entry_sprite("etama.anm", b.anm_entry, b.sprite_id))
+                    .map_or((16.0, bullet_type_layout(b.bullet_type).2), |sp| {
+                        (sp.width, sp.height)
+                    });
+                let lx = b.x - PLAYFIELD_X;
+                let ly = b.y - PLAYFIELD_Y;
+                let in_bounds = !(bw / 2.0 + lx < 0.0
+                    || lx - bw / 2.0 > PLAYFIELD_W
+                    || bh / 2.0 + ly < 0.0
+                    || ly - bh / 2.0 > PLAYFIELD_H);
+                if !in_bounds {
+                    if b.ex_flags & 0xdc0 != 0 {
+                        b.out_of_bounds_time += 1;
+                        if b.out_of_bounds_time >= 128 {
+                            b.active = false;
+                            continue;
+                        }
+                    } else if b.out_of_bounds_time == 0 {
+                        b.active = false;
+                        continue;
+                    } else {
+                        b.out_of_bounds_time -= 1;
+                    }
+                } else {
+                    b.out_of_bounds_time = 0;
                 }
                 // `grazeSize` is the full box size (`4x4`, `6x6`, ...), not a
                 // radius: `Player::CheckGraze` / `CalcKillboxCollision` halve it.
@@ -6929,6 +6996,11 @@ impl CombatWorld {
             if e.trail_flags & 16 == 0 {
                 let drew = anm_guard.as_ref().is_some_and(|anm| {
                     let rot = if e.vm_auto_rotate { e.angle } else { 0.0 };
+                    let color = if e.use_color2 {
+                        (e.vm.color & 0xff00_0000) | 0x00ff_80c0
+                    } else {
+                        e.vm.color
+                    };
                     anm.draw_sprite(
                         &self.enm_anm,
                         sp_id,
@@ -6937,7 +7009,7 @@ impl CombatWorld {
                         e.vm.scale[0],
                         e.vm.scale[1],
                         rot,
-                        0xffff_ffff,
+                        color,
                         false,
                     )
                 });
@@ -7825,6 +7897,7 @@ mod tests {
             spawn_state: BulletSpawnState::Normal,
             spawn_timer: 0,
             state2: 0,
+            out_of_bounds_time: 0,
         });
 
         let mut player = Player::new(ShotType::ReimuA);
@@ -9419,6 +9492,33 @@ mod tests {
     }
 
     #[test]
+    fn enemy_hit_sets_one_frame_damage_tint_then_clears() {
+        let mut world = world_with_subs(vec![vec![]]);
+        let mut e = enemy_running(0);
+        e.x = 180.0;
+        e.y = 120.0;
+        e.hp = 500;
+        world.enemies.push(e);
+        let mut player = Player::new(ShotType::ReimuA);
+        player.x = 1000.0;
+        player.y = 1000.0;
+        player
+            .bullets
+            .push(PlayerBullet::simple(180.0, 120.0, 0.0, 0.0, 10, false));
+        let mut state = GameState::default();
+
+        world.update(&mut player, &mut state, false, false);
+        assert!(world.enemies[0].hp < 500);
+        assert!(world.enemies[0].use_color2);
+        assert_eq!(world.enemies[0].damage_tint_timer, 1);
+
+        // No new bullet: the timer decrements and the flash clears.
+        world.update(&mut player, &mut state, false, false);
+        assert!(!world.enemies[0].use_color2);
+        assert_eq!(world.enemies[0].damage_tint_timer, 0);
+    }
+
+    #[test]
     fn boss_death_outside_spellcard_clears_bullets_and_minions() {
         let mut world = world_with_subs(vec![vec![]]);
         let mut boss = enemy_running(0);
@@ -9440,6 +9540,38 @@ mod tests {
         assert_eq!(state.score, 2000);
         assert!(world.bullets.is_empty());
         assert_eq!(world.items.len(), 1);
+    }
+
+    #[test]
+    fn bullet_oob_uses_sprite_bounds_and_128_frame_hysteresis_for_commands() {
+        let mut world = world_with_sub(vec![]);
+        let mut player = Player::new(ShotType::ReimuA);
+        player.x = 1000.0;
+        player.y = 1000.0;
+        let mut state = GameState::default();
+
+        // A 16x8 pellet centered 12 px past the right edge (center-x - w/2 =
+        // 388 > 384) is out of bounds and dies immediately without commands.
+        let x = PLAYFIELD_X + PLAYFIELD_W + 12.0;
+        world
+            .bullets
+            .push(make_test_bullet(0, 0, x, PLAYFIELD_Y + 100.0, 0.0, 0.0));
+        world.update(&mut player, &mut state, false, false);
+        assert!(world.bullets.is_empty(), "plain OOB bullet despawns immediately");
+
+        // With a bounce command bit active it survives 128 OOB frames.
+        let mut b = make_test_bullet(0, 0, x, PLAYFIELD_Y + 100.0, 0.0, 0.0);
+        b.ex_flags = 0x400;
+        b.cmd_states[4].max_times = 999;
+        b.cmd_states[4].speed = 0.0;
+        world.bullets.push(b);
+        for frame in 1..=127 {
+            world.update(&mut player, &mut state, false, false);
+            assert_eq!(world.bullets.len(), 1, "still alive at OOB frame {frame}");
+            assert_eq!(world.bullets[0].out_of_bounds_time, frame);
+        }
+        world.update(&mut player, &mut state, false, false);
+        assert!(world.bullets.is_empty(), "dies on the 128th OOB frame");
     }
 
     #[test]
@@ -9662,6 +9794,7 @@ mod tests {
             spawn_state: BulletSpawnState::Normal,
             spawn_timer: 0,
             state2: 0,
+            out_of_bounds_time: 0,
         }
     }
 
@@ -10232,6 +10365,7 @@ mod tests {
         boss.death_type = 3; // ENEMY_DEATH_BOSS
         boss.death_cb_sub = Some(1);
         boss.death_anm = [0, 3, 0];
+        boss.bullet_rank_speed = [0.7, -0.7];
         world.enemies.push(boss);
 
         let mut player = Player::new(ShotType::ReimuA);
@@ -10244,6 +10378,11 @@ mod tests {
         assert_eq!(boss.death_type, 0);
         assert_eq!(boss.sub_id, Some(1));
         assert_eq!(boss.death_cb_sub, None);
+        assert_eq!(
+            boss.bullet_rank_speed,
+            [-0.5, 0.5],
+            "death callback resets bullet rank params like EnemyManager.cpp:1022"
+        );
     }
 
     #[test]
