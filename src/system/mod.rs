@@ -728,17 +728,18 @@ impl Supervisor {
                     if let Some(secs) = spellcard_seconds {
                         self.gui.set_spellcard_seconds_remaining(secs);
                     }
+                    let msg_active = self
+                        .dialogue
+                        .as_ref()
+                        .is_some_and(|d| d.is_active());
                     self.gui.advance(
                         &mut self.game,
                         boss_present,
                         boss_hp.unwrap_or(0.0),
                         life_count,
                         is_replay,
+                        msg_active,
                     );
-                    let msg_active = self
-                        .dialogue
-                        .as_ref()
-                        .is_some_and(|d| d.is_active());
                     if !msg_active && (boss_present || self.gui.boss_bar_state > 0) {
                         self.gui.check_low_spell_time_warning();
                     }
@@ -958,6 +959,10 @@ impl Supervisor {
                         attempts: stat.map_or(0, |s| i32::from(s.num_attempts_per_shot[shot_idx])),
                     }
                 });
+                let msg_active = self
+                    .dialogue
+                    .as_ref()
+                    .is_some_and(|d| d.is_active());
                 draw_hud(
                     &self.gui,
                     &self.game,
@@ -971,6 +976,7 @@ impl Supervisor {
                     self.config.life_count,
                     self.replay.is_playing(),
                     spellcard_stats,
+                    msg_active,
                 );
                 if self.replay.is_playing() {
                     draw_text_centered("REPLAY", 76.0, 26.0, 1.3, 0xffaa_eeff);

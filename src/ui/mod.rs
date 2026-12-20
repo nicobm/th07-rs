@@ -592,6 +592,7 @@ impl GuiHud {
         boss_hp: f32,
         life_count: u8,
         is_replay: bool,
+        msg_active: bool,
     ) {
         let stage = state.stage;
         self.frame_counter += 1;
@@ -664,7 +665,11 @@ impl GuiHud {
             }
             self.finished_stage += 1;
         }
-        self.update_boss_state(boss_present, boss_hp);
+        // `Gui::UpdateGui` (`Gui.cpp:1221-1289`): boss-bar state/easing only
+        // advances while no dialogue message is active.
+        if !msg_active {
+            self.update_boss_state(boss_present, boss_hp);
+        }
     }
 
     fn update_boss_state(&mut self, present: bool, hp_ratio: f32) {
@@ -896,6 +901,7 @@ pub fn draw_hud(
     life_count: u8,
     is_replay: bool,
     spellcard_stats: Option<SpellcardBannerStats>,
+    msg_active: bool,
 ) {
     let bomb_dims = if hud.bomb_spellcard_name_text.is_empty() {
         None
@@ -1081,7 +1087,10 @@ pub fn draw_hud(
 
     // Boss health bar, life markers, name strip and timer
     // (`Gui.cpp:1832-1914`).
-    if (boss_present || hud.boss_bar_state > 0) && (boss_hp_ratio.is_some() || hud.boss_bar_state > 0) {
+    if !msg_active
+        && (boss_present || hud.boss_bar_state > 0)
+        && (boss_hp_ratio.is_some() || hud.boss_bar_state > 0)
+    {
         let alpha = hud.boss_bar_alpha;
         let right = 64.0 + hud.boss_bar_eased * 320.0;
         if right > 64.0 {
@@ -1548,14 +1557,14 @@ mod tests {
         assert_eq!(hud.clear_point_items, 12);
         assert_eq!(hud.clear_cherry_max, 50_000);
         assert_eq!(hud.clear_graze, 240);
-        hud.advance(&mut state, false, 0.0, 2, false);
+        hud.advance(&mut state, false, 0.0, 2, false, false);
         assert_eq!(hud.finished_stage, 2);
         // 100000 + 240*50 + 12*5000 + 50000 = 222000; normal rank and
         // default lifeCount 2 apply no multiplier; added 10 times.
         assert_eq!(hud.stage_clear_bonus, 222_000);
         assert_eq!(state.score, 2_220_000);
         // The bonus is only added once.
-        hud.advance(&mut state, false, 0.0, 2, false);
+        hud.advance(&mut state, false, 0.0, 2, false, false);
         assert_eq!(state.score, 2_220_000);
 
         // Extra stage doubles and includes lives/bombs bonus.
@@ -1573,7 +1582,7 @@ mod tests {
         };
         hud.reset_for_stage(true, None);
         hud.begin_stage_results(&state);
-        hud.advance(&mut state, false, 0.0, 2, false);
+        hud.advance(&mut state, false, 0.0, 2, false, false);
         let base = 7 * 100_000 + 2 * 2_000_000 + 3 * 400_000;
         assert_eq!(hud.stage_clear_bonus, base * 2);
         assert_eq!(state.score, (base * 2 * 10) as u64);
@@ -1591,13 +1600,13 @@ mod tests {
         hud.show_spellcard_bonus(2_000_000);
         assert_eq!(hud.spell_card_bonus.display_arg, 1);
 
-        hud.advance(&mut state, false, 0.0, 2, false);
+        hud.advance(&mut state, false, 0.0, 2, false, false);
         assert_eq!(hud.bonus_score.timer, 1);
         assert_eq!(hud.bonus_score.pos[0], 416.0);
-        hud.advance(&mut state, false, 0.0, 2, false);
+        hud.advance(&mut state, false, 0.0, 2, false, false);
         assert!((hud.bonus_score.pos[0] - (416.0 - 312.0 / 30.0)).abs() < 1e-4);
         for _ in 0..29 {
-            hud.advance(&mut state, false, 0.0, 2, false);
+            hud.advance(&mut state, false, 0.0, 2, false, false);
         }
         assert_eq!(hud.bonus_score.pos[0], 104.0);
         assert_eq!(hud.status_popup.pos[0], 104.0);
@@ -1605,21 +1614,36 @@ mod tests {
         // 31 updates so far; 219 more reach timer 250 with the popup visible,
         // and the following update hides it.
         for _ in 0..219 {
-            hud.advance(&mut state, false, 0.0, 2, false);
+            hud.advance(&mut state, false, 0.0, 2, false, false);
         }
         assert_eq!(hud.bonus_score.timer, 250);
         assert_eq!(hud.bonus_score.display_arg, 1);
-        hud.advance(&mut state, false, 0.0, 2, false);
+        hud.advance(&mut state, false, 0.0, 2, false, false);
         assert_eq!(hud.bonus_score.display_arg, 0);
         assert_eq!(hud.status_popup.display_arg, 0);
         assert_eq!(hud.spell_card_bonus.display_arg, 1);
         for _ in 0..29 {
-            hud.advance(&mut state, false, 0.0, 2, false);
+            hud.advance(&mut state, false, 0.0, 2, false, false);
         }
         assert_eq!(hud.spell_card_bonus.timer, 280);
         assert_eq!(hud.spell_card_bonus.display_arg, 1);
-        hud.advance(&mut state, false, 0.0, 2, false);
+        hud.advance(&mut state, false, 0.0, 2, false, false);
         assert_eq!(hud.spell_card_bonus.display_arg, 0);
+    }
+
+    #[test]
+    fn boss_bar_update_freezes_while_dialogue_is_active() {
+        let mut hud = GuiHud::new();
+        let mut state = crate::game::GameState::default();
+        hud.reset_for_stage(false, None);
+        hud.advance(&mut state, true, 0.5, 2, false, true);
+        assert_eq!(hud.boss_bar_state, 0);
+        assert!(!hud.boss_present);
+        assert_eq!(hud.boss_bar, 0.0);
+        hud.advance(&mut state, true, 0.5, 2, false, false);
+        assert_eq!(hud.boss_bar_state, 1);
+        assert!(hud.boss_present);
+        assert_eq!(hud.boss_bar, 0.5);
     }
 
     #[test]
