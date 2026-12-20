@@ -114,11 +114,11 @@ pub struct BulletCmdState {
 pub enum BulletSpawnState {
     #[default]
     Normal,
-    /// `flags & 2`: `BULLET_SPAWNING_FAST` (8 frames, moves at `vel / 2.0`).
+    /// `flags & 2`: `BULLET_SPAWNING_FAST` (spawn VM script duration, `vel / 2.0`).
     SpawningFast,
-    /// `flags & 4`: `BULLET_SPAWNING_NORMAL` (12 frames, moves at `vel / 2.5`).
+    /// `flags & 4`: `BULLET_SPAWNING_NORMAL` (`vel / 2.5`).
     SpawningNormal,
-    /// `flags & 8`: `BULLET_SPAWNING_SLOW` (16 frames, moves at `vel / 3.0`).
+    /// `flags & 8`: `BULLET_SPAWNING_SLOW` (`vel / 3.0`).
     SpawningSlow,
 }
 
@@ -202,6 +202,13 @@ pub struct EnemyBullet {
     /// `Bullet::state` spawning animation phase (`flags & 2 / 4 / 8`).
     pub spawn_state: BulletSpawnState,
     pub spawn_timer: i32,
+    /// `Bullet::sprites.spriteBullet`: normal bullet ANM VM state (script
+    /// executed once at spawn, providing `autoRotate`, additive blend and
+    /// sprite selection like the original template copy).
+    pub vm: AnmVm,
+    /// Active fast/normal/slow spawn-effect VM (`spriteSpawnEffect*`) while
+    /// `spawn_state` is spawning.
+    pub spawn_vm: Option<AnmVm>,
     /// `Bullet::state2`: per-bullet gate reused by the EX instructions
     /// (Alice's curve bullets, Youmu's redirects, and the laser reflections).
     pub state2: i32,
@@ -2279,6 +2286,7 @@ impl CombatWorld {
             player_x,
             player_y,
             framerate_mul,
+            mgr,
             rng,
             &mut out.new_bullets,
         );
@@ -2574,14 +2582,87 @@ impl CombatWorld {
         }
     }
 
+    /// `g_BulletTypeInfos[bulletType]` (`BulletManager.cpp:15-71`):
+    /// `(bulletScript, spawnFastScript, spawnNormalScript, spawnSlowScript,
+    /// spawnDonutScript)` in Rust `etama.anm` global script keys (entry 0
+    /// starts at 0, entry 1 starts at 168 = `ANM_OFFSET_BULLETS_1 - 0x200`).
+    #[must_use]
+    fn bullet_script_ids(bullet_type: i32) -> (u32, u32, u32, u32, u32) {
+        match bullet_type {
+            0 => (0, 18, 19, 20, 15),
+            1..=6 => (bullet_type as u32, 21, 22, 23, 16),
+            7..=9 => (bullet_type as u32, 24, 24, 24, 17),
+            10 => (0xa8, 0xaa, 0xaa, 0xaa, 0xa9),
+            other => (other.max(0) as u32, 24, 24, 24, 17),
+        }
+    }
+
+    /// Script duration (in frames) of the spawn-effect VM; used as a fallback
+    /// when the ANM manager has not loaded `etama.anm` (unit tests).
+    #[must_use]
+    fn bullet_spawn_duration(bullet_type: i32, state: BulletSpawnState) -> i32 {
+        match bullet_type {
+            7..=9 => 32,
+            10 => 24,
+            _ => match state {
+                BulletSpawnState::SpawningFast => 10,
+                BulletSpawnState::SpawningNormal => 16,
+                BulletSpawnState::SpawningSlow => 32,
+                BulletSpawnState::Normal => 0,
+            },
+        }
+    }
+
+    /// `SetSpawnEffect` / `CopyBulletSpriteData` offset selection for bullet
+    /// spawn-effect and donut VMs based on the bullet sprite height.
+    #[must_use]
+    fn bullet_effect_sprite_offset(
+        mgr: Option<&AnmManager>,
+        props: &BulletProps,
+    ) -> i32 {
+        let height = Self::bullet_height_px(
+            mgr,
+            props.bullet_type,
+            props.anm_entry,
+            props.sprite_id,
+        );
+        if height <= 16.0 {
+            BULLET_SPRITE_OFFSET_16PX[props.sprite_offset.rem_euclid(16) as usize]
+        } else if height <= 32.0 {
+            bullet_manager::BULLET_SPRITE_OFFSET_32PX
+                [props.sprite_offset.rem_euclid(8) as usize]
+        } else {
+            props.sprite_offset
+        }
+    }
+
+    /// Builds one bullet spawn-effect VM from the template (`BulletManager::
+    /// AddedCallback` executes the script once, then spawn copies its state).
+    #[must_use]
+    fn make_bullet_effect_vm(
+        mgr: Option<&AnmManager>,
+        props: &BulletProps,
+        script_id: u32,
+    ) -> AnmVm {
+        let mut vm = AnmVm::with_script("etama.anm", script_id);
+        vm.z_write_disable = true;
+        if let Some(mgr) = mgr {
+            vm.tick(mgr);
+        }
+        vm.active_sprite_id += Self::bullet_effect_sprite_offset(mgr, props);
+        vm
+    }
+
     /// `SpawnBulletPattern` + `SpawnSingleBullet`: emits the bullets of an
     /// already-evaluated pattern from the enemy's current position plus its
     /// `shootOffset`.
+    #[allow(clippy::too_many_arguments)]
     fn emit_bullet_props(
         e: &Enemy,
         props: &BulletProps,
         player_x: f32,
         player_y: f32,
+        mgr: Option<&AnmManager>,
         rng: &mut Rng,
         out: &mut EclStepOutputs,
         framerate_mul: f32,
@@ -2593,6 +2674,7 @@ impl CombatWorld {
             player_x,
             player_y,
             framerate_mul,
+            mgr,
             rng,
             &mut out.new_bullets,
         );
@@ -2608,6 +2690,7 @@ impl CombatWorld {
         player_x: f32,
         player_y: f32,
         framerate_mul: f32,
+        mgr: Option<&AnmManager>,
         rng: &mut Rng,
         dest: &mut Vec<EnemyBullet>,
     ) {
@@ -2707,6 +2790,22 @@ impl CombatWorld {
                     (BulletSpawnState::Normal, origin_x, origin_y)
                 };
 
+                let (normal_script, fast_script, normal_spawn_script, slow_script, _) =
+                    Self::bullet_script_ids(props.bullet_type);
+                let mut vm = AnmVm::with_script("etama.anm", normal_script);
+                vm.z_write_disable = true;
+                if let Some(mgr) = mgr {
+                    vm.tick(mgr);
+                }
+                let spawn_script = match spawn_state {
+                    BulletSpawnState::SpawningFast => Some(fast_script),
+                    BulletSpawnState::SpawningNormal => Some(normal_spawn_script),
+                    BulletSpawnState::SpawningSlow => Some(slow_script),
+                    BulletSpawnState::Normal => None,
+                };
+                let spawn_vm = spawn_script.map(|script| {
+                    Self::make_bullet_effect_vm(mgr, props, script)
+                });
                 let mut bullet = EnemyBullet {
                     x,
                     y,
@@ -2732,6 +2831,8 @@ impl CombatWorld {
                     spawn_delay: 0,
                     spawn_state,
                     spawn_timer: 0,
+                    vm,
+                    spawn_vm,
                     state2: 0,
                     out_of_bounds_time: 0,
                 };
@@ -3266,6 +3367,7 @@ impl CombatWorld {
                     player_x,
                     player_y,
                     mul,
+                    mgr,
                     &mut self.rng,
                     &mut spawned,
                 );
@@ -3382,6 +3484,7 @@ impl CombatWorld {
                 player_x,
                 player_y,
                 mul,
+                mgr,
                 &mut self.rng,
                 &mut spawned,
             );
@@ -3397,6 +3500,7 @@ impl CombatWorld {
                 player_x,
                 player_y,
                 mul,
+                mgr,
                 &mut self.rng,
                 &mut spawned,
             );
@@ -3410,6 +3514,7 @@ impl CombatWorld {
                 player_x,
                 player_y,
                 mul,
+                mgr,
                 &mut self.rng,
                 &mut spawned,
             );
@@ -3649,6 +3754,7 @@ impl CombatWorld {
                         player_x,
                         player_y,
                         mul,
+                        mgr,
                         &mut self.rng,
                         &mut spawned,
                     );
@@ -3758,6 +3864,7 @@ impl CombatWorld {
                     player_x,
                     player_y,
                     mul,
+                    mgr,
                     &mut self.rng,
                     &mut spawned,
                 );
@@ -3892,6 +3999,7 @@ impl CombatWorld {
                         player_x,
                         player_y,
                         mul,
+                        mgr,
                         &mut self.rng,
                         &mut spawned,
                     );
@@ -3966,6 +4074,7 @@ impl CombatWorld {
                 player_x,
                 player_y,
                 mul,
+                mgr,
                 &mut self.rng,
                 &mut spawned,
             );
@@ -4035,6 +4144,7 @@ impl CombatWorld {
                 player_x,
                 player_y,
                 mul,
+                mgr,
                 &mut self.rng,
                 &mut spawned,
             );
@@ -5270,7 +5380,7 @@ impl CombatWorld {
                     // ECL_SPAWN_PREV_BULLET_PATTERN: re-fire `bulletProps`.
                     if let Some(props) = e.bullet_props {
                         Self::emit_bullet_props(
-                            e, &props, player_x, player_y, rng, out, framerate_mul,
+                            e, &props, player_x, player_y, mgr, rng, out, framerate_mul,
                         );
                     }
                 }
@@ -5974,6 +6084,7 @@ impl CombatWorld {
                                 &props,
                                 player.x,
                                 player.y,
+                                mgr,
                                 rng,
                                 &mut out,
                                 enemy_framerate_mul,
@@ -6679,38 +6790,41 @@ impl CombatWorld {
                 // `BulletManager::OnUpdate`.
                 let mut spawn_done = true;
                 match b.spawn_state {
-                    BulletSpawnState::SpawningFast => {
+                    BulletSpawnState::SpawningFast
+                    | BulletSpawnState::SpawningNormal
+                    | BulletSpawnState::SpawningSlow => {
+                        let divisor = match b.spawn_state {
+                            BulletSpawnState::SpawningFast => 2.0,
+                            BulletSpawnState::SpawningNormal => 2.5,
+                            BulletSpawnState::SpawningSlow => 3.0,
+                            _ => 2.0,
+                        };
                         b.timer2 -= 1;
-                        b.x += b.vx / 2.0;
-                        b.y += b.vy / 2.0;
+                        b.x += b.vx / divisor;
+                        b.y += b.vy / divisor;
                         b.spawn_timer += 1;
-                        if b.spawn_timer >= 8 {
-                            b.spawn_state = BulletSpawnState::Normal;
-                            b.spawn_timer = 0;
+                        let finished = if let Some(vm) = b.spawn_vm.as_mut() {
+                            let has_script = mgr.is_some_and(|m| {
+                                m.get(&vm.anm_key)
+                                    .is_some_and(|anm| anm.scripts.contains_key(&vm.script_id))
+                            });
+                            if let Some(mgr) = mgr {
+                                vm.tick(mgr);
+                            }
+                            if has_script {
+                                vm.finished
+                            } else {
+                                b.spawn_timer
+                                    >= Self::bullet_spawn_duration(b.bullet_type, b.spawn_state)
+                            }
                         } else {
-                            spawn_done = false;
-                        }
-                    }
-                    BulletSpawnState::SpawningNormal => {
-                        b.timer2 -= 1;
-                        b.x += b.vx / 2.5;
-                        b.y += b.vy / 2.5;
-                        b.spawn_timer += 1;
-                        if b.spawn_timer >= 12 {
+                            b.spawn_timer
+                                >= Self::bullet_spawn_duration(b.bullet_type, b.spawn_state)
+                        };
+                        if finished {
                             b.spawn_state = BulletSpawnState::Normal;
                             b.spawn_timer = 0;
-                        } else {
-                            spawn_done = false;
-                        }
-                    }
-                    BulletSpawnState::SpawningSlow => {
-                        b.timer2 -= 1;
-                        b.x += b.vx / 3.0;
-                        b.y += b.vy / 3.0;
-                        b.spawn_timer += 1;
-                        if b.spawn_timer >= 16 {
-                            b.spawn_state = BulletSpawnState::Normal;
-                            b.spawn_timer = 0;
+                            b.spawn_vm = None;
                         } else {
                             spawn_done = false;
                         }
@@ -7601,38 +7715,77 @@ impl CombatWorld {
 
         let (shx, shy) = (self.shake_offset[0], self.shake_offset[1]);
         for b in &self.bullets {
-            let rot = b.angle + std::f32::consts::FRAC_PI_2;
-            let (scale, additive) = match b.spawn_state {
-                BulletSpawnState::Normal => (1.0f32, false),
-                BulletSpawnState::SpawningFast => {
-                    (2.2 - 1.2 * (b.spawn_timer as f32 / 8.0), true)
+            match b.spawn_state {
+                BulletSpawnState::Normal => {
+                    // `Bullet::Draw`: normal bullet VM supplies autoRotate,
+                    // additive blend and scale; RGB is forced white while
+                    // preserving the VM alpha.
+                    let rot = if b.vm.auto_rotate != 0 {
+                        crate::core::zun_math::reduce_angle(
+                            std::f32::consts::FRAC_PI_2 + b.angle,
+                        )
+                    } else {
+                        b.vm.rotation[2]
+                    };
+                    let scale = b.vm.scale;
+                    let color = (b.vm.color & 0xff00_0000) | 0x00ff_ffff;
+                    let drew = anm_guard.as_ref().is_some_and(|anm| {
+                        anm.draw_entry_sprite(
+                            "etama.anm",
+                            b.anm_entry,
+                            b.sprite_id,
+                            b.x + shx,
+                            b.y + shy,
+                            scale[0],
+                            scale[1],
+                            rot,
+                            color,
+                            b.vm.additive,
+                        )
+                    });
+                    if !drew {
+                        let r = b.radius * scale[0];
+                        let d = r * 2.0;
+                        draw_solid_rect(b.x + shx - r, b.y + shy - r, d, d, b.color, true);
+                        draw_solid_rect(
+                            b.x + shx - 2.0,
+                            b.y + shy - 2.0,
+                            4.0,
+                            4.0,
+                            0xffff_ffff,
+                            true,
+                        );
+                    }
                 }
-                BulletSpawnState::SpawningNormal => {
-                    (2.4 - 1.4 * (b.spawn_timer as f32 / 12.0), true)
+                BulletSpawnState::SpawningFast
+                | BulletSpawnState::SpawningNormal
+                | BulletSpawnState::SpawningSlow => {
+                    let Some(vm) = b.spawn_vm.as_ref() else { continue };
+                    let color = (vm.color & 0xff00_0000) | 0x00ff_ffff;
+                    let drew = anm_guard.as_ref().is_some_and(|anm| {
+                        anm.draw_vm_screen_transformed(
+                            vm,
+                            b.x + shx,
+                            b.y + shy,
+                            vm.rotation[2],
+                            vm.scale,
+                            color,
+                        )
+                    });
+                    if !drew {
+                        let scale = vm.scale[0].max(0.0);
+                        let r = b.radius * scale.max(1.0);
+                        let d = r * 2.0;
+                        draw_solid_rect(
+                            b.x + shx - r,
+                            b.y + shy - r,
+                            d,
+                            d,
+                            color,
+                            vm.additive,
+                        );
+                    }
                 }
-                BulletSpawnState::SpawningSlow => {
-                    (2.6 - 1.6 * (b.spawn_timer as f32 / 16.0), true)
-                }
-            };
-            let drew = anm_guard.as_ref().is_some_and(|anm| {
-                anm.draw_entry_sprite(
-                    "etama.anm",
-                    b.anm_entry,
-                    b.sprite_id,
-                    b.x + shx,
-                    b.y + shy,
-                    scale,
-                    scale,
-                    rot,
-                    0xffff_ffff,
-                    additive,
-                )
-            });
-            if !drew {
-                let r = b.radius * scale;
-                let d = r * 2.0;
-                draw_solid_rect(b.x + shx - r, b.y + shy - r, d, d, b.color, true);
-                draw_solid_rect(b.x + shx - 2.0, b.y + shy - 2.0, 4.0, 4.0, 0xffff_ffff, true);
             }
         }
 
@@ -8411,6 +8564,8 @@ mod tests {
             spawn_delay: 0,
             spawn_state: BulletSpawnState::Normal,
             spawn_timer: 0,
+            vm: AnmVm::default(),
+            spawn_vm: None,
             state2: 0,
             out_of_bounds_time: 0,
         });
@@ -10418,6 +10573,8 @@ mod tests {
             spawn_delay: 0,
             spawn_state: BulletSpawnState::Normal,
             spawn_timer: 0,
+            vm: AnmVm::default(),
+            spawn_vm: None,
             state2: 0,
             out_of_bounds_time: 0,
         }
@@ -11149,11 +11306,126 @@ mod tests {
     }
 
     #[test]
+    fn bullet_spawn_script_table_matches_cpp_bullet_types() {
+        assert_eq!(CombatWorld::bullet_script_ids(0), (0, 18, 19, 20, 15));
+        assert_eq!(CombatWorld::bullet_script_ids(1), (1, 21, 22, 23, 16));
+        assert_eq!(CombatWorld::bullet_script_ids(6), (6, 21, 22, 23, 16));
+        assert_eq!(CombatWorld::bullet_script_ids(7), (7, 24, 24, 24, 17));
+        assert_eq!(CombatWorld::bullet_script_ids(9), (9, 24, 24, 24, 17));
+        assert_eq!(CombatWorld::bullet_script_ids(10), (0xa8, 0xaa, 0xaa, 0xaa, 0xa9));
+        assert_eq!(
+            CombatWorld::bullet_spawn_duration(0, BulletSpawnState::SpawningFast),
+            10
+        );
+        assert_eq!(
+            CombatWorld::bullet_spawn_duration(0, BulletSpawnState::SpawningNormal),
+            16
+        );
+        assert_eq!(
+            CombatWorld::bullet_spawn_duration(0, BulletSpawnState::SpawningSlow),
+            32
+        );
+        assert_eq!(
+            CombatWorld::bullet_spawn_duration(7, BulletSpawnState::SpawningFast),
+            32
+        );
+        assert_eq!(
+            CombatWorld::bullet_spawn_duration(10, BulletSpawnState::SpawningSlow),
+            24
+        );
+    }
+
+    #[test]
+    fn bullet_templates_tick_normal_and_spawn_vms_like_added_callback() {
+        use crate::anm::{AnmInstr, LoadedAnm};
+        use std::collections::HashMap;
+        fn instr(opcode: i16, time: i16, args: &[i32]) -> AnmInstr {
+            let mut bytes = Vec::new();
+            for a in args {
+                bytes.extend_from_slice(&a.to_le_bytes());
+            }
+            AnmInstr {
+                opcode,
+                size: 8 + bytes.len() as u16,
+                time,
+                flags: 0,
+                offset: 0,
+                args: bytes,
+            }
+        }
+        let mut mgr = AnmManager::new();
+        let mut anm = LoadedAnm {
+            name: "etama.anm".to_owned(),
+            sprites: HashMap::new(),
+            scripts: HashMap::new(),
+            script_sprite_offsets: HashMap::new(),
+            entries: Vec::new(),
+            texture_ids: Vec::new(),
+        };
+        // Pellet normal: sprite 0, no autoRotate.
+        anm.scripts.insert(0, vec![instr(3, 0, &[0]), instr(2, 0, &[])]);
+        // Pellet fast spawn: sprite 141, waits until t=10 then exit-hide.
+        anm.scripts
+            .insert(18, vec![instr(3, 0, &[141]), instr(1, 10, &[])]);
+        // Rice normal: sprite 32, autoRotate = 1.
+        anm.scripts.insert(
+            2,
+            vec![instr(3, 0, &[32]), instr(25, 0, &[1]), instr(2, 0, &[])],
+        );
+        mgr.loaded.insert("etama.anm".to_owned(), anm);
+
+        let mut rng = Rng::new(1);
+        let mut out = Vec::new();
+        let mut props = CombatWorld::ex_bullet_props(Some(&mgr), 0, 2, 1, 1, 1.0, 0.0, 0.0, 0, 2);
+        CombatWorld::emit_bullet_props_at(
+            100.0,
+            100.0,
+            &props,
+            0.0,
+            0.0,
+            1.0,
+            Some(&mgr),
+            &mut rng,
+            &mut out,
+        );
+        assert_eq!(out[0].vm.active_sprite_id, 0);
+        assert_eq!(out[0].vm.auto_rotate, 0);
+        let spawn = out[0].spawn_vm.as_ref().expect("fast spawn VM");
+        assert_eq!(spawn.script_id, 18);
+        assert_eq!(
+            spawn.active_sprite_id, 142,
+            "sprite 141 + g_BulletSpriteOffset16Px[2]"
+        );
+        assert!(!spawn.finished);
+
+        props.bullet_type = 2;
+        props.sprite_offset = 0;
+        props.sprite_id = 32;
+        props.flags = 0;
+        out.clear();
+        CombatWorld::emit_bullet_props_at(
+            100.0,
+            100.0,
+            &props,
+            0.0,
+            0.0,
+            1.0,
+            Some(&mgr),
+            &mut rng,
+            &mut out,
+        );
+        assert_eq!(out[0].vm.auto_rotate, 1, "rice script sets autoRotate");
+        assert!(out[0].vm.finished, "normal script executes ANM_EXIT");
+        assert!(out[0].spawn_vm.is_none());
+    }
+
+    #[test]
     fn bullet_spawn_flags_delay_collision_until_spawn_finishes() {
         let mut world = world_with_sub(vec![]);
         let mut props = CombatWorld::ex_bullet_props(None, 0, 1, 1, 1, 2.0, 0.0, 0.0, 1, 2);
         props.flags = 2; // BULLET_SPAWNING_FAST
         let mut spawned = Vec::new();
+        let anm_guard = crate::anm::global_anm().lock().ok();
         CombatWorld::emit_bullet_props_at(
             PLAYFIELD_X + 100.0,
             PLAYFIELD_Y + 100.0,
@@ -11161,9 +11433,11 @@ mod tests {
             PLAYFIELD_X + 100.0,
             PLAYFIELD_Y + 100.0,
             1.0,
+            anm_guard.as_deref(),
             &mut world.rng,
             &mut spawned,
         );
+        drop(anm_guard);
         assert_eq!(spawned[0].spawn_state, BulletSpawnState::SpawningFast);
         assert!((spawned[0].x - (PLAYFIELD_X + 92.0)).abs() < 1e-4, "pulled back by 4 * vel");
         world.bullets = spawned;
@@ -11171,12 +11445,12 @@ mod tests {
         player.x = PLAYFIELD_X + 96.0;
         player.y = PLAYFIELD_Y + 100.0;
         let mut state = GameState::default();
-        // Run 7 frames: still spawning, must not hit player
-        for _ in 0..7 {
+        // Run 9 frames: still spawning, must not hit player
+        for _ in 0..9 {
             assert!(!world.update(&mut player, &mut state, false, false));
         }
         assert_eq!(world.bullets[0].spawn_state, BulletSpawnState::SpawningFast);
-        // 8th frame finishes spawning
+        // 10th frame finishes the 10-frame pellet fast script
         world.update(&mut player, &mut state, false, false);
         assert_eq!(world.bullets[0].spawn_state, BulletSpawnState::Normal);
     }
