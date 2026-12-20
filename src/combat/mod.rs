@@ -282,7 +282,7 @@ impl EclVarsView {
             10069 => self.life_cb_thresholds[3] as f32,
             10072 | 10073 => 0.0,
             10060 => rng.get_random_f32() * std::f32::consts::TAU - std::f32::consts::PI,
-            other => f32::from_bits(other as u32),
+            other => other as f32,
         }
     }
 }
@@ -1179,7 +1179,19 @@ impl CombatWorld {
             10069 => e.life_cb_thresholds[3] as f32,
             10072 | 10073 => 0.0,
             10060 => rng.get_random_f32() * std::f32::consts::TAU - std::f32::consts::PI,
-            other => f32::from_bits(other as u32),
+            other => other as f32,
+        }
+    }
+
+    /// `GET_FLOAT_VALUE`: decodes an ECL float-variable id (stored as a f32
+    /// numeric value in the instruction stream, e.g. `10005.0f`) or accepts a
+    /// plain integer id from synthetic tests.
+    fn float_var_id_at(ins: &ecl_parser::EclInstr, idx: usize) -> i32 {
+        let raw_i = ins.arg_i32(idx);
+        if (10000..=10100).contains(&raw_i) {
+            raw_i
+        } else {
+            ins.arg_f32(idx) as i32
         }
     }
 
@@ -1213,7 +1225,13 @@ impl CombatWorld {
         if (ins.param_mask & (1 << bit)) == 0 {
             ins.arg_f32(idx)
         } else {
-            Self::ecl_float_var(e, ins.arg_i32(idx), player_x, player_y, rng)
+            Self::ecl_float_var(
+                e,
+                Self::float_var_id_at(ins, idx),
+                player_x,
+                player_y,
+                rng,
+            )
         }
     }
 
@@ -3233,14 +3251,7 @@ impl CombatWorld {
                 Self::ecl_int_var(enemy, raw, state, rng)
             };
             // `EclManager.cpp:328`: float variable IDs are encoded as `f32` (e.g. `10004.0f`).
-            let float_var_id = |idx: usize| -> i32 {
-                let raw_i = ins.arg_i32(idx);
-                if (10000..=10100).contains(&raw_i) {
-                    raw_i
-                } else {
-                    ins.arg_f32(idx) as i32
-                }
-            };
+            let float_var_id = |idx: usize| -> i32 { Self::float_var_id_at(ins, idx) };
             let resolve_f = |enemy: &Enemy, idx: usize, rng: &mut Rng| -> f32 {
                 if (ins.param_mask & (1 << idx)) == 0 {
                     return ins.arg_f32(idx);
@@ -3280,7 +3291,7 @@ impl CombatWorld {
                     Self::set_int_var(e, var, val);
                 }
                 5 => {
-                    let var = ins.arg_i32(0);
+                    let var = float_var_id(0);
                     let val = resolve_f(e, 1, rng);
                     Self::set_float_var(e, var, val);
                 }
@@ -3299,7 +3310,7 @@ impl CombatWorld {
                 }
                 8 => {
                     // ECL_RAND_FLOAT
-                    let var = ins.arg_i32(0);
+                    let var = float_var_id(0);
                     let max = resolve_f(e, 1, rng);
                     Self::set_float_var(e, var, rng.get_random_f32() * max);
                 }
@@ -3312,13 +3323,15 @@ impl CombatWorld {
                 }
                 10 => {
                     let var = ins.arg_i32(0);
-                    let v = if rng.get_random_u16().is_multiple_of(2) { 1 } else { -1 };
-                    Self::set_int_var(e, var, v);
+                    let mag = resolve_i(e, 1, rng);
+                    let sign = if rng.get_random_u16().is_multiple_of(2) { 1 } else { -1 };
+                    Self::set_int_var(e, var, sign * mag);
                 }
                 11 => {
-                    let var = ins.arg_i32(0);
-                    let v = if rng.get_random_u16().is_multiple_of(2) { 1.0 } else { -1.0 };
-                    Self::set_float_var(e, var, v);
+                    let var = float_var_id(0);
+                    let mag = resolve_f(e, 1, rng);
+                    let sign = if rng.get_random_u16().is_multiple_of(2) { 1.0 } else { -1.0 };
+                    Self::set_float_var(e, var, sign * mag);
                 }
                 12..=16 => {
                     let var = ins.arg_i32(0);
@@ -3362,17 +3375,17 @@ impl CombatWorld {
                         };
                         Self::set_int_var(e, target, value);
                     } else {
-                        let var = ins.arg_i32(1);
+                        let var = float_var_id(1);
                         let value = if (ins.param_mask & (1 << 1)) == 0 {
                             ins.arg_f32(1)
                         } else {
                             boss.map_or(0.0, |b| b.float_var(var, player_x, player_y, rng))
                         };
-                        Self::set_float_var(e, target, value);
+                        Self::set_float_var(e, float_var_id(0), value);
                     }
                 }
                 19..=23 => {
-                    let var = ins.arg_i32(0);
+                    let var = float_var_id(0);
                     let a = resolve_f(e, 1, rng);
                     let b = resolve_f(e, 2, rng);
                     let res = match ins.id {
@@ -3385,17 +3398,17 @@ impl CombatWorld {
                     Self::set_float_var(e, var, res);
                 }
                 24 => {
-                    let var = ins.arg_i32(0);
+                    let var = float_var_id(0);
                     Self::set_float_var(e, var, resolve_f(e, 1, rng).sin());
                 }
                 25 => {
-                    let var = ins.arg_i32(0);
+                    let var = float_var_id(0);
                     Self::set_float_var(e, var, resolve_f(e, 1, rng).cos());
                 }
                 26 => {
                     // ECL_ATAN2: arg0 = target, then x1,y1,x2,y2
                     // (`atan2f(v4 - v2, v3 - v1)` in `EclManager.cpp`).
-                    let var = ins.arg_i32(0);
+                    let var = float_var_id(0);
                     let x1 = resolve_f(e, 1, rng);
                     let y1 = resolve_f(e, 2, rng);
                     let x2 = resolve_f(e, 3, rng);
@@ -3404,7 +3417,7 @@ impl CombatWorld {
                 }
                 159 => {
                     // ECL_LERP: out = (v1 - v2) * v3 + v2
-                    let var = ins.arg_i32(0);
+                    let var = float_var_id(0);
                     let a = resolve_f(e, 1, rng);
                     let b = resolve_f(e, 2, rng);
                     let t = resolve_f(e, 3, rng);
@@ -3453,7 +3466,7 @@ impl CombatWorld {
                     // The bounded helper (16 iterations, like `Global.cpp`)
                     // replaces two unbounded `while` loops that could spin
                     // forever on a huge or infinite angle.
-                    let var = ins.arg_i32(0);
+                    let var = float_var_id(0);
                     let a = resolve_f(e, 0, rng);
                     Self::set_float_var(e, var, crate::core::zun_math::reduce_angle(a));
                 }
@@ -3533,7 +3546,7 @@ impl CombatWorld {
                 }
                 51 => {
                     // ECL_RAND_FLOAT_RANGE: out = rand * (max - min) + min
-                    let var = ins.arg_i32(0);
+                    let var = float_var_id(0);
                     let min = resolve_f(e, 1, rng);
                     let max = resolve_f(e, 2, rng);
                     Self::set_float_var(e, var, rng.get_random_f32_in_range(max - min) + min);
@@ -3594,7 +3607,7 @@ impl CombatWorld {
                     // ECL_INIT_INTERP: arg0 = target var, arg1 = duration,
                     // arg2 = interpolation function, arg3 = easing,
                     // args 4..7 = p0, p1, m0, m1.
-                    let target = ins.arg_i32(0);
+                    let target = float_var_id(0);
                     let duration = resolve_i(e, 1, rng).max(1);
                     let fn_idx = resolve_i(e, 2, rng);
                     let ease = resolve_i(e, 3, rng);
@@ -3658,7 +3671,7 @@ impl CombatWorld {
                     if e.upper_move_limit[1] - 48.0 < e.y && exit_angle > 0.0 {
                         exit_angle = -exit_angle;
                     }
-                    let var = ins.arg_i32(0);
+                    let var = float_var_id(0);
                     Self::set_float_var(e, var, exit_angle);
                 }
                 56 => {
@@ -4393,8 +4406,8 @@ impl CombatWorld {
                     // ECL_VEC_FROM_ANGLE_MAG: writes `(cos, sin) * magnitude`
                     // into the two float variables named by args 0 and 1
                     // (`sinf(angle) * mag` into args[1] first, as in the original).
-                    let out_y = ins.arg_i32(1);
-                    let out_x = ins.arg_i32(0);
+                    let out_y = float_var_id(1);
+                    let out_x = float_var_id(0);
                     let angle = resolve_f(e, 2, rng);
                     let mag = resolve_f(e, 3, rng);
                     Self::set_float_var(e, out_y, angle.sin() * mag);
@@ -7372,6 +7385,118 @@ mod tests {
             e.speed
         );
         assert!(e.speed >= 1.2 && e.speed <= 2.1);
+    }
+
+    #[test]
+    fn ecl_set_float_and_bullet_patterns_decode_f32_var_ids() {
+        let mut e = enemy_running(0);
+        let mut state = GameState::new(Difficulty::Normal, ShotType::ReimuA, 1, false);
+        let mut rng = Rng::new(1);
+        let mut out = EclStepOutputs::default();
+
+        // Mirrors Stage 1 sub 4: int vars count1=3,count2=2; float var 10005.0f
+        // = 1.5; opcode 64 reads 10005.0f through paramMask bit 4.
+        let ecl = EclFile {
+            sub_count: 1,
+            timeline_count: 0,
+            timelines: Vec::new(),
+            subs: vec![vec![
+                EclInstr {
+                    byte_offset: 0,
+                    time: 0,
+                    id: 4,
+                    size: 20,
+                    difficulty_mask: 0xff,
+                    param_mask: 1,
+                    args: [10001i32.to_le_bytes(), 3i32.to_le_bytes()].concat(),
+                },
+                EclInstr {
+                    byte_offset: 20,
+                    time: 0,
+                    id: 4,
+                    size: 20,
+                    difficulty_mask: 0xff,
+                    param_mask: 1,
+                    args: [10002i32.to_le_bytes(), 2i32.to_le_bytes()].concat(),
+                },
+                EclInstr {
+                    byte_offset: 40,
+                    time: 0,
+                    id: 5,
+                    size: 20,
+                    difficulty_mask: 0xff,
+                    param_mask: 1,
+                    args: [10005.0f32.to_le_bytes(), 1.5f32.to_le_bytes()].concat(),
+                },
+                EclInstr {
+                    byte_offset: 60,
+                    time: 60,
+                    id: 64,
+                    size: 44,
+                    difficulty_mask: 0xff,
+                    param_mask: 0b0001_1100,
+                    args: [
+                        0x0006_0001i32.to_le_bytes(),
+                        10001i32.to_le_bytes(),
+                        10002i32.to_le_bytes(),
+                        10005.0f32.to_le_bytes(),
+                        1.0f32.to_le_bytes(),
+                        0.0f32.to_le_bytes(),
+                        std::f32::consts::FRAC_PI_4.to_le_bytes(),
+                        516i32.to_le_bytes(),
+                    ]
+                    .concat(),
+                },
+            ]],
+        };
+        for _ in 0..61 {
+            CombatWorld::run_enemy_ecl(
+                &mut e, &ecl, "stg1enm.anm", None, 200.0, 350.0, &mut state, &mut rng,
+                &mut out, &[],
+            );
+        }
+        assert!((e.vars_f[1] - 1.5).abs() < 1e-5, "opcode 5 must resolve 10005.0f");
+        assert_eq!(out.new_bullets.len(), 3 * 2);
+        assert!(out.new_bullets.iter().any(|b| b.speed > 1.0), "stage 1 spread shots must move");
+    }
+
+    #[test]
+    fn ecl_rand_sign_opcodes_apply_their_magnitude_argument() {
+        let mut e = enemy_running(0);
+        let mut state = GameState::new(Difficulty::Normal, ShotType::ReimuA, 1, false);
+        let mut rng = Rng::new(7);
+        let mut out = EclStepOutputs::default();
+        let ecl = EclFile {
+            sub_count: 1,
+            timeline_count: 0,
+            timelines: Vec::new(),
+            subs: vec![vec![
+                EclInstr {
+                    byte_offset: 0,
+                    time: 0,
+                    id: 10,
+                    size: 20,
+                    difficulty_mask: 0xff,
+                    param_mask: 1,
+                    args: [10000i32.to_le_bytes(), 5i32.to_le_bytes()].concat(),
+                },
+                EclInstr {
+                    byte_offset: 20,
+                    time: 0,
+                    id: 11,
+                    size: 20,
+                    difficulty_mask: 0xff,
+                    param_mask: 1,
+                    args: [10004.0f32.to_le_bytes(), 0.25f32.to_le_bytes()].concat(),
+                },
+            ]],
+        };
+        CombatWorld::run_enemy_ecl(
+            &mut e, &ecl, "stg1enm.anm", None, 200.0, 350.0, &mut state, &mut rng, &mut out,
+            &[],
+        );
+        assert_eq!(e.vars_i[0].abs(), 5);
+        assert!((e.vars_f[0].abs() - 0.25).abs() < 1e-6);
     }
 
     #[test]
