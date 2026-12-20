@@ -770,7 +770,7 @@ fn dir_in_path(dir: &Path) -> bool {
 pub fn print_missing_assets_help() {
     let data_hint = default_data_dir();
     eprintln!(
-        "東方妖々夢 ～ Perfect Cherry Blossom (v1.00b) assets were not found.\n\
+        "東方妖々夢 ～ Perfect Cherry Blossom. (v1.00b) assets were not found.\n\
          \n\
          This repository contains NO game data. Provide your own legal Japanese v1.00b copy\n\
          (any folder layout containing Th07.dat + Thbgm.dat, or a .zip archive).\n\
@@ -1004,9 +1004,9 @@ pub fn install_from_source(source: &Path) -> Result<(), String> {
     let desktop = format!(
         "[Desktop Entry]\n\
          Type=Application\n\
-         Name=東方妖々夢 ～ Perfect Cherry Blossom\n\
-         Name[ja]=東方妖々夢 ～ Perfect Cherry Blossom\n\
-         Comment=Pure-Rust translation of 東方妖々夢 ～ Perfect Cherry Blossom\n\
+         Name=東方妖々夢 ～ Perfect Cherry Blossom.\n\
+         Name[ja]=東方妖々夢 ～ Perfect Cherry Blossom.\n\
+         Comment=Pure-Rust translation of 東方妖々夢 ～ Perfect Cherry Blossom.\n\
          Exec={}\n\
          Path={}\n\
          Icon=th07-rs\n\

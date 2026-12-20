@@ -3,7 +3,7 @@ name = "th07"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-description = "Rust translation of the th07 (東方妖々夢 ～ Perfect Cherry Blossom) decompilation"
+description = "Rust translation of the th07 (東方妖々夢 ～ Perfect Cherry Blossom.) decompilation"
 
 [lib]
 path = "src/lib.rs"

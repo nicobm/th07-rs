@@ -1,4 +1,4 @@
-//! Asset discovery and lookup for Touhou 07 (`東方妖々夢 ～ Perfect Cherry Blossom`).
+//! Asset discovery and lookup for Touhou 07 (`東方妖々夢 ～ Perfect Cherry Blossom.`).
 //!
 //! Resolves `Th07.dat` (PBG4), `Thbgm.dat`, `Th07.cfg`, `score.dat`, and
 //! `replay/` from:
