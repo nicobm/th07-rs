@@ -455,9 +455,32 @@ pub struct EnemyLaser {
     pub flags: u32,
     pub hide_warning: i32,
     pub state: LaserState,
+    /// `Laser::color` low 16 bits / `EnemyLaserShooter.spriteOffset`, plus the
+    /// `EnemyLaserShooter.sprite` script selector (etama laser scripts 10..13).
+    pub sprite: i32,
+    pub sprite_offset: i32,
     pub color: u32,
     pub grazed: bool,
     pub active: bool,
+}
+
+/// `g_BulletSpriteOffset16Px[16]` (`BulletManager.cpp:93-94`), used by the
+/// laser orb cap and bullet spawn-effect sprite variants.
+pub const BULLET_SPRITE_OFFSET_16PX: [i32; 16] = [
+    0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 4, 4, 4, 0,
+];
+
+/// `BulletManager::SpawnLaserPattern` (`BulletManager.cpp:683-690`):
+/// `laserShooter->sprite` selects etama laser script 10..13, whose first
+/// `ANM_SET_ACTIVE_SPRITE` is 152 (sprite 0/2) or 48 (sprite 1/3); scripts
+/// 10/11 also enable additive blending.
+fn laser_beam_sprite(sprite: i32) -> (i32, bool) {
+    match sprite & 3 {
+        0 => (152, true),
+        1 => (48, true),
+        2 => (152, false),
+        _ => (48, false),
+    }
 }
 
 impl EnemyLaser {
@@ -2139,6 +2162,7 @@ impl CombatWorld {
         state: &GameState,
         rng: &mut Rng,
         out: &mut EclStepOutputs,
+        framerate_mul: f32,
     ) {
         // `if (enemy->life <= 0) break;`
         if e.hp <= 0 {
@@ -2250,7 +2274,7 @@ impl CombatWorld {
             &props,
             player_x,
             player_y,
-            1.0,
+            framerate_mul,
             rng,
             &mut out.new_bullets,
         );
@@ -2461,6 +2485,8 @@ impl CombatWorld {
                         flags: props.flags,
                         hide_warning: 0,
                         state: LaserState::Spawning,
+                        sprite: props.sprite,
+                        sprite_offset: props.sprite_offset,
                         color: 0xffff_77dd,
                         grazed: false,
                         active: true,
@@ -2554,6 +2580,7 @@ impl CombatWorld {
         player_y: f32,
         rng: &mut Rng,
         out: &mut EclStepOutputs,
+        framerate_mul: f32,
     ) {
         Self::emit_bullet_props_at(
             e.x + e.shoot_offset[0],
@@ -2561,7 +2588,7 @@ impl CombatWorld {
             props,
             player_x,
             player_y,
-            1.0,
+            framerate_mul,
             rng,
             &mut out.new_bullets,
         );
@@ -4129,6 +4156,7 @@ impl CombatWorld {
         out: &mut EclStepOutputs,
         boss_views: &[Option<EclVarsView>],
         bomb_in_use: bool,
+        framerate_mul: f32,
     ) {
         // `currentContext.func` (`ECL_SET_EX_INS`) runs once per frame for as
         // long as it is registered.
@@ -4829,7 +4857,7 @@ impl CombatWorld {
                 }
                 64..=72 => {
                     Self::spawn_bullet_pattern(
-                        e, ins, mgr, player_x, player_y, state, rng, out,
+                        e, ins, mgr, player_x, player_y, state, rng, out, framerate_mul,
                     );
                 }
                 75 => e.bullets_disabled = true,
@@ -5238,7 +5266,9 @@ impl CombatWorld {
                 77 => {
                     // ECL_SPAWN_PREV_BULLET_PATTERN: re-fire `bulletProps`.
                     if let Some(props) = e.bullet_props {
-                        Self::emit_bullet_props(e, &props, player_x, player_y, rng, out);
+                        Self::emit_bullet_props(
+                            e, &props, player_x, player_y, rng, out, framerate_mul,
+                        );
                     }
                 }
                 103 => {
@@ -5792,6 +5822,7 @@ impl CombatWorld {
                         &mut out,
                         &boss_views,
                         player.is_bomb_in_use(),
+                        enemy_framerate_mul,
                     );
                 }
                 if let Some(mgr) = mgr {
@@ -5903,7 +5934,15 @@ impl CombatWorld {
                     e.shoot_timer += 1;
                     if e.shoot_timer >= e.shoot_interval {
                         if let Some(props) = e.bullet_props {
-                            Self::emit_bullet_props(e, &props, player.x, player.y, rng, &mut out);
+                            Self::emit_bullet_props(
+                                e,
+                                &props,
+                                player.x,
+                                player.y,
+                                rng,
+                                &mut out,
+                                enemy_framerate_mul,
+                            );
                         }
                         e.shoot_timer = 0;
                     }
@@ -6745,6 +6784,7 @@ impl CombatWorld {
         self.bullets.retain(|b| b.active);
 
         {
+            let laser_framerate_mul = self.effective_framerate_multiplier;
             let Self {
                 lasers,
                 rng,
@@ -6755,9 +6795,10 @@ impl CombatWorld {
                 if !l.active {
                     continue;
                 }
-                // `Laser::OnUpdate`: the beam's far end advances, and
-                // `startLength` keeps a maximum length by pushing the near end.
-                l.end_offset += l.speed;
+                // `Laser::OnUpdate`: the beam's far end advances by
+                // `effectiveFramerateMultiplier * speed`, and `startLength`
+                // keeps a maximum length by pushing the near end.
+                l.end_offset += l.speed * laser_framerate_mul;
                 if l.start_length > 0.0 && l.start_length < l.end_offset - l.start_offset {
                     l.start_offset = l.end_offset - l.start_length;
                 }
@@ -7434,31 +7475,92 @@ impl CombatWorld {
             }
         }
 
-        // Lasers (segmented glowing beams; the width follows the laser phase)
+        // `BulletManager::OnDraw` (`BulletManager.cpp:1307-1345`): laser beam
+        // VM0 from etama script 10..13 and additive orb cap VM1.
         for l in &self.lasers {
-            let w = l.effective_width().max(0.5);
-            let col = if l.state == LaserState::Active {
-                l.color
-            } else {
-                0x88ff_ccff
-            };
             let len = l.length();
             let (sine, cosine) = l.angle.sin_cos();
-            let steps = (len / 10.0).ceil().max(1.0) as usize;
-            for i in 0..steps {
-                let d = l.start_offset + i as f32 * 10.0;
-                if d >= l.end_offset {
-                    break;
+            let mid = (l.end_offset - l.start_offset) / 2.0 + l.start_offset;
+            let beam_x = cosine * mid + l.x;
+            let beam_y = sine * mid + l.y;
+            let beam_rot =
+                crate::core::zun_math::reduce_angle(std::f32::consts::FRAC_PI_2 + l.angle);
+            let (base_sprite, additive) = laser_beam_sprite(l.sprite);
+            let beam_sprite_id = base_sprite + l.sprite_offset;
+            let width = l.effective_width();
+            let beam_color = if l.flags & 1 != 0
+                && matches!(l.state, LaserState::Spawning | LaserState::Despawning)
+            {
+                let alpha = (l.timer as f32 * 255.0 / l.start_time.max(1) as f32)
+                    .clamp(0.0, 255.0) as u32;
+                alpha << 24
+            } else {
+                0xffff_ffff
+            };
+            let beam_size = anm_guard.as_ref().and_then(|anm| {
+                anm.get_entry_sprite("etama.anm", 0, beam_sprite_id)
+                    .map(|sp| (sp.width.max(1.0), sp.height.max(1.0)))
+            });
+            let drew_beam = anm_guard.as_ref().is_some_and(|anm| {
+                let (sw, sh) = beam_size.unwrap_or((16.0, 16.0));
+                anm.draw_entry_sprite(
+                    "etama.anm",
+                    0,
+                    beam_sprite_id,
+                    beam_x,
+                    beam_y,
+                    width / sw,
+                    len / sh,
+                    beam_rot,
+                    beam_color,
+                    additive,
+                )
+            });
+            if !drew_beam {
+                let w = width.max(0.5);
+                let steps = (len / 10.0).ceil().max(1.0) as usize;
+                for i in 0..steps {
+                    let d = l.start_offset + i as f32 * 10.0;
+                    if d >= l.end_offset {
+                        break;
+                    }
+                    let px = l.x + cosine * d;
+                    let py = l.y + sine * d;
+                    draw_solid_rect(px - w * 0.5, py - w * 0.5, w, w, l.color, true);
                 }
-                let px = l.x + cosine * d;
-                let py = l.y + sine * d;
-                draw_solid_rect(px - w * 0.5, py - w * 0.5, w, w, col, true);
             }
-            // Warning core while spawning (unless the ECL hid it).
-            if l.state == LaserState::Spawning && l.hide_warning == 0 {
-                let px = l.x + cosine * (l.start_offset + 8.0);
-                let py = l.y + sine * (l.start_offset + 8.0);
-                draw_solid_rect(px - 3.0, py - 3.0, 6.0, 6.0, 0xffff_ffff, true);
+            if (l.start_offset < 16.0 || l.speed == 0.0)
+                && (l.hide_warning == 0 || l.state != LaserState::Spawning)
+            {
+                let orb_offset = BULLET_SPRITE_OFFSET_16PX
+                    [l.sprite_offset.rem_euclid(16) as usize];
+                let orb_sprite = 146 + orb_offset;
+                let px = cosine * l.start_offset + l.x;
+                let py = sine * l.start_offset + l.y;
+                let mut scale =
+                    l.width / 10.0 * ((16.0 - l.start_offset) / 16.0);
+                if scale <= 0.0 {
+                    scale = l.width / 10.0;
+                }
+                let orb_color = (beam_color & 0x00ff_ffff) | 0xff00_0000;
+                let drew_orb = anm_guard.as_ref().is_some_and(|anm| {
+                    anm.draw_entry_sprite(
+                        "etama.anm",
+                        0,
+                        orb_sprite,
+                        px,
+                        py,
+                        scale,
+                        scale,
+                        0.0,
+                        orb_color,
+                        true,
+                    )
+                });
+                if !drew_orb {
+                    let w = scale * 10.0;
+                    draw_solid_rect(px - w * 0.5, py - w * 0.5, w, w, orb_color, true);
+                }
             }
         }
 
@@ -7584,7 +7686,20 @@ mod tests {
             &mut out,
             &[],
             false,
+        1.0,
         );
+    }
+
+    #[test]
+    fn laser_beam_script_sprite_and_blend_mapping_matches_etama() {
+        assert_eq!(laser_beam_sprite(0), (152, true));
+        assert_eq!(laser_beam_sprite(1), (48, true));
+        assert_eq!(laser_beam_sprite(2), (152, false));
+        assert_eq!(laser_beam_sprite(3), (48, false));
+        assert_eq!(BULLET_SPRITE_OFFSET_16PX[0], 0);
+        assert_eq!(BULLET_SPRITE_OFFSET_16PX[5], 2);
+        assert_eq!(BULLET_SPRITE_OFFSET_16PX[12], 4);
+        assert_eq!(BULLET_SPRITE_OFFSET_16PX[15], 0);
     }
 
     #[test]
@@ -7649,6 +7764,7 @@ mod tests {
             &mut out,
             &[],
             false,
+        1.0,
         );
         assert_eq!(
             e.vars_i[0], 7,
@@ -7671,6 +7787,7 @@ mod tests {
             &mut out,
             &[],
             false,
+        1.0,
         );
         assert_eq!(e.vars_i[0], 0);
     }
@@ -7813,6 +7930,7 @@ mod tests {
             &mut out,
             &[],
             false,
+        1.0,
         );
         out
     }
@@ -9900,6 +10018,8 @@ mod tests {
             flags: 0,
             hide_warning: 0,
             state: LaserState::Active,
+            sprite: 0,
+            sprite_offset: 0,
             color: 0xffff_ffff,
             grazed: false,
             active: true,
@@ -10407,6 +10527,7 @@ mod tests {
         };
         CombatWorld::run_enemy_ecl(
             &mut e, &ecl, "stg1enm.anm", None, 200.0, 350.0, &mut state, &mut rng, &mut out, &[], false,
+        1.0,
         );
         assert!(
             e.speed < 5.0,
@@ -10482,6 +10603,7 @@ mod tests {
             CombatWorld::run_enemy_ecl(
                 &mut e, &ecl, "stg1enm.anm", None, 200.0, 350.0, &mut state, &mut rng,
                 &mut out, &[], false,
+            1.0,
             );
         }
         assert!((e.vars_f[1] - 1.5).abs() < 1e-5, "opcode 5 must resolve 10005.0f");
@@ -10523,6 +10645,7 @@ mod tests {
         CombatWorld::run_enemy_ecl(
             &mut e, &ecl, "stg1enm.anm", None, 200.0, 350.0, &mut state, &mut rng, &mut out,
             &[], false,
+        1.0,
         );
         assert_eq!(e.vars_i[0].abs(), 5);
         assert!((e.vars_f[0].abs() - 0.25).abs() < 1e-6);
@@ -10565,6 +10688,7 @@ mod tests {
         let views = Vec::new();
         CombatWorld::run_enemy_ecl(
             &mut boss, &ecl, "stg1enm.anm", None, 200.0, 350.0, &mut state, &mut rng, &mut out, &views, false,
+        1.0,
         );
         assert_eq!(boss.hp, 10000);
         assert_eq!(boss.max_hp, 10000);
@@ -10748,6 +10872,7 @@ mod tests {
             &mut out,
             &[],
             false,
+        1.0,
         );
         assert_eq!(boss.hp, 1000);
         assert_eq!(boss.max_hp, 1000);
@@ -10921,6 +11046,8 @@ mod tests {
             flags: 0,
             hide_warning: 0,
             state: LaserState::Active,
+            sprite: 0,
+            sprite_offset: 0,
             color: 0xffff_ffff,
             grazed: false,
             active: true,
@@ -11040,6 +11167,8 @@ mod tests {
             flags: 4,
             hide_warning: 0,
             state: LaserState::Active,
+            sprite: 0,
+            sprite_offset: 0,
             color: 0xffff_ffff,
             grazed: false,
             active: true,
@@ -11148,6 +11277,8 @@ mod tests {
             flags: 0,
             hide_warning: 0,
             state: LaserState::Active,
+            sprite: 0,
+            sprite_offset: 0,
             color: 0xffff_ffff,
             grazed: false,
             active: true,
@@ -11215,6 +11346,64 @@ mod tests {
         world.update(&mut player, &mut state, false, false);
         assert!((world.enemies[0].angle - 1.0).abs() < 1e-4);
         assert!((world.enemies[0].speed - 1.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn bullet_spawn_and_laser_growth_scale_with_framerate_multiplier() {
+        let mut world = world_with_sub(vec![bullet_ins(
+            67,
+            0,
+            0,
+            1,
+            1,
+            2.0,
+            2.0,
+            0.0,
+            0.0,
+        )]);
+        let mut e = enemy_running(0);
+        e.x = PLAYFIELD_X + 100.0;
+        e.y = PLAYFIELD_Y + 100.0;
+        world.enemies.push(e);
+        world.effective_framerate_multiplier = 0.5;
+        let mut player = Player::new(ShotType::ReimuA);
+        player.player_state = PlayerState::Alive;
+        player.x = 1000.0;
+        player.y = 1000.0;
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(world.bullets.len(), 1);
+        let b = &world.bullets[0];
+        assert!(((b.vx * b.vx + b.vy * b.vy).sqrt() - 1.0).abs() < 1e-4);
+
+        let mut world = world_with_sub(vec![ins(
+            82,
+            0,
+            0,
+            &[
+                0x0000_0001,
+                0.0f32.to_bits() as i32,
+                4.0f32.to_bits() as i32,
+                0.0f32.to_bits() as i32,
+                100.0f32.to_bits() as i32,
+                0.0f32.to_bits() as i32,
+                8.0f32.to_bits() as i32,
+                10,
+                10,
+                10,
+                0,
+                10,
+                0,
+            ],
+        )]);
+        let mut e = enemy_running(0);
+        e.x = PLAYFIELD_X + 100.0;
+        e.y = PLAYFIELD_Y + 100.0;
+        world.enemies.push(e);
+        world.effective_framerate_multiplier = 0.5;
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(world.lasers.len(), 1);
+        assert!((world.lasers[0].end_offset - 102.0).abs() < 1e-3);
     }
 
     #[test]
@@ -11303,6 +11492,7 @@ mod tests {
             &mut out,
             &[],
             true,
+        1.0,
         );
         assert!(e.invisible_on_bomb);
         assert_eq!(e.spellcard_delay_timer, 1);
@@ -11320,6 +11510,7 @@ mod tests {
             &mut out,
             &[],
             false,
+        1.0,
         );
         assert!(e.invisible_on_bomb);
         assert_eq!(e.spellcard_delay_timer, 0);
@@ -11337,6 +11528,7 @@ mod tests {
             &mut out,
             &[],
             false,
+        1.0,
         );
         assert!(!e.invisible_on_bomb);
 
@@ -11357,6 +11549,7 @@ mod tests {
             &mut out,
             &[],
             true,
+        1.0,
         );
         assert!(!e.invisible_on_bomb);
     }
@@ -11424,6 +11617,7 @@ mod tests {
             &mut out,
             &[],
             false,
+        1.0,
         );
         assert_eq!(state.boss_life_markers, 5);
         assert_eq!(state.total_play_time, 1800);
