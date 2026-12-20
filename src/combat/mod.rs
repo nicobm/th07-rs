@@ -5187,6 +5187,19 @@ impl CombatWorld {
         }
         self.items.retain(|i| i.active);
 
+        if !self.stage_cleared && !dialogue_active && self.pending_msg.is_none() {
+            let timeline_done = self
+                .ecl
+                .as_ref()
+                .and_then(|ecl| ecl.timelines.first())
+                .is_some_and(|tl| !tl.is_empty() && self.timeline_idx >= tl.len());
+            if timeline_done && !self.enemies.iter().any(|e| e.active) {
+                self.cancel_all_bullets(state);
+                self.stage_cleared = true;
+                self.clear_timer = 150;
+            }
+        }
+
         if self.stage_cleared && self.clear_timer > 0 {
             self.clear_timer -= 1;
         }
@@ -6888,6 +6901,40 @@ mod tests {
         world.update(&mut player, &mut state, false, false);
         assert_eq!(world.enemies[0].vars_i[0], 0, "the ECL script must not run");
         assert_eq!(world.enemies[0].timer, 0, "the timer increment is undone");
+    }
+
+    #[test]
+    fn stage_clears_when_timeline_finishes_and_boss_exits() {
+        use crate::combat::ecl_parser::EclTimelineInstr;
+
+        let mut world = world_with_sub(vec![ins(1, 0, 0, &[])]);
+        if let Some(ecl) = world.ecl.as_mut() {
+            ecl.timelines.push(vec![EclTimelineInstr {
+                time: 0,
+                arg0: 0,
+                opcode: 12, // WAIT_FOR_BOSS(0)
+                size: 8,
+                args: vec![],
+            }]);
+        }
+
+        let mut boss = enemy_running(0);
+        boss.is_boss = true;
+        boss.boss_id = 0;
+        boss.hp = 500;
+        world.enemies.push(boss);
+
+        let mut player = Player::new(ShotType::ReimuA);
+        let mut state = GameState::default();
+
+        // Frame 0: boss exits via ECL_DELETE (opcode 1) without hp <= 0.
+        world.update(&mut player, &mut state, false, false);
+        assert!(world.enemies.is_empty());
+
+        // Frame 1: WAIT_FOR_BOSS advances past end of timeline, clearing the stage.
+        world.update(&mut player, &mut state, false, false);
+        assert!(world.stage_cleared);
+        assert_eq!(world.clear_timer, 149);
     }
 
     fn make_test_bullet(
