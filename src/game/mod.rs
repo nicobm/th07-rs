@@ -169,6 +169,10 @@ pub struct GameState {
     pub rank: i32,
     pub subrank: i32,
     pub practice: bool,
+    /// `g_GameManager.finished`: set when the final stage is cleared.
+    pub finished: bool,
+    /// `g_GameManager.totalPlayTime` (used by ResultScreen clear percent).
+    pub total_play_time: i32,
     pub stage_frame: i32,
     /// `g_Gui.bossLifeMarkers` (`ECL_SET_NUM_BOSS_LIFE_MARKERS`, 126).
     pub boss_life_markers: i32,
@@ -218,6 +222,8 @@ impl GameState {
             rank: initial_rank,
             subrank: 0,
             practice,
+            finished: false,
+            total_play_time: 0,
             stage_frame: 0,
             boss_life_markers: 0,
             power_item_count_for_score: 0,

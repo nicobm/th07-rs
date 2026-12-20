@@ -5,6 +5,7 @@
 pub mod end_script;
 pub mod ending;
 pub mod music_room;
+pub mod result_screen;
 pub mod score_file;
 
 use crate::anm::{draw_solid_rect, global_anm, AnmVm};
@@ -14,6 +15,7 @@ use crate::sound::{global_sound, sfx};
 use crate::ui::ascii_manager::{draw_text_centered, draw_text_shadow};
 pub use ending::EndingScreen;
 pub use music_room::TrackComment;
+pub use result_screen::{ResultScreen, ResultScreenAction};
 pub use score_file::ScoreData;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

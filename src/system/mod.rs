@@ -11,7 +11,9 @@ use crate::core::{button, Rng};
 use crate::game::{Difficulty, GameState, ShotType};
 use crate::player::{Player, Stage};
 use crate::replay::{ReplayController, Th07Config};
-use crate::screens::{EndingScreen, MainMenu, MenuAction, ScoreData};
+use crate::screens::{
+    EndingScreen, MainMenu, MenuAction, ResultScreen, ResultScreenAction, ScoreData,
+};
 use crate::sound::{global_sound, sfx};
 use crate::ui::ascii_manager::{draw_text_centered, PopupManager};
 use crate::ui::dialogue::DialogueVm;
@@ -30,6 +32,7 @@ pub enum SupervisorState {
     Paused,
     Ending,
     Retry,
+    Result,
     Exit,
 }
 
@@ -49,6 +52,7 @@ pub struct Supervisor {
     pub gui: GuiHud,
     pub pause_menu: PauseMenu,
     pub retry_menu: RetryMenu,
+    pub result_screen: ResultScreen,
     /// `g_GameManager.maxRetries` (`MainMenu.cpp:2555-2566`, 3/4/5).
     pub max_retries: i32,
     pub prev_input: u16,
@@ -83,6 +87,7 @@ impl Supervisor {
             gui: GuiHud::new(),
             pause_menu: PauseMenu::new(),
             retry_menu: RetryMenu::new(),
+            result_screen: ResultScreen::new(),
             max_retries: 3,
             prev_input: 0,
             prev_game_input: 0,
@@ -123,10 +128,16 @@ impl Supervisor {
         self.state = SupervisorState::MainMenu;
     }
 
-    fn enter_result_from_game(&mut self, difficulty: Difficulty) {
-        self.max_retries = self.scores.max_retries();
-        self.menu.enter_result_for(difficulty);
-        self.state = SupervisorState::MainMenu;
+    /// `Supervisor::curState = SUPERVISOR_STATE_RESULTSCREEN_FROM_GAME`:
+    /// `ResultScreen::RegisterChain(1)` enters name entry for normal runs or
+    /// the replay-save prompt for practice.
+    fn enter_result_screen(&mut self, practice: bool, finished: bool) {
+        if finished {
+            self.game.finished = true;
+        }
+        self.result_screen
+            .begin_from_game(practice, &self.game, &self.scores);
+        self.state = SupervisorState::Result;
     }
 
     /// `GameManager::AddedCallback`: Extra/Phantasm force 2 lives and Practice
@@ -188,18 +199,9 @@ impl Supervisor {
         }
     }
 
-    fn record_and_save_score(&mut self) {
-        if !self.game.practice && self.game.score > 0 {
-            self.scores.record_score(
-                self.game.score,
-                self.game.shot_type,
-                self.game.difficulty,
-                self.game.stage,
-                "PLAYER",
-            );
-            if let Some(score_path) = crate::assets::resolve_path("score.dat") {
-                let _ = self.scores.save_to_path(&score_path);
-            }
+    fn save_scores(&self) {
+        if let Some(score_path) = crate::assets::resolve_path("score.dat") {
+            let _ = self.scores.save_to_path(&score_path);
         }
     }
 
@@ -303,12 +305,22 @@ impl Supervisor {
         let next = self.game.stage + 1;
         if self.game.practice {
             self.replay.commit_active_recording(self.game.score);
-            self.enter_main_menu();
+            self.enter_result_screen(true, false);
             return;
         }
-        if next > 6 || self.game.stage >= 7 {
+        if self.game.stage >= 7 {
+            // Extra / Phantasm clears go straight to ResultScreen from game
+            // (`Gui.cpp:1049-1064`).
+            self.game.finished = true;
             self.replay.commit_active_recording(self.game.score);
-            self.record_and_save_score();
+            self.enter_result_screen(false, true);
+            return;
+        }
+        if next > 6 {
+            // Normal stage 6 clear: Ending first, then ResultScreen
+            // (`Gui.cpp:1066-1071`, `Ending.cpp:519`).
+            self.game.finished = true;
+            self.replay.commit_active_recording(self.game.score);
             self.ending.enter_for_shot(self.game.shot_type);
             self.state = SupervisorState::Ending;
             return;
@@ -378,6 +390,7 @@ impl Supervisor {
                         snd.play_sfx(sfx::PAUSED);
                     }
                 } else {
+                    self.game.total_play_time = self.game.total_play_time.saturating_add(1);
                     if let Ok(anm) = crate::anm::global_anm().lock() {
                         self.gui.tick_ascii_vms(&anm);
                     }
@@ -546,7 +559,8 @@ impl Supervisor {
             SupervisorState::Ending => {
                 self.ending.update(input, self.prev_input);
                 if self.ending.finished {
-                    self.enter_main_menu();
+                    self.replay.commit_active_recording(self.game.score);
+                    self.enter_result_screen(false, true);
                 }
             }
             SupervisorState::Paused => {
@@ -604,11 +618,38 @@ impl Supervisor {
                     }
                     RetryMenuOutcome::ResultFromGame => {
                         self.replay.commit_active_recording(self.game.score);
-                        self.record_and_save_score();
-                        let difficulty = self.game.difficulty;
-                        self.enter_result_from_game(difficulty);
+                        let practice = self.game.practice;
+                        self.enter_result_screen(practice, false);
                     }
                     RetryMenuOutcome::ReplayEnd => {
+                        self.replay.stop();
+                        self.enter_main_menu();
+                    }
+                }
+            }
+            SupervisorState::Result => {
+                let action = self.result_screen.update(
+                    input,
+                    self.prev_input,
+                    &mut self.game,
+                    &mut self.scores,
+                    self.config.slow_mode != 0,
+                );
+                match action {
+                    ResultScreenAction::None => {}
+                    ResultScreenAction::SaveReplay { slot, name, date } => {
+                        if let Some(replay_dir) = crate::assets::resolve_path("replay") {
+                            let _ = self.replay.save_to_slot(
+                                &replay_dir,
+                                slot,
+                                &name,
+                                self.game.score,
+                                &date,
+                            );
+                        }
+                    }
+                    ResultScreenAction::ExitToMainMenu => {
+                        self.save_scores();
                         self.replay.stop();
                         self.enter_main_menu();
                     }
@@ -627,6 +668,9 @@ impl Supervisor {
             }
             SupervisorState::Ending => {
                 self.ending.draw(&self.game);
+            }
+            SupervisorState::Result => {
+                self.result_screen.draw(&self.game, &self.scores);
             }
             SupervisorState::InGame | SupervisorState::Paused | SupervisorState::Retry => {
                 if let Some(st) = &self.stage {
@@ -852,8 +896,11 @@ mod tests {
         practice.state = SupervisorState::Retry;
         practice.retry_menu.begin();
         practice.tick(0);
-        assert_eq!(practice.state, SupervisorState::MainMenu);
-        assert_eq!(practice.menu.page, crate::screens::MenuPage::Result);
+        assert_eq!(practice.state, SupervisorState::Result);
+        assert_eq!(
+            practice.result_screen.state,
+            crate::screens::result_screen::RESULT_STATE_REPLAY_SAVE_PROMPT
+        );
         assert_eq!(practice.game.num_retries, 0);
     }
 

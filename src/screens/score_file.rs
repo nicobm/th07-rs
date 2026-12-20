@@ -18,7 +18,7 @@ use crate::pbg4::lzss;
 pub const SCORE_MAGIC: [u8; 4] = *b"TH7K";
 pub const SPELLCARD_COUNT: usize = 141;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct HighScoreEntry {
     pub score: u64,
     pub shot_type: u8,
@@ -26,6 +26,11 @@ pub struct HighScoreEntry {
     pub stage: u8,
     pub name: String,
     pub date: String,
+    /// `Hscr.slowRatePercent` (offset 0x10) and `Hscr.numRetries` (offset 0x26).
+    pub slow_rate_percent: f32,
+    pub num_retries: i8,
+    /// Runtime-only flag (`Hscr.isPlayerScore` is written as 0 by `WriteScore`).
+    pub is_player_score: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -45,6 +50,9 @@ pub struct ScoreData {
     /// `Plst.gameHours` (`ResultScreen.hpp:304`), used by `MainMenu.cpp:2555`
     /// to choose `maxRetries` (3 / 4 / 5).
     pub game_hours: u32,
+    /// `Lsnm` record (`ResultScreen.hpp:311-315`): last entered player name.
+    pub player_name: String,
+    pub has_player_name: bool,
     pub extra_unlocked: bool,
     pub phantasm_unlocked: bool,
 }
@@ -61,6 +69,9 @@ impl Default for ScoreData {
                     stage: if diff >= 4 { 7 } else { (6 - rank.min(5)) as u8 },
                     name: "ZUN".to_owned(),
                     date: "03/08/17".to_owned(),
+                    slow_rate_percent: 0.0,
+                    num_retries: 0,
+                    is_player_score: false,
                 });
             }
         }
@@ -70,6 +81,8 @@ impl Default for ScoreData {
             total_play_seconds: 0,
             total_runs: 0,
             game_hours: 0,
+            player_name: String::new(),
+            has_player_name: false,
             extra_unlocked: true,
             phantasm_unlocked: true,
         }
@@ -95,6 +108,25 @@ pub const DIFFICULTY_NAME_TABLE: [&str; 6] = [
     "     Extra",
     "  Phantasm",
 ];
+
+/// Current local-independent `MM/DD` date (`ResultScreen::GetDate`).
+#[must_use]
+pub fn current_mmdd() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let days = (secs / 86_400) as i64;
+    // Howard Hinnant's civil_from_days (UTC; sufficient for the date label).
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    format!("{m:02}/{d:02}")
+}
 
 /// Exact port of the `score.dat` outer obfuscation decoder in
 /// `ResultScreen.cpp:148-160`. Returns the 16-bit additive checksum of bytes
@@ -188,19 +220,27 @@ impl ScoreData {
             }
             let chunk = &plain[pos..pos + size];
             match tag {
-                b"HSCR" if size >= 36 => {
+                b"HSCR" if size >= 40 => {
                     if !parsed_any {
                         data.high_scores.clear();
                         parsed_any = true;
                     }
+                    // `Hscr` (`ResultScreen.hpp:254-266`): score at 0x0c,
+                    // slowRatePercent at 0x10, character/difficulty/stage at
+                    // 0x14..0x16, name[9] at 0x17..0x20, date[6] at 0x20..0x26,
+                    // numRetries (i8) at 0x26.
                     let score = u32::from_le_bytes([chunk[12], chunk[13], chunk[14], chunk[15]]) as u64 * 10;
-                    let shot_type = chunk[16];
-                    let difficulty = chunk[17];
-                    let stage = chunk[18];
-                    let name_end = chunk[19..28].iter().position(|&b| b == 0).unwrap_or(9);
-                    let name = String::from_utf8_lossy(&chunk[19..19 + name_end]).into_owned();
-                    let date_end = chunk[28..36].iter().position(|&b| b == 0).unwrap_or(8);
-                    let date = String::from_utf8_lossy(&chunk[28..28 + date_end]).into_owned();
+                    let slow_rate_percent =
+                        f32::from_le_bytes([chunk[16], chunk[17], chunk[18], chunk[19]]);
+                    let shot_type = chunk[20];
+                    let difficulty = chunk[21];
+                    let stage = chunk[22];
+                    let name_end = chunk[23..32].iter().position(|&b| b == 0).unwrap_or(9);
+                    let name = String::from_utf8_lossy(&chunk[23..23 + name_end])
+                        .trim_end()
+                        .to_owned();
+                    let date_end = chunk[32..38].iter().position(|&b| b == 0).unwrap_or(6);
+                    let date = String::from_utf8_lossy(&chunk[32..32 + date_end]).into_owned();
                     data.high_scores.push(HighScoreEntry {
                         score,
                         shot_type,
@@ -208,7 +248,18 @@ impl ScoreData {
                         stage,
                         name,
                         date,
+                        slow_rate_percent,
+                        num_retries: chunk[38] as i8,
+                        is_player_score: false,
                     });
+                }
+                b"LSNM" if size >= 24 => {
+                    let end = chunk[12..24].iter().position(|&b| b == 0).unwrap_or(12);
+                    let name = String::from_utf8_lossy(&chunk[12..12 + end])
+                        .trim_end_matches(' ')
+                        .to_owned();
+                    data.player_name = name;
+                    data.has_player_name = true;
                 }
                 b"CATK" if size >= 76 => {
                     let id = u16::from_le_bytes([chunk[12], chunk[13]]);
@@ -255,17 +306,71 @@ impl ScoreData {
         stage: i32,
         name: &str,
     ) {
+        let _ = self.insert_result_score(
+            score,
+            shot_type,
+            difficulty,
+            stage,
+            false,
+            name,
+            100.0,
+            0,
+        );
+    }
+
+    /// `ResultScreen::HandleResultKeyboard` score insertion (`LinkScore`):
+    /// returns the number of existing entries in the same difficulty/shot
+    /// table with a strictly higher score (rank >= 10 skips name entry).
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_result_score(
+        &mut self,
+        score: u64,
+        shot_type: ShotType,
+        difficulty: Difficulty,
+        stage: i32,
+        finished: bool,
+        name: &str,
+        slow_rate_percent: f32,
+        num_retries: i8,
+    ) -> i32 {
+        let rank = self
+            .high_scores
+            .iter()
+            .filter(|e| {
+                e.difficulty == difficulty as u8
+                    && e.shot_type == shot_type as u8
+                    && e.score > score
+            })
+            .count() as i32;
         self.total_runs += 1;
+        let mut stored_name: String = name.chars().take(8).collect();
+        while stored_name.chars().count() < 8 {
+            stored_name.push(' ');
+        }
         self.high_scores.push(HighScoreEntry {
             score,
             shot_type: shot_type as u8,
             difficulty: difficulty as u8,
-            stage: stage.clamp(1, 8) as u8,
-            name: name.chars().take(8).collect(),
-            date: "26/12/11".to_owned(),
+            stage: if finished {
+                99
+            } else {
+                stage.clamp(1, 8) as u8
+            },
+            name: stored_name,
+            date: current_mmdd(),
+            slow_rate_percent,
+            num_retries,
+            is_player_score: true,
         });
         self.sort_scores();
-        self.high_scores.truncate(60);
+        // Keep memory bounded while preserving 10 entries per table.
+        self.high_scores.truncate(360);
+        rank
+    }
+
+    pub fn set_player_name(&mut self, name: &str) {
+        self.player_name = name.chars().take(8).collect();
+        self.has_player_name = true;
     }
 
     pub fn record_spellcard(&mut self, id: u16, name: &str, captured: bool) {
@@ -293,19 +398,32 @@ impl ScoreData {
             chunk[0..4].copy_from_slice(b"HSCR");
             chunk[4..6].copy_from_slice(&40u16.to_le_bytes());
             chunk[6..8].copy_from_slice(&40u16.to_le_bytes());
+            chunk[8] = 1;
             let sc = (hs.score / 10).min(u32::MAX as u64) as u32;
             chunk[12..16].copy_from_slice(&sc.to_le_bytes());
-            chunk[16] = hs.shot_type;
-            chunk[17] = hs.difficulty;
-            chunk[18] = hs.stage;
+            chunk[16..20].copy_from_slice(&hs.slow_rate_percent.to_le_bytes());
+            chunk[20] = hs.shot_type;
+            chunk[21] = hs.difficulty;
+            chunk[22] = hs.stage;
             let nb = hs.name.as_bytes();
             let nlen = nb.len().min(8);
-            chunk[19..19 + nlen].copy_from_slice(&nb[..nlen]);
+            chunk[23..23 + nlen].copy_from_slice(&nb[..nlen]);
             let db = hs.date.as_bytes();
-            let dlen = db.len().min(8);
-            chunk[28..28 + dlen].copy_from_slice(&db[..dlen]);
+            let dlen = db.len().min(5);
+            chunk[32..32 + dlen].copy_from_slice(&db[..dlen]);
+            chunk[38] = hs.num_retries as u8;
             plain.extend_from_slice(&chunk);
         }
+
+        let mut lsnm = [0u8; 24];
+        lsnm[0..4].copy_from_slice(b"LSNM");
+        lsnm[4..6].copy_from_slice(&24u16.to_le_bytes());
+        lsnm[6..8].copy_from_slice(&24u16.to_le_bytes());
+        lsnm[8] = 1;
+        let pnb = self.player_name.as_bytes();
+        let pnlen = pnb.len().min(12);
+        lsnm[12..12 + pnlen].copy_from_slice(&pnb[..pnlen]);
+        plain.extend_from_slice(&lsnm);
 
         let mut plst = [0u8; 32];
         plst[0..4].copy_from_slice(b"PLST");
@@ -359,6 +477,15 @@ impl ScoreData {
             .take(10)
             .collect()
     }
+
+    #[must_use]
+    pub fn top_for(&self, diff: Difficulty, shot_type: ShotType) -> Vec<&HighScoreEntry> {
+        self.high_scores
+            .iter()
+            .filter(|e| e.difficulty == diff as u8 && e.shot_type == shot_type as u8)
+            .take(10)
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -388,6 +515,45 @@ mod tests {
         let bytes = hours.to_bytes();
         let loaded = ScoreData::parse(&bytes).expect("valid TH7K score data");
         assert_eq!(loaded.game_hours, 14);
+    }
+
+    #[test]
+    fn hscr_and_lsnm_use_official_result_screen_layout() {
+        let mut sc = ScoreData::default();
+        sc.set_player_name("NICO");
+        let rank = sc.insert_result_score(
+            12_340_000,
+            ShotType::ReimuA,
+            Difficulty::Normal,
+            3,
+            false,
+            "NICO",
+            98.5,
+            2,
+        );
+        assert!(rank >= 0);
+        let entry = sc
+            .top_for(Difficulty::Normal, ShotType::ReimuA)
+            .into_iter()
+            .find(|e| e.is_player_score)
+            .expect("inserted score");
+        assert_eq!(entry.score, 12_340_000);
+        assert_eq!(entry.num_retries, 2);
+        assert!((entry.slow_rate_percent - 98.5).abs() < 1e-4);
+        assert_eq!(entry.name, "NICO    ");
+        let bytes = sc.to_bytes();
+        let loaded = ScoreData::parse(&bytes).expect("valid score data");
+        assert_eq!(loaded.player_name, "NICO");
+        assert!(loaded.has_player_name);
+        let loaded_entry = loaded
+            .top_for(Difficulty::Normal, ShotType::ReimuA)
+            .into_iter()
+            .find(|e| e.name == "NICO")
+            .expect("loaded NICO");
+        assert_eq!(loaded_entry.score, 12_340_000);
+        assert_eq!(loaded_entry.stage, 3);
+        assert_eq!(loaded_entry.num_retries, 2);
+        assert!((loaded_entry.slow_rate_percent - 98.5).abs() < 1e-4);
     }
 
     #[test]

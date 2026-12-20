@@ -224,6 +224,64 @@ impl ReplayController {
         Ok(chosen)
     }
 
+    /// `ReplayManager::SaveReplay(filename, replayName)` + `ResultScreen`
+    /// 15-slot replay save prompt: writes slot `slot_idx` (`0..14` →
+    /// `replay/th7_01.rpy..th7_15.rpy`), embedding the entered name/date and
+    /// the current score, then stops the recording chain.
+    pub fn save_to_slot(
+        &mut self,
+        replay_dir: &Path,
+        slot_idx: usize,
+        name: &str,
+        current_score: u64,
+        date: &str,
+    ) -> Result<PathBuf, String> {
+        if self.mode != ReplayMode::Recording {
+            return Err("replay is not recording".to_owned());
+        }
+        self.commit_active_recording(current_score);
+        if self.bundle.stages.iter().all(Option::is_none) {
+            return Err("no recorded replay frames to save".to_owned());
+        }
+        std::fs::create_dir_all(replay_dir)
+            .map_err(|e| format!("create {}: {e}", replay_dir.display()))?;
+        let slot = slot_idx.min(14) + 1;
+        let path = replay_dir.join(format!("th7_{slot:02}.rpy"));
+
+        let mut name_bytes = [0u8; 12];
+        let nb = name.as_bytes();
+        let nlen = nb.len().min(11);
+        name_bytes[..nlen].copy_from_slice(&nb[..nlen]);
+        self.bundle.data.name = name_bytes;
+
+        let mut date_bytes = [0u8; 6];
+        let db = date.as_bytes();
+        let dlen = db.len().min(5);
+        date_bytes[..dlen].copy_from_slice(&db[..dlen]);
+        self.bundle.data.date = date_bytes;
+
+        self.bundle.data.score = current_score.min(i32::MAX as u64) as i32;
+        self.bundle.data.magic30 = 30;
+        if self.bundle.data.slowdown_rate <= 0.0 {
+            self.bundle.data.slowdown_rate = 100.0;
+        }
+        self.bundle.data.slowdown_rate2 = self.bundle.data.slowdown_rate + 1.12;
+        self.bundle.data.slowdown_rate3 = self.bundle.data.slowdown_rate + 2.34;
+        let seed = current_score ^ u64::from(nb.first().copied().unwrap_or(0));
+        self.bundle.header.key = 64 + (seed % 128) as u8;
+        self.bundle.data.rng_value3 = (seed >> 8) as u8;
+        self.bundle.header.rng_value1 = (seed >> 16) as u8;
+
+        let bytes = serialize_replay(&self.bundle);
+        std::fs::write(&path, &bytes)
+            .map_err(|e| format!("write {}: {e}", path.display()))?;
+        if let Some(file_name) = path.file_name().and_then(|n| n.to_str()) {
+            self.last_saved_file = Some(file_name.to_owned());
+        }
+        self.stop();
+        Ok(path)
+    }
+
     /// Parses a `T7RP` replay byte buffer and positions playback on its first
     /// recorded stage, returning `(difficulty, shot_type, stage_num)`.
     pub fn load_for_playback(&mut self, bytes: &[u8]) -> Result<(Difficulty, ShotType, i32), String> {

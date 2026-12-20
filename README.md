@@ -56,6 +56,7 @@ It preserves:
 | Asset & binary parsers | `Th07.dat` PBG4 archive, LZSS codec, `.anm` v2, `.std`, `.ecl`, `.msg`, `thbgm.fmt` | Complete |
 | ANM v2 script VM | Full opcode set: sprite / transform / colour / UV-scroll, `ANM_JUMP` & `ANM_DEC_JUMP` with real byte offsets + script time, `ANM_WAIT`, all five interpolation channels (pos / colour / alpha / rotation / scale with `ANM_EASE_*`), int/float arithmetic & RNG (`10000..=10009` var banks), conditional jumps (67–78), blend/z-write/camera-mode flags, `ANM_STOP` (freezes, keeps velocities, revivable) vs `ANM_EXIT` (terminal), and interrupt labels (`ANM_INTERRUPT_LABEL` 21 + `0xffffffff` default) driven by `ECL_SET_PRIMARY_VM_INTERRUPT`/`ECL_SET_VM_INTERRUPT` (128/129) | Complete |
 | Menus & UI screens | Title, Extra, Phantasm, Practice, Replay, Result, 20-track Music Room, and Options (with live Key Config rebinding) | Complete |
+| Result screen from game (`ResultScreen`) | Name entry alphabet grid (cursor/backspace/scroll navigation, 30-frame guard, char 94 space / 95 confirm), HSCR score insertion with 10th-place cutoff, official `Hscr`/`Lsnm` `score.dat` layout, final stats (score/difficulty/clear % from `totalPlayTime`/retries/deaths/bombs/spellcards/slowdown), Practice skip to replay prompt, `REPLAY_SAVE_PROMPT`/`CANNOT_SAVE`/15-slot select, overwrite confirm, replay-name grid/save, `EXITING` 60-frame return, and score.dat write on exit | Complete (from-game flow; title-menu score/spellcard pages remain in `MainMenu`) |
 | Score popups (`AsciiManager`) | Exact `CreatePopup1`/`CreatePopup2` ring pools (720 + 3 slots, arcade-region offset), pause-safe `0.5 * framerateMultiplier` drift, 60-frame expiry, distance-based alpha, digit fade sprites (52/56), and gameplay popups for every item pickup, enemy-clear projectile/trail, point-bullet and cherry/star score path | Complete |
 | `.std` 3D stage backdrop | Position keyframes, `STD_JUMP` (instruction index + time), camera pos / look-at / up / fov interpolation with `StageEaseMode`, tangent/bezier camera channels (14–28, `InterpCubic`), `STD_BG_SCRIPT1/2` (29/30) background VMs drawn through `stg{N}bg.anm` scripts `0x300+n`, `STD_HALT` + `ECL_SET_SCRIPT_WAIT_TIME`, fog | Complete |
 | Lasers | `ECL_SPAWN_LASER_PATTERN_FIXED`/`_MOVING` (82/83) with full `EnemyLaserShooter` layout, three-phase state machine (`spawning` warning ramp → `active` → `despawning` shrink, `flags & 1` alpha fade), `speed1` beam growth with `startLength` clamping, hitbox window, and control opcodes (`84`–`87`, `89`, `152`, `156`–`158`) routed through stable laser IDs | Complete (fixed/moving beams) |
@@ -265,7 +266,7 @@ Safety and code-quality guarantees enforced across the crate (`Cargo.toml`, `src
 cargo clippy --all-targets -- -D warnings
 cargo clippy --no-default-features --all-targets -- -D warnings
 cargo audit
-cargo test                 # 227 unit tests + 5 byte-exact tests
+cargo test                 # 230 unit tests + 5 byte-exact tests
 cargo build --examples     # helper utilities in tools/
 ```
 
