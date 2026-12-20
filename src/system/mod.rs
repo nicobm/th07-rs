@@ -90,13 +90,11 @@ impl Supervisor {
 
     pub fn init(&mut self) {
         // Load persistent `Th07.cfg` (56 bytes) if present
-        if let Some(cfg_path) = crate::assets::resolve_path("Th07.cfg") {
-            if let Ok(bytes) = std::fs::read(&cfg_path) {
-                if let Ok(cfg) = Th07Config::from_bytes(&bytes) {
+        if let Some(cfg_path) = crate::assets::resolve_path("Th07.cfg")
+            && let Ok(bytes) = std::fs::read(&cfg_path)
+                && let Ok(cfg) = Th07Config::from_bytes(&bytes) {
                     self.config = cfg;
                 }
-            }
-        }
         if let Some(score_path) = crate::assets::resolve_path("score.dat") {
             self.scores = ScoreData::load_from_path(&score_path);
         }
@@ -387,11 +385,10 @@ impl Supervisor {
                         cherry: self.game.cherry,
                         cherry_max: self.game.cherry_max,
                     };
-                    if let Ok(anm) = crate::anm::global_anm().lock() {
-                        if let Ok(mut fx) = crate::effect::global_effects().lock() {
+                    if let Ok(anm) = crate::anm::global_anm().lock()
+                        && let Ok(mut fx) = crate::effect::global_effects().lock() {
                             fx.update(&anm, &fx_ctx);
                         }
-                    }
                     let mut game_over = false;
                     let mut stage_done = false;
                     let mut popup_requests = Vec::new();
@@ -567,11 +564,9 @@ impl Supervisor {
                     // spellcard transition square / background VMs.
                     if crate::player::stage::spellcard_state()
                         <= crate::player::stage::SPELLCARD_STATE_STARTING
-                    {
-                        if let Ok(fx) = crate::effect::global_effects().lock() {
+                        && let Ok(fx) = crate::effect::global_effects().lock() {
                             fx.draw_layer1(&anm);
                         }
-                    }
                     crate::player::stage::draw_spellcard_phase(&anm);
                     if let Ok(fx) = crate::effect::global_effects().lock() {
                         fx.draw(&anm);
@@ -693,6 +688,13 @@ impl Supervisor {
 /// Runs the native Wayland + Vulkan/GL 60 FPS game loop.
 #[cfg(feature = "vulkan")]
 pub fn run_game_loop() -> Result<(), String> {
+    if let Some(status) = crate::platform::reexec_with_csd_fontconfig(WINDOW_TITLE) {
+        return if status.success() {
+            Ok(())
+        } else {
+            Err(format!("child process exited with {status}"))
+        };
+    }
     crate::platform::init(1024, 768, WINDOW_TITLE)?;
     let mut supervisor = Supervisor::new();
     supervisor.init();

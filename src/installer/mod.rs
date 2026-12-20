@@ -1024,14 +1024,13 @@ pub fn install_from_source(source: &Path) -> Result<(), String> {
     println!("  Assets:   {}", paths.data_dir.display());
     println!("  Icon:     {}", paths.icon_path.display());
     println!("  Desktop:  {}", paths.desktop_path.display());
-    if let Some(bin_dir) = paths.bin_path.parent() {
-        if !dir_in_path(bin_dir) {
+    if let Some(bin_dir) = paths.bin_path.parent()
+        && !dir_in_path(bin_dir) {
             println!(
                 "  Note:     {} is not in PATH; run directly or add it to PATH.",
                 bin_dir.display()
             );
         }
-    }
     println!(
         "\nLaunch from your application menu or run:\n  {}",
         paths.bin_path.display()

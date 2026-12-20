@@ -318,11 +318,10 @@ impl Player {
 
     /// `Player::BreakBorder` (`Player.cpp:2130-2185`).
     pub fn break_border(&mut self, state: &mut GameState, manual_bomb: bool) {
-        if let Some(slot) = self.border_effect.take() {
-            if let Ok(mut fx) = crate::effect::global_effects().lock() {
+        if let Some(slot) = self.border_effect.take()
+            && let Ok(mut fx) = crate::effect::global_effects().lock() {
                 fx.clear_effect(slot);
             }
-        }
         self.border_state = BorderState::None;
         self.border_timer = 0;
         self.player_state = PlayerState::Invulnerable;
@@ -341,16 +340,14 @@ impl Player {
 
     /// `Player::ActivateBorder` (`Player.cpp:2078-2128`).
     fn activate_border(&mut self, state: &mut GameState) {
-        if let Some(slot) = self.border_effect.take() {
-            if let Ok(mut fx) = crate::effect::global_effects().lock() {
+        if let Some(slot) = self.border_effect.take()
+            && let Ok(mut fx) = crate::effect::global_effects().lock() {
                 fx.clear_effect(slot);
             }
-        }
-        if let Some(slot) = self.effect.take() {
-            if let Ok(mut fx) = crate::effect::global_effects().lock() {
+        if let Some(slot) = self.effect.take()
+            && let Ok(mut fx) = crate::effect::global_effects().lock() {
                 fx.clear_effect(slot);
             }
-        }
         self.border_state = BorderState::Active;
         self.player_state = PlayerState::Border;
         self.border_timer = state.border_timer.max(1);
@@ -375,8 +372,8 @@ impl Player {
                 &ctx,
                 guard.as_deref(),
             );
-            if let Some(slot) = slot {
-                if let Some(effect) = fx.effect_mut(slot) {
+            if let Some(slot) = slot
+                && let Some(effect) = fx.effect_mut(slot) {
                     let vm = &mut effect.vm;
                     vm.interp_start[4] = 0;
                     vm.interp_end[4] = self.invuln_timer;
@@ -386,7 +383,6 @@ impl Player {
                     vm.vars_i[0] = self.invuln_timer;
                     vm.angle_vel[2] *= -1.0;
                 }
-            }
             slot
         } else {
             None
@@ -425,11 +421,10 @@ impl Player {
         self.border_state = BorderState::None;
         self.border_timer = 0;
         state.border_timer = 0;
-        if let Some(slot) = self.border_effect.take() {
-            if let Ok(mut fx) = crate::effect::global_effects().lock() {
+        if let Some(slot) = self.border_effect.take()
+            && let Ok(mut fx) = crate::effect::global_effects().lock() {
                 fx.clear_effect(slot);
             }
-        }
     }
 
     fn sync_border_state(&mut self, state: &mut GameState) {
@@ -723,16 +718,14 @@ impl Player {
             self.bullet_grace_period -= 1;
             self.pending_clear_bullets = true;
         }
-        if self.player_state == PlayerState::Invulnerable {
-            if let Some(slot) = self.effect {
-                if let Ok(mut fx) = crate::effect::global_effects().lock() {
+        if self.player_state == PlayerState::Invulnerable
+            && let Some(slot) = self.effect
+                && let Ok(mut fx) = crate::effect::global_effects().lock() {
                     fx.set_effect_pos(
                         slot,
                         [self.x - PLAYFIELD_X, self.y - PLAYFIELD_Y, 0.0],
                     );
                 }
-            }
-        }
         match self.player_state {
             PlayerState::Invulnerable => {
                 self.invuln_timer -= 1;
@@ -753,14 +746,13 @@ impl Player {
                 let total = self.border_timer.max(1);
                 state.cherry_plus =
                     (self.invuln_timer.max(0).saturating_mul(50_000)) / total;
-                if let Some(slot) = self.border_effect {
-                    if let Ok(mut fx) = crate::effect::global_effects().lock() {
+                if let Some(slot) = self.border_effect
+                    && let Ok(mut fx) = crate::effect::global_effects().lock() {
                         fx.set_effect_pos(
                             slot,
                             [self.x - PLAYFIELD_X, self.y - PLAYFIELD_Y, 0.0],
                         );
                     }
-                }
                 self.invuln_timer -= 1;
                 state.border_timer = self.invuln_timer.max(0);
                 if self.invuln_timer <= 0 {
@@ -853,13 +845,11 @@ impl Player {
     }
 
     fn interrupt_focus_effect(&mut self) {
-        if let Some(slot) = self.focus_effect.take() {
-            if let Ok(mut fx) = crate::effect::global_effects().lock() {
-                if let Some(effect) = fx.effect_mut(slot) {
+        if let Some(slot) = self.focus_effect.take()
+            && let Ok(mut fx) = crate::effect::global_effects().lock()
+                && let Some(effect) = fx.effect_mut(slot) {
                     effect.vm.pending_interrupt = 1;
                 }
-            }
-        }
     }
 
     fn set_player_anim_script(&mut self, script_id: u32) {
@@ -1117,11 +1107,10 @@ impl Player {
         }
 
         // `BombData::Bomb*Draw`: per-shot bomb projectile VMs.
-        if let Some(bomb) = &self.active_bomb {
-            if let Some(anm) = anm_guard.as_ref() {
+        if let Some(bomb) = &self.active_bomb
+            && let Some(anm) = anm_guard.as_ref() {
                 bomb.draw(self, anm);
             }
-        }
 
         // Player sprite VM (`playerSprite` scripts 0..4).
         {

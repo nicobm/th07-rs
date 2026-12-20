@@ -173,8 +173,8 @@ impl AnmVm {
         if self.finished {
             return;
         }
-        if let Some(anm) = mgr.get(&self.anm_key) {
-            if let Some(instrs) = anm.scripts.get(&self.script_id) {
+        if let Some(anm) = mgr.get(&self.anm_key)
+            && let Some(instrs) = anm.scripts.get(&self.script_id) {
                 let sprite_base = anm
                     .script_sprite_offsets
                     .get(&self.script_id)
@@ -585,7 +585,6 @@ impl AnmVm {
                     self.pc += 1;
                 }
             }
-        }
         // `stop:` label order from `AnmManager::ExecuteScript`: angular
         // velocity, interpolations, scale growth, UV scroll, then the clock.
         for i in 0..3 {
@@ -985,12 +984,12 @@ impl AnmManager {
     }
 
     fn upload_gpu_texture(&mut self, tex_id: i32, td: &AnmTextureData) {
-        let gen = self.texture_generations.entry(tex_id).or_insert(0);
-        *gen += 1;
+        let generation = self.texture_generations.entry(tex_id).or_insert(0);
+        *generation += 1;
         #[cfg(feature = "vulkan")]
         crate::platform::sync_texture(
             crate::platform::TextureKey::Anm(tex_id),
-            *gen,
+            *generation,
             td.width,
             td.height,
             &td.rgba,

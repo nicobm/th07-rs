@@ -78,8 +78,8 @@ pub fn draw_text(text: &str, x: f32, y: f32, scale: f32, color: u32) {
     let sp_scale = glyph_size / 16.0;
     let half_h = 3.5 * scale;
 
-    if let Ok(anm) = global_anm().lock() {
-        if anm.get_entry_sprite("ascii.anm", 0, 32).is_some() {
+    if let Ok(anm) = global_anm().lock()
+        && anm.get_entry_sprite("ascii.anm", 0, 32).is_some() {
             let mut cx = x;
             for ch in text.chars() {
                 if ch == ' ' {
@@ -105,7 +105,6 @@ pub fn draw_text(text: &str, x: f32, y: f32, scale: f32, color: u32) {
             }
             return;
         }
-    }
 
     let mut cx = x;
     for ch in text.chars() {

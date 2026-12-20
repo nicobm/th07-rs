@@ -80,7 +80,7 @@ It preserves:
 
 ## 2. Technologies Used
 
-- **Language:** 100% pure Rust (Edition 2021), including all developer and verification tools in [`tools/`](tools/).
+- **Language:** 100% pure Rust (Edition 2024), including all developer and verification tools in [`tools/`](tools/).
 - **Windowing & Input:** `winit` (Wayland-only via `wayland-dlopen` and `wayland-csd-adwaita`, with automatic CJK+Latin font selection for GNOME/Adwaita client-side window titles).
 - **Graphics:** `wgpu` defaulting to Vulkan (`wgpu::Backends::VULKAN`) with automatic fallback to OpenGL / Mesa Zink (`wgpu::Backends::GL`).
 - **Audio:** Non-blocking **100% pure-Rust** stereo mixer backed by [`oxisound`](https://crates.io/crates/oxisound) (`oxisound-pulse`), speaking the native PulseAudio/PipeWire IPC protocol directly over Unix sockets with zero C audio libraries (`no alsa-lib`, `no libpulse`, `no cpal`), streaming lossless 20-track PCM BGM from `Thbgm.dat` (with exact `thbgm.fmt` loop points) and polyphonic `se_*.wav` sound effects from `Th07.dat`.

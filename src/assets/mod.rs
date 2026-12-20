@@ -88,11 +88,10 @@ impl AssetIndex {
         if let Some(found) = self.loose_files.get(&clean.to_ascii_lowercase()) {
             return found.clone();
         }
-        if let Some(dat) = &self.th07_dat {
-            if let Some(parent) = dat.parent() {
+        if let Some(dat) = &self.th07_dat
+            && let Some(parent) = dat.parent() {
                 return parent.join(clean);
             }
-        }
         self.root.join(clean)
     }
 
@@ -120,11 +119,10 @@ pub fn resolve_path(path: &str) -> Option<PathBuf> {
 /// Returns `$XDG_DATA_HOME/th07-rs` or `~/.local/share/th07-rs`.
 #[must_use]
 pub fn default_data_dir() -> PathBuf {
-    if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
-        if !xdg.is_empty() {
+    if let Ok(xdg) = std::env::var("XDG_DATA_HOME")
+        && !xdg.is_empty() {
             return PathBuf::from(xdg).join("th07-rs");
         }
-    }
     if let Ok(home) = std::env::var("HOME") {
         return PathBuf::from(home).join(".local/share/th07-rs");
     }
@@ -140,14 +138,13 @@ pub fn discover_assets(cli_override: Option<&Path>) -> Option<AssetIndex> {
             return Some(idx);
         }
     }
-    if let Ok(env_dir) = std::env::var("TH07_ASSETS_DIR") {
-        if !env_dir.is_empty() {
+    if let Ok(env_dir) = std::env::var("TH07_ASSETS_DIR")
+        && !env_dir.is_empty() {
             let idx = AssetIndex::scan(&env_dir);
             if idx.has_required_archives() {
                 return Some(idx);
             }
         }
-    }
     let xdg = default_data_dir();
     let idx = AssetIndex::scan(&xdg);
     if idx.has_required_archives() {
@@ -201,11 +198,10 @@ pub fn read_game_file(path: &str) -> Result<Vec<u8>, String> {
             return Ok(data);
         }
         // Try basename fallback if a path like `data/foo.anm` was requested
-        if let Some(base) = Path::new(clean).file_name().and_then(|s| s.to_str()) {
-            if let Ok(data) = arc.read_entry(base) {
+        if let Some(base) = Path::new(clean).file_name().and_then(|s| s.to_str())
+            && let Ok(data) = arc.read_entry(base) {
                 return Ok(data);
             }
-        }
     }
 
     if let Some(idx) = &guard.index {

@@ -421,11 +421,10 @@ impl DeviceState {
                 } else {
                     self.pressed_btn_codes.remove(&ev.code);
                 }
-                if let Some(&idx) = self.evdev_button_indices.get(&ev.code) {
-                    if idx < self.raw_buttons.len() {
+                if let Some(&idx) = self.evdev_button_indices.get(&ev.code)
+                    && idx < self.raw_buttons.len() {
                         self.raw_buttons[idx] = if pressed { 0x80 } else { 0 };
                     }
-                }
             }
             EV_ABS => match ev.code {
                 ABS_X => self.stick_x = self.evdev_x_range.normalize(ev.value),
@@ -660,11 +659,10 @@ fn try_spawn_joydev_reader(dev_path: PathBuf, node_name: &str) {
                         ev.value
                     );
                 }
-                if let Ok(mut guard) = hub().lock() {
-                    if let Some(dev) = guard.devices.get_mut(&dev_path) {
+                if let Ok(mut guard) = hub().lock()
+                    && let Some(dev) = guard.devices.get_mut(&dev_path) {
                         dev.apply_js_event(ev);
                     }
-                }
             }
             if debug_enabled() {
                 eprintln!("[th07-gamepad] disconnected {}", dev_path.display());
@@ -698,11 +696,10 @@ fn try_spawn_evdev_reader(dev_path: PathBuf, node_name: &str) {
         if guard.devices.contains_key(&dev_path) {
             return;
         }
-        if let Some(ref parent) = parent_canon {
-            if guard.claimed_sysfs_parents.values().any(|p| p == parent) {
+        if let Some(ref parent) = parent_canon
+            && guard.claimed_sysfs_parents.values().any(|p| p == parent) {
                 return;
             }
-        }
     }
 
     let Ok(mut file) = File::open(&dev_path) else {
@@ -755,11 +752,10 @@ fn try_spawn_evdev_reader(dev_path: PathBuf, node_name: &str) {
                             ev.event_type, ev.code, ev.value
                         );
                     }
-                    if let Ok(mut guard) = hub().lock() {
-                        if let Some(dev) = guard.devices.get_mut(&dev_path) {
+                    if let Ok(mut guard) = hub().lock()
+                        && let Some(dev) = guard.devices.get_mut(&dev_path) {
                             dev.apply_evdev_event(ev);
                         }
-                    }
                 }
             }
             if debug_enabled() {
@@ -787,11 +783,10 @@ fn scan_input_devices() {
             if !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_digit()) {
                 js_nodes.push((entry.path(), name_str.to_owned()));
             }
-        } else if let Some(suffix) = name_str.strip_prefix("event") {
-            if !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_digit()) {
+        } else if let Some(suffix) = name_str.strip_prefix("event")
+            && !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_digit()) {
                 event_nodes.push((entry.path(), name_str.to_owned()));
             }
-        }
     }
     js_nodes.sort();
     event_nodes.sort();

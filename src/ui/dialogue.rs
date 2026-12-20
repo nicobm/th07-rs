@@ -28,11 +28,10 @@ fn jp_font_bytes() -> Option<&'static [u8]> {
                 "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
             ];
             for &p in PATHS {
-                if let Ok(b) = std::fs::read(p) {
-                    if FontRef::try_from_slice(&b).is_ok() {
+                if let Ok(b) = std::fs::read(p)
+                    && FontRef::try_from_slice(&b).is_ok() {
                         return Some(b);
                     }
-                }
             }
             None
         })
@@ -222,8 +221,8 @@ impl DialogueVm {
 
     pub fn start(&mut self, script_idx: i32) {
         let idx = script_idx.max(0) as usize;
-        if let Some(ref mf) = self.msg_file {
-            if idx < mf.scripts.len() {
+        if let Some(ref mf) = self.msg_file
+            && idx < mf.scripts.len() {
                 self.active_script = Some(idx);
                 self.pc = 0;
                 self.timer = 0;
@@ -242,7 +241,6 @@ impl DialogueVm {
                 self.left_portrait = None;
                 self.right_portrait = None;
             }
-        }
     }
 
     fn finish(&mut self) {
@@ -361,13 +359,11 @@ impl DialogueVm {
                     // MSG_MUSIC (`Gui.cpp:956-978`): `PlayLoadedAudio(idx)` and,
                     // if that slot is unavailable, `PlayAudio(std::bgmPaths[idx])`.
                     let track_idx = ins.arg_i32(0).max(0) as usize;
-                    if let Ok(mut snd) = global_sound().lock() {
-                        if !snd.play_loaded_audio(track_idx) {
-                            if let Some(path) = self.bgm_paths.get(track_idx) {
+                    if let Ok(mut snd) = global_sound().lock()
+                        && !snd.play_loaded_audio(track_idx)
+                            && let Some(path) = self.bgm_paths.get(track_idx) {
                                 snd.play_audio(path);
                             }
-                        }
-                    }
                 }
                 8 => {
                     // MSG_TEXT_INTRODUCE (`Gui.cpp:978-989`): boss title and

@@ -407,16 +407,15 @@ fn spawn_bomb_invuln_effect(
     state: &GameState,
     mgr: Option<&AnmManager>,
 ) {
-    if let Some(old) = player.effect.take() {
-        if let Ok(mut fx) = crate::effect::global_effects().lock() {
+    if let Some(old) = player.effect.take()
+        && let Ok(mut fx) = crate::effect::global_effects().lock() {
             fx.clear_effect(old);
         }
-    }
     let pos = player_local(player);
     let slot = spawn_special_effect(player, state, mgr, 25, pos, 0, 0xffff_ffff);
-    if let Some(slot) = slot {
-        if let Ok(mut fx) = crate::effect::global_effects().lock() {
-            if let Some(effect) = fx.effect_mut(slot) {
+    if let Some(slot) = slot
+        && let Ok(mut fx) = crate::effect::global_effects().lock()
+            && let Some(effect) = fx.effect_mut(slot) {
                 let vm = &mut effect.vm;
                 vm.interp_start[4] = 0;
                 vm.interp_end[4] = player.invuln_timer;
@@ -427,8 +426,6 @@ fn spawn_bomb_invuln_effect(
                 vm.angle_vel[2] *= -1.0;
                 vm.color = (vm.color & 0xff00_0000) | 0x00ff_4040;
             }
-        }
-    }
     player.effect = slot;
 }
 
@@ -1153,13 +1150,11 @@ fn bomb_sakuya_a_focus_calc(
             spawn_effect(player, state, mgr, 21, pos, 1, 0xffff_ffff);
         play_sound(sfx::BOMB_SAKUYA_A);
     }
-    if bomb.timer <= 60 {
-        if let Some(slot) = bomb.projectiles[0].effect {
-            if let Ok(mut fx) = crate::effect::global_effects().lock() {
+    if bomb.timer <= 60
+        && let Some(slot) = bomb.projectiles[0].effect
+            && let Ok(mut fx) = crate::effect::global_effects().lock() {
                 fx.set_effect_pos(slot, [player.x - PLAYFIELD_X, player.y - PLAYFIELD_Y, 0.0]);
             }
-        }
-    }
     if (20..116).contains(&bomb.timer) {
         for i in 0..96usize {
             if bomb.timer != ((i % 48) * 2 + 20) as i32 {

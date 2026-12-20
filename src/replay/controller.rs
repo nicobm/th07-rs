@@ -177,11 +177,9 @@ impl ReplayController {
             return;
         }
         if let (Some(slot), Some(stage)) = (self.active_stage_idx.take(), self.recording_stage.take())
-        {
-            if slot < REPLAY_STAGE_COUNT && !stage.inputs.is_empty() {
+            && slot < REPLAY_STAGE_COUNT && !stage.inputs.is_empty() {
                 self.bundle.stages[slot] = Some(Box::new(stage));
             }
-        }
         self.bundle.data.score = current_score.min(i32::MAX as u64) as i32;
     }
 

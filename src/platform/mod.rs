@@ -415,14 +415,13 @@ fn script_key_bits(frame: u32) -> u16 {
 }
 
 fn has_xkbcommon_lib() -> bool {
-    if let Ok(out) = std::process::Command::new("ldconfig").arg("-p").output() {
-        if out.status.success() {
+    if let Ok(out) = std::process::Command::new("ldconfig").arg("-p").output()
+        && out.status.success() {
             let text = String::from_utf8_lossy(&out.stdout);
             if text.contains("libxkbcommon.so.0") || text.contains("libxkbcommon.so") {
                 return true;
             }
         }
-    }
     let mut dirs: Vec<std::path::PathBuf> = vec![
         "/usr/lib".into(),
         "/usr/lib64".into(),
@@ -906,7 +905,6 @@ fn fs_textured(input: VertexOutput) -> @location(0) vec4f {
 
     fn new(width: u32, height: u32, title: &str) -> Result<Self, String> {
         check_wayland_runtime_deps()?;
-        configure_wayland_csd_cjk_font(title);
         let owned_title = title.to_owned();
         let (tx, rx) = std::sync::mpsc::channel::<Result<Self, String>>();
 
@@ -1199,11 +1197,10 @@ fn fs_textured(input: VertexOutput) -> @location(0) vec4f {
         {
             return;
         }
-        if let Some(existing) = self.textures.get(&key) {
-            if existing.generation == generation {
+        if let Some(existing) = self.textures.get(&key)
+            && existing.generation == generation {
                 return;
             }
-        }
         let row_bytes = tex_width as usize * 4;
         let bytes_per_row = (row_bytes as u32).div_ceil(256) * 256;
         let mut padded = vec![0u8; bytes_per_row as usize * tex_height as usize];
@@ -1401,12 +1398,11 @@ fn fs_textured(input: VertexOutput) -> @location(0) vec4f {
             let mut current_pipeline: Option<PipelineKey> = None;
 
             for batch in batches {
-                if current_pipeline != Some(batch.pipeline) {
-                    if let Some(pipeline) = self.pipelines.get(&batch.pipeline) {
+                if current_pipeline != Some(batch.pipeline)
+                    && let Some(pipeline) = self.pipelines.get(&batch.pipeline) {
                         pass.set_pipeline(pipeline);
                         current_pipeline = Some(batch.pipeline);
                     }
-                }
                 if let Some(tex) = self.textures.get(&batch.texture) {
                     let bg = if batch.clamp_uv {
                         &tex.bind_group_clamp
@@ -1490,9 +1486,9 @@ fn fs_textured(input: VertexOutput) -> @location(0) vec4f {
 
         // When pillarboxed/letterboxed and a stage clears with a non-black fog
         // color, fill only the 4:3 canvas so the sidebars stay pure black.
-        if pillarboxed {
-            if let Some(color) = clear_color {
-                if (color & 0x00ff_ffff) != 0 {
+        if pillarboxed
+            && let Some(color) = clear_color
+                && (color & 0x00ff_ffff) != 0 {
                     let rgba = decode_argb(color);
                     let mk = |x: f32, y: f32| GpuVertex {
                         clip_pos: [x, y, 1.0, 1.0],
@@ -1524,8 +1520,6 @@ fn fs_textured(input: VertexOutput) -> @location(0) vec4f {
                         vertex_count: 6,
                     });
                 }
-            }
-        }
 
         for quad in quads {
             let tex_key = if self.textures.contains_key(&quad.texture) {
@@ -1637,11 +1631,10 @@ fn fs_textured(input: VertexOutput) -> @location(0) vec4f {
         self.scratch_vertices = all_vertices;
         self.scratch_batches = batches;
         self.queue.present(frame);
-        if let Some(limit) = self.exit_after_frames {
-            if frame_no + 1 >= limit {
+        if let Some(limit) = self.exit_after_frames
+            && frame_no + 1 >= limit {
                 self.input.closing.store(true, Ordering::Relaxed);
             }
-        }
     }
 
     fn draw_legacy_textured(
@@ -2171,8 +2164,7 @@ fn find_cjk_latin_font(title: &str) -> Option<std::path::PathBuf> {
     if let Ok(output) = std::process::Command::new("fc-list")
         .args([":lang=ja", "-f", "%{file}\n"])
         .output()
-    {
-        if output.status.success() {
+        && output.status.success() {
             let mut paths: Vec<std::path::PathBuf> = String::from_utf8_lossy(&output.stdout)
                 .lines()
                 .map(str::trim)
@@ -2188,7 +2180,6 @@ fn find_cjk_latin_font(title: &str) -> Option<std::path::PathBuf> {
                 }
             }
         }
-    }
 
     // Tier 3: Pure-Rust directory walk fallback.
     let mut roots = vec![
@@ -2254,21 +2245,28 @@ fn write_csd_fontconfig(
     Some(conf_path)
 }
 
-fn configure_wayland_csd_cjk_font(title: &str) {
-    if std::env::var_os("FONTCONFIG_FILE").is_some() {
-        return;
+/// Rust 2024 made `std::env::set_var` unsafe (the crate forbids `unsafe`).
+/// To give `sctk-adwaita`'s `fc-match` subprocess a CJK-capable font without
+/// mutating the process environment, re-exec the binary once with
+/// `FONTCONFIG_FILE` set on the child `Command` before any Wayland threads
+/// are started. Returns the child exit status when a re-exec happened.
+pub fn reexec_with_csd_fontconfig(title: &str) -> Option<std::process::ExitStatus> {
+    if std::env::var_os("FONTCONFIG_FILE").is_some()
+        || std::env::var_os("TH07_CSD_FONT_REEXEC").is_some()
+        || title.is_ascii()
+    {
+        return None;
     }
-    if title.is_ascii() {
-        return;
-    }
-    let Some(font_path) = find_cjk_latin_font(title) else {
-        return;
-    };
-
+    let font_path = find_cjk_latin_font(title)?;
     let base = std::env::temp_dir().join(format!("th07-csd-font-{}", std::process::id()));
-    if let Some(conf_path) = write_csd_fontconfig(&base, &font_path) {
-        std::env::set_var("FONTCONFIG_FILE", &conf_path);
-    }
+    let conf_path = write_csd_fontconfig(&base, &font_path)?;
+    let exe = std::env::current_exe().ok()?;
+    std::process::Command::new(exe)
+        .args(std::env::args_os().skip(1))
+        .env("FONTCONFIG_FILE", &conf_path)
+        .env("TH07_CSD_FONT_REEXEC", "1")
+        .status()
+        .ok()
 }
 
 #[cfg(test)]

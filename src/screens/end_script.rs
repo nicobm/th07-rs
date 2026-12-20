@@ -166,11 +166,10 @@ pub fn parse_end_script(data: &[u8]) -> Vec<EndCommand> {
                     }
                 }
                 'c' => {
-                    if let Some(tok) = rest.split_whitespace().next() {
-                        if let Ok(col) = tok.parse::<u32>() {
+                    if let Some(tok) = rest.split_whitespace().next()
+                        && let Ok(col) = tok.parse::<u32>() {
                             cmds.push(EndCommand::SetTextColor(col));
                         }
-                    }
                 }
                 'r' => {
                     let nums = parse_ints(rest);

@@ -658,11 +658,11 @@ pub fn draw_hud(
                 draw_colored_quad(left, 19.0, right_m, 23.0, c1, c1, c2, c2);
             }
         }
-        if let Some(vm11) = vms.get(11) {
-            if vm11.visible {
+        if let Some(vm11) = vms.get(11)
+            && vm11.visible {
                 let _ = anm.draw_vm(vm11);
-                if let Some(name) = boss_name {
-                    if let Some(sp_id) = boss_name_sprite_id(name) {
+                if let Some(name) = boss_name
+                    && let Some(sp_id) = boss_name_sprite_id(name) {
                         let _ = anm.draw_entry_sprite(
                             "front.anm",
                             1,
@@ -676,9 +676,7 @@ pub fn draw_hud(
                             false,
                         );
                     }
-                }
             }
-        }
         if let Some(secs) = spellcard_secs {
             let time_color = (alpha << 24) | (spellcard_timer_color(secs) & 0x00ff_ffff);
             draw_ascii_string(
@@ -979,8 +977,8 @@ fn draw_spellcard_banner(text: &str, x: f32, y: f32) {
     let Ok(mut guard) = cache.lock() else {
         return;
     };
-    if guard.text != text {
-        if let Some((w, h, rgba)) = dialogue::rasterize_line_rgba(text, 13.0, 0xffff_ccff, 340) {
+    if guard.text != text
+        && let Some((w, h, rgba)) = dialogue::rasterize_line_rgba(text, 13.0, 0xffff_ccff, 340) {
             if let Ok(mut anm) = global_anm().lock() {
                 anm.upload_dynamic_rgba("__spellcard_name", w, h, rgba);
             }
@@ -989,9 +987,8 @@ fn draw_spellcard_banner(text: &str, x: f32, y: f32) {
             guard.w = w;
             guard.h = h;
         }
-    }
-    if guard.w > 0 && guard.h > 0 {
-        if let Ok(anm) = global_anm().lock() {
+    if guard.w > 0 && guard.h > 0
+        && let Ok(anm) = global_anm().lock() {
             let _ = anm.draw_texture_rect(
                 "__spellcard_name",
                 0,
@@ -1002,7 +999,6 @@ fn draw_spellcard_banner(text: &str, x: f32, y: f32) {
                 0xffff_ffff,
             );
         }
-    }
 }
 
 #[cfg(test)]

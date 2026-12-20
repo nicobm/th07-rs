@@ -130,8 +130,8 @@ impl MainMenu {
 
     fn init_title_vms(&mut self) {
         let mut vms = Vec::with_capacity(1 + TITLE_ITEMS.len());
-        if let Ok(anm) = global_anm().lock() {
-            if let Some(title_anm) = anm.get("title01.anm") {
+        if let Ok(anm) = global_anm().lock()
+            && let Some(title_anm) = anm.get("title01.anm") {
                 let logo_base = title_anm.entries.first().map_or(0, |e| e.script_offset);
                 let item_base = title_anm.entries.get(1).map_or(0, |e| e.script_offset);
                 // `ExecuteVmsAnms`: execute every script once at setup.
@@ -146,7 +146,6 @@ impl MainMenu {
                     }
                 }
             }
-        }
         // `SetInterruptActiveVms(this->vms, this->vmCount, 2)`.
         for vm in &mut vms {
             if vm.active_sprite_id >= 0 {
@@ -158,20 +157,18 @@ impl MainMenu {
 
     fn scan_replays(&mut self) {
         self.replay_files.clear();
-        if let Some(dir) = crate::assets::resolve_path("replay") {
-            if let Ok(rd) = std::fs::read_dir(&dir) {
+        if let Some(dir) = crate::assets::resolve_path("replay")
+            && let Ok(rd) = std::fs::read_dir(&dir) {
                 for entry in rd.flatten() {
                     let path = entry.path();
-                    if let Some(name) = entry.file_name().to_str() {
-                        if name.to_ascii_lowercase().ends_with(".rpy") {
+                    if let Some(name) = entry.file_name().to_str()
+                        && name.to_ascii_lowercase().ends_with(".rpy") {
                             let info = crate::replay::ReplayController::summarize_file(&path)
                                 .unwrap_or_else(|| "T7RP replay".to_owned());
                             self.replay_files.push((name.to_owned(), info));
                         }
-                    }
                 }
             }
-        }
         self.replay_files.sort_by(|a, b| a.0.cmp(&b.0));
     }
 
@@ -329,12 +326,11 @@ impl MainMenu {
                     } else if down {
                         self.cursor = (self.cursor + 1) % len;
                         self.play_sfx(sfx::MOVE_MENU);
-                    } else if confirm {
-                        if let Some((file, _)) = self.replay_files.get(self.cursor) {
+                    } else if confirm
+                        && let Some((file, _)) = self.replay_files.get(self.cursor) {
                             self.play_sfx(sfx::SELECT);
                             return MenuAction::PlayReplay(file.clone());
                         }
-                    }
                 }
                 if cancel {
                     self.play_sfx(sfx::BACK);
@@ -422,13 +418,12 @@ impl MainMenu {
         }
         // `MainMenu::OnUpdate` runs `ExecuteScripts(vms, vmCount)` every frame
         // after the state logic (`MainMenu.cpp:179`).
-        if self.page == MenuPage::Title {
-            if let Ok(anm) = global_anm().lock() {
+        if self.page == MenuPage::Title
+            && let Ok(anm) = global_anm().lock() {
                 for vm in &mut self.title_vms {
                     vm.tick(&anm);
                 }
             }
-        }
         MenuAction::None
     }
 
@@ -490,8 +485,8 @@ impl MainMenu {
 
         // `MainMenu::OnDraw` (`MainMenu.cpp:2490-2507`): draw every VM in
         // order, adding `vm->offset` and honoring `anchor` via DrawNoRotation.
-        if self.page == MenuPage::Title {
-            if let Ok(anm) = global_anm().lock() {
+        if self.page == MenuPage::Title
+            && let Ok(anm) = global_anm().lock() {
                 for (idx, vm) in self.title_vms.iter().enumerate() {
                     if !vm.visible || vm.finished || vm.active_sprite_id < 0 {
                         continue;
@@ -533,7 +528,6 @@ impl MainMenu {
                     }
                 }
             }
-        }
 
         if self.page != MenuPage::Title
             && !matches!(self.page, MenuPage::DifficultySelect | MenuPage::ShotSelect)

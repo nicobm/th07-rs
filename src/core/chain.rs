@@ -145,16 +145,16 @@ const SLOT_INDEX_BITS: u32 = 20;
 const SLOT_INDEX_MASK: usize = (1 << SLOT_INDEX_BITS) - 1;
 const GEN_MASK: u32 = 0xfff;
 
-fn encode_handle(idx: usize, gen: u32) -> *mut ChainElem {
-    let raw = (((gen & GEN_MASK) as usize) << SLOT_INDEX_BITS) | ((idx + 1) & SLOT_INDEX_MASK);
+fn encode_handle(idx: usize, generation: u32) -> *mut ChainElem {
+    let raw = (((generation & GEN_MASK) as usize) << SLOT_INDEX_BITS) | ((idx + 1) & SLOT_INDEX_MASK);
     raw as *mut ChainElem
 }
 
 fn decode_handle(handle: *mut ChainElem) -> Option<(usize, u32)> {
     let raw = handle as usize;
     let idx = (raw & SLOT_INDEX_MASK).checked_sub(1)?;
-    let gen = ((raw >> SLOT_INDEX_BITS) as u32) & GEN_MASK;
-    Some((idx, gen))
+    let generation = ((raw >> SLOT_INDEX_BITS) as u32) & GEN_MASK;
+    Some((idx, generation))
 }
 
 #[derive(Default)]
@@ -197,10 +197,10 @@ impl ChainArena {
         deleted: Option<ChainDeletedCallback>,
     ) -> *mut ChainElem {
         if let Some(idx) = self.slots.iter().position(Option::is_none) {
-            let gen = self.generations[idx].wrapping_add(1) & GEN_MASK;
-            self.generations[idx] = gen;
+            let generation = self.generations[idx].wrapping_add(1) & GEN_MASK;
+            self.generations[idx] = generation;
             self.slots[idx] = Some(ChainSlot {
-                generation: gen,
+                generation,
                 priority: 0,
                 callback: Some(callback),
                 added_callback: added,
@@ -210,13 +210,13 @@ impl ChainArena {
                 next: None,
                 list: None,
             });
-            encode_handle(idx, gen)
+            encode_handle(idx, generation)
         } else {
             let idx = self.slots.len();
-            let gen = 1;
-            self.generations.push(gen);
+            let generation = 1;
+            self.generations.push(generation);
             self.slots.push(Some(ChainSlot {
-                generation: gen,
+                generation,
                 priority: 0,
                 callback: Some(callback),
                 added_callback: added,
@@ -226,14 +226,14 @@ impl ChainArena {
                 next: None,
                 list: None,
             }));
-            encode_handle(idx, gen)
+            encode_handle(idx, generation)
         }
     }
 
     fn resolve_live(&self, handle: *mut ChainElem) -> Option<usize> {
-        let (idx, gen) = decode_handle(handle)?;
+        let (idx, generation) = decode_handle(handle)?;
         let slot = self.slots.get(idx)?.as_ref()?;
-        (slot.generation == gen).then_some(idx)
+        (slot.generation == generation).then_some(idx)
     }
 
     fn link(
@@ -316,11 +316,10 @@ impl ChainArena {
             } else if *self.head_mut(list) == Some(idx) {
                 *self.head_mut(list) = slot.next;
             }
-            if let Some(next) = slot.next {
-                if let Some(ns) = self.slots.get_mut(next).and_then(Option::as_mut) {
+            if let Some(next) = slot.next
+                && let Some(ns) = self.slots.get_mut(next).and_then(Option::as_mut) {
                     ns.prev = slot.prev;
                 }
-            }
         }
         Some((slot.deleted_callback, slot.arg))
     }
@@ -402,7 +401,7 @@ impl ChainFacade {
                     let slot = a.slots.get(idx)?.as_ref()?;
                     Some((slot.callback, slot.arg, slot.generation))
                 });
-                let Some((callback, arg, gen)) = entry else {
+                let Some((callback, arg, generation)) = entry else {
                     break;
                 };
                 if let Some(cb) = callback {
@@ -417,7 +416,7 @@ impl ChainFacade {
                                         .and_then(Option::as_ref)
                                         .and_then(|s| s.next)
                                 });
-                                self.cut(encode_handle(idx, gen));
+                                self.cut(encode_handle(idx, generation));
                                 current = next;
                                 updated_count += 1;
                                 continue 'walk;

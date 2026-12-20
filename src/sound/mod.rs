@@ -173,11 +173,10 @@ impl SoundPlayer {
         }
 
         for idx in 0..SOUND_BUFFER_IDX_VOL.len() {
-            if let Some(filename) = sfx_filename(idx) {
-                if let Ok(wav_bytes) = crate::assets::read_game_file(filename) {
+            if let Some(filename) = sfx_filename(idx)
+                && let Ok(wav_bytes) = crate::assets::read_game_file(filename) {
                     crate::audio::output::store_sfx_wav(idx, &wav_bytes);
                 }
-            }
         }
     }
 

@@ -970,8 +970,8 @@ pub fn decode_shift_jis(bytes: &[u8]) -> String {
             0xE0..=0xFC => Some(31 + usize::from(b - 0xE0)),
             _ => None,
         };
-        if let Some(li) = lead_idx {
-            if let Some(&b2) = bytes.get(i + 1) {
+        if let Some(li) = lead_idx
+            && let Some(&b2) = bytes.get(i + 1) {
                 let trail_idx = match b2 {
                     0x40..=0x7E => Some(usize::from(b2 - 0x40)),
                     0x80..=0xFC => Some(63 + usize::from(b2 - 0x80)),
@@ -979,19 +979,17 @@ pub fn decode_shift_jis(bytes: &[u8]) -> String {
                 };
                 if let Some(ti) = trail_idx {
                     let cp = CP932_TABLE[li * 188 + ti];
-                    if cp != 0 {
-                        if let Some(ch) = char::from_u32(u32::from(cp)) {
+                    if cp != 0
+                        && let Some(ch) = char::from_u32(u32::from(cp)) {
                             out.push(ch);
                             i += 2;
                             continue;
                         }
-                    }
                     out.push('\u{FFFD}');
                     i += 2;
                     continue;
                 }
             }
-        }
         out.push('\u{FFFD}');
         i += 1;
     }

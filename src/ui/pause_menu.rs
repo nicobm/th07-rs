@@ -247,11 +247,10 @@ impl PauseMenu {
                 if self.num_frames >= 20 {
                     state = PAUSE_MENU_STATE_INIT;
                     self.set_invisible_all();
-                    if allow_audio_unpause {
-                        if let Ok(snd) = global_sound().lock() {
+                    if allow_audio_unpause
+                        && let Ok(snd) = global_sound().lock() {
                             snd.unpause_bgm();
                         }
-                    }
                     outcome = PauseMenuOutcome::Unpause;
                 }
             }

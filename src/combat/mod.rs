@@ -1271,8 +1271,8 @@ impl CombatWorld {
             }
             // `RemoveAllEnemies` triggers non-dying enemies' death callback
             // immediately (`EnemyManager.cpp:1520-1526`).
-            if !e.can_die {
-                if let Some(cb) = e.death_cb_sub.take() {
+            if !e.can_die
+                && let Some(cb) = e.death_cb_sub.take() {
                     e.life_cb_thresholds.fill(-1);
                     e.timer_cb_threshold = -1;
                     e.timer_cb_sub = None;
@@ -1285,7 +1285,6 @@ impl CombatWorld {
                     e.pc = 0;
                     e.ecl_time = 0;
                 }
-            }
         }
         self.pending_popups.extend(popups);
         total_score
@@ -1459,8 +1458,8 @@ impl CombatWorld {
             player.pending_break_border = false;
             let effect_slot = if let Ok(mut fx) = crate::effect::global_effects().lock() {
                 let slot = fx.spawn_special_effect(28, pos, 4, 0xffff_ffff, &ctx, mgr);
-                if let Some(slot) = slot {
-                    if let Some(effect) = fx.effect_mut(slot) {
+                if let Some(slot) = slot
+                    && let Some(effect) = fx.effect_mut(slot) {
                         let vm = &mut effect.vm;
                         vm.interp_start[4] = 0;
                         vm.interp_end[4] = 30;
@@ -1476,15 +1475,13 @@ impl CombatWorld {
                         vm.color_interp_final = vm.color & 0x00ff_ffff;
                         vm.vars_i[0] = 30;
                     }
-                }
                 for i in 0..32 {
                     let angle = -std::f32::consts::PI
                         + i as f32 * std::f32::consts::PI / 16.0;
-                    if let Some(slot) = fx.spawn_effect(29, pos, 1, 0xffff_ffff, &ctx, mgr) {
-                        if let Some(effect) = fx.effect_mut(slot) {
+                    if let Some(slot) = fx.spawn_effect(29, pos, 1, 0xffff_ffff, &ctx, mgr)
+                        && let Some(effect) = fx.effect_mut(slot) {
                             effect.direction = [angle.cos(), angle.sin(), 0.0];
                         }
-                    }
                 }
                 slot
             } else {
@@ -2286,13 +2283,12 @@ impl CombatWorld {
                     }
                 }
                 LaserOp::Stop { id } => {
-                    if let Some(l) = lasers.iter_mut().find(|l| l.id == id) {
-                        if l.active && l.state != LaserState::Despawning {
+                    if let Some(l) = lasers.iter_mut().find(|l| l.id == id)
+                        && l.active && l.state != LaserState::Despawning {
                             l.state = LaserState::Despawning;
                             l.timer = 0;
                             l.width = l.target_width;
                         }
-                    }
                 }
                 LaserOp::SetStartLength { id, length } => {
                     if let Some(l) = lasers.iter_mut().find(|l| l.id == id) {
@@ -2907,11 +2903,10 @@ impl CombatWorld {
                 // `ExInsYuyukoPlayResurrectionButterflyBgm` (`EnemyEclInstr.cpp:930-936`):
                 // play preloaded slot 2 (`bgm/th07_13b.mid`), else fall back to
                 // `PlayAudio("bgm/th07_13b.mid")`.
-                if let Ok(mut snd) = global_sound().lock() {
-                    if !snd.play_loaded_audio(2) {
+                if let Ok(mut snd) = global_sound().lock()
+                    && !snd.play_loaded_audio(2) {
                         snd.play_audio("bgm/th07_13b.mid");
                     }
-                }
             }
             21 => self.ex_burst_large_bullets_2(enemy_idx, args[1], difficulty, player_x, player_y, mgr),
             22 => self.ex_spawn_bullets_with_dir_change(enemy_idx, player_x, player_y, mgr),
@@ -3935,13 +3930,12 @@ impl CombatWorld {
             let target = e.interrupts[slot];
             e.run_interrupt = -1;
             if target >= 0 && (target as usize) < ecl.subs.len() {
-                if !e.no_stack_ret {
-                    if let Some(cur_sub) = e.sub_id {
+                if !e.no_stack_ret
+                    && let Some(cur_sub) = e.sub_id {
                         // `EclManager.cpp:1682`: the interrupt saves the
                         // context *after* advancing past the pending instruction.
                         Self::push_ecl_frame(e, cur_sub, e.pc + 1, e.ecl_time);
                     }
-                }
                 e.sub_id = Some(target as usize);
                 e.pc = 0;
                 e.ecl_time = 0;
@@ -4891,8 +4885,8 @@ impl CombatWorld {
                     let pos = [e.x - PLAYFIELD_X, e.y - PLAYFIELD_Y, 0.0];
                     let ctx = Self::effect_ctx(player_x, player_y, state);
                     let threshold = e.timer_cb_threshold;
-                    if let Ok(mut fx) = crate::effect::global_effects().lock() {
-                        if let Some(slot) =
+                    if let Ok(mut fx) = crate::effect::global_effects().lock()
+                        && let Some(slot) =
                             fx.spawn_special_effect(25, pos, 1, 0xffff_ffff, &ctx, mgr)
                         {
                             if let Some(effect) = fx.effect_mut(slot) {
@@ -4906,7 +4900,6 @@ impl CombatWorld {
                             e.special_effect = Some(slot);
                             e.custom_special_effect_pos = false;
                         }
-                    }
                 }
                 91 => {
                     // ECL_END_SPELLCARD -> `EclManager::EndSpellcard`.
@@ -4915,8 +4908,8 @@ impl CombatWorld {
                     // mutably borrow the world from inside the enemy loop).
                     let name = e.spellcard.take().unwrap_or_default();
                     let mut end_info = None;
-                    if let Ok(mut g) = e.ecl_globals.lock() {
-                        if g.spellcard_active {
+                    if let Ok(mut g) = e.ecl_globals.lock()
+                        && g.spellcard_active {
                             end_info = Some(SpellcardEndInfo {
                                 failed: g.spellcard_failed,
                                 capturing: g.spellcard_capturing,
@@ -4929,7 +4922,6 @@ impl CombatWorld {
                             g.spellcard_capturing = false;
                             g.spellcard_failed = false;
                         }
-                    }
                     if let Some(info) = end_info {
                         out.spellcard_end = Some(info);
                         out.clear_special_effects = true;
@@ -5143,12 +5135,11 @@ impl CombatWorld {
                     let mut spawned = None;
                     if let Ok(mut fx) = crate::effect::global_effects().lock() {
                         spawned = fx.spawn_effect(13, pos, 1, color, &ctx, mgr);
-                        if let Some(slot) = spawned {
-                            if let Some(effect) = fx.effect_mut(slot) {
+                        if let Some(slot) = spawned
+                            && let Some(effect) = fx.effect_mut(slot) {
                                 effect.direction =
                                     [ins.arg_f32(1), ins.arg_f32(2), ins.arg_f32(3)];
                             }
-                        }
                     }
                     if let Some(slot) = spawned {
                         e.effect_distance = ins.arg_f32(4);
@@ -5211,8 +5202,8 @@ impl CombatWorld {
                     // enemy; 0 pins it to the given position.
                     let custom = resolve_i(e, 0, rng) != 0;
                     e.custom_special_effect_pos = custom;
-                    if !custom {
-                        if let Some(slot) = e.special_effect {
+                    if !custom
+                        && let Some(slot) = e.special_effect {
                             let pos = [
                                 resolve_f(e, 1, rng),
                                 resolve_f(e, 2, rng),
@@ -5222,7 +5213,6 @@ impl CombatWorld {
                                 fx.set_effect_pos(slot, pos);
                             }
                         }
-                    }
                 }
                 105 => {
                     let sfx_id = resolve_i(e, 0, rng).max(0) as usize;
@@ -5365,11 +5355,10 @@ impl CombatWorld {
                 }
                 160 => {
                     let amt = resolve_i(e, 0, rng);
-                    if state.add_cherry_plus(amt) {
-                        if let Ok(snd) = global_sound().lock() {
+                    if state.add_cherry_plus(amt)
+                        && let Ok(snd) = global_sound().lock() {
                             snd.play_sfx(sfx::BORDER_ACTIVATE);
                         }
-                    }
                 }
                 150 => {
                     // ECL_SET_PRIMARY_VM_ROT_Z: `enemy->primaryVm.rotation.z`
@@ -5417,8 +5406,8 @@ impl CombatWorld {
         if e.is_boss && e.boss_id == 0 {
             let survival = e.is_survival_spellcard;
             let globals = e.ecl_globals.clone();
-            if let Ok(mut g) = globals.lock() {
-                if g.spellcard_active && g.spellcard_capturing {
+            if let Ok(mut g) = globals.lock()
+                && g.spellcard_active && g.spellcard_capturing {
                     if !survival {
                         let base = SPELLCARD_SCORES
                             .get(g.spellcard_idx)
@@ -5433,8 +5422,7 @@ impl CombatWorld {
                         g.spellcard_capture_score = score;
                     }
                     g.spellcard_timer += 1;
-                }
-            };
+                };
         }
     }
 
@@ -5451,13 +5439,12 @@ impl CombatWorld {
 
         // Bomb damage/cancellation now comes from `BombData::Bomb*Calc`
         // opening real `bomb_damage_regions` and `bomb_cancel_regions`.
-        if bomb_activated {
-            if let Ok(mut g) = self.ecl_globals.lock() {
+        if bomb_activated
+            && let Ok(mut g) = self.ecl_globals.lock() {
                 g.spellcard_capture_score = 0;
                 g.spellcard_capturing = false;
                 g.spellcard_used_bomb = g.spellcard_active;
             }
-        }
 
         // Exactly ONE `global_anm()` lock for the whole frame. `run_enemy_ecl`,
         // `make_enemy` and `AnmVm::tick` all borrow this guard: taking the
@@ -5853,11 +5840,10 @@ impl CombatWorld {
                 if !e.is_boss {
                     continue;
                 }
-                if let Some(slot) = e.special_effect.take() {
-                    if let Ok(mut fx) = crate::effect::global_effects().lock() {
+                if let Some(slot) = e.special_effect.take()
+                    && let Ok(mut fx) = crate::effect::global_effects().lock() {
                         fx.clear_effect(slot);
                     }
-                }
             }
         }
         for (sub, sx, sy, life, drop_id, sc, args) in out.new_enemies {
@@ -6021,11 +6007,10 @@ impl CombatWorld {
                         damage -= damage / 4 + damage / 16;
                     }
                 }
-                if cherry_gain != 0 && state.add_cherry_plus(cherry_gain) {
-                    if let Ok(snd) = global_sound().lock() {
+                if cherry_gain != 0 && state.add_cherry_plus(cherry_gain)
+                    && let Ok(snd) = global_sound().lock() {
                         snd.play_sfx(sfx::BORDER_ACTIVATE);
                     }
-                }
             }
             if damage >= 70 {
                 damage = 70;
@@ -6625,11 +6610,10 @@ impl CombatWorld {
                             0xffff_ffff
                         };
                         self.push_popup1(item.x, item.y, pts, color);
-                        if state.collect_point_item_with_score(pts as u64) {
-                            if let Ok(snd) = global_sound().lock() {
+                        if state.collect_point_item_with_score(pts as u64)
+                            && let Ok(snd) = global_sound().lock() {
                                 snd.play_sfx(sfx::EXTEND);
                             }
-                        }
                     }
                     ItemKind::BigPower => {
                         if state.power >= 128 {
@@ -6666,11 +6650,10 @@ impl CombatWorld {
                         state.increase_subrank(5);
                     }
                     ItemKind::Life => {
-                        if state.extend_from_points() {
-                            if let Ok(snd) = global_sound().lock() {
+                        if state.extend_from_points()
+                            && let Ok(snd) = global_sound().lock() {
                                 snd.play_sfx(sfx::EXTEND);
                             }
-                        }
                     }
                     ItemKind::FullPower => {
                         if state.power < 128 {
@@ -6764,26 +6747,23 @@ impl CombatWorld {
         pool.retain(|i| i.active);
         self.items = pool;
 
-        if item_acquired {
-            if let Ok(snd) = global_sound().lock() {
+        if item_acquired
+            && let Ok(snd) = global_sound().lock() {
                 snd.play_sfx(sfx::ITEM_GET);
             }
-        }
-        if border_activated {
-            if let Ok(snd) = global_sound().lock() {
+        if border_activated
+            && let Ok(snd) = global_sound().lock() {
                 snd.play_sfx(sfx::BORDER_ACTIVATE);
             }
-        }
         if remove_all_bullets_now {
             self.cancel_all_bullets(state);
         }
-        if !pending_item_effects.is_empty() {
-            if let Ok(mut fx) = crate::effect::global_effects().lock() {
+        if !pending_item_effects.is_empty()
+            && let Ok(mut fx) = crate::effect::global_effects().lock() {
                 for pos in pending_item_effects {
                     fx.spawn_effect(0, pos, 1, 0xffff_ffff, &shot_ctx, mgr);
                 }
             }
-        }
 
         if !self.stage_cleared && !msg_wait && self.pending_msg.is_none() {
             let timeline_done = self.ecl.as_ref().is_some_and(|ecl| {
@@ -6893,8 +6873,8 @@ impl CombatWorld {
 
             // `ECL_SET_TRAIL`: builds a continuous triangle-strip ribbon mesh
             // from `enemy_history`, tapering toward the tail when `flags & 2`.
-            if e.trail_flags != 0 && e.trail_count > 1 {
-                if let Some(anm) = anm_guard.as_ref() {
+            if e.trail_flags != 0 && e.trail_count > 1
+                && let Some(anm) = anm_guard.as_ref() {
                     let step = e.trail_node_step.max(1) as usize;
                     let limit = (e.trail_count as usize).min(e.enemy_history.len());
                     let base_hw = anm
@@ -6947,7 +6927,6 @@ impl CombatWorld {
                         }
                     }
                 }
-            }
 
             // `ECL_SET_SUB_ANM` VMs: `vms[0]` rotates with the enemy, `vms[1]`
             // counter-rotates (it is the mirror half of a two-part enemy).

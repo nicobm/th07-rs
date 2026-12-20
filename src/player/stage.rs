@@ -246,8 +246,8 @@ pub fn end_spellcard() {
 
 /// `Stage::OnUpdate` spellcard timer / VM step (`Stage.cpp:479-490`).
 pub fn update_spellcard(mgr: &AnmManager) {
-    if let Ok(mut rt) = spellcard_slot().lock() {
-        if rt.state >= SPELLCARD_STATE_STARTING {
+    if let Ok(mut rt) = spellcard_slot().lock()
+        && rt.state >= SPELLCARD_STATE_STARTING {
             if rt.ticks_since_started == 60 {
                 rt.state += 1;
             }
@@ -256,7 +256,6 @@ pub fn update_spellcard(mgr: &AnmManager) {
                 sv.vm.tick(mgr);
             }
         }
-    }
 }
 
 /// `Stage::OnDrawLowPrio` spellcard transition square and background VMs
@@ -363,8 +362,8 @@ impl Stage {
         // `GameManager.cpp:777-787`: load the stage theme/boss theme from
         // `stdData->bgmPaths[0..1]`. Stage 6 starts silent and preloads
         // `bgm/th07_13b.mid` in slot 2 for `ExInsYuyukoPlayResurrectionButterflyBgm`.
-        if let Some(sf) = &std_file {
-            if let Ok(mut snd) = global_sound().lock() {
+        if let Some(sf) = &std_file
+            && let Ok(mut snd) = global_sound().lock() {
                 snd.load_audio(0, &sf.bgm_paths[0]);
                 snd.load_audio(1, &sf.bgm_paths[1]);
                 if stage_num != 6 {
@@ -374,7 +373,6 @@ impl Stage {
                     snd.load_audio(2, "bgm/th07_13b.mid");
                 }
             }
-        }
 
         let mut stage = Self {
             stage_num,
@@ -602,11 +600,10 @@ impl Stage {
                     if idx >= 0 {
                         self.vm1 = Some(AnmVm::with_script(&self.bg_anm, idx as u32));
                         // `ExecuteAnmIdx` runs the script once immediately.
-                        if let Some(vm) = &mut self.vm1 {
-                            if let Ok(mgr) = global_anm().lock() {
+                        if let Some(vm) = &mut self.vm1
+                            && let Ok(mgr) = global_anm().lock() {
                                 vm.tick(&mgr);
                             }
-                        }
                     } else if let Some(vm) = &mut self.vm1 {
                         vm.active_sprite_id = -1;
                         vm.finished = true;
@@ -619,11 +616,10 @@ impl Stage {
                     let idx = ins.arg_i32(0);
                     if idx >= 0 {
                         self.vm2 = Some(AnmVm::with_script(&self.bg_anm, idx as u32));
-                        if let Some(vm) = &mut self.vm2 {
-                            if let Ok(mgr) = global_anm().lock() {
+                        if let Some(vm) = &mut self.vm2
+                            && let Ok(mgr) = global_anm().lock() {
                                 vm.tick(&mgr);
                             }
-                        }
                     } else if let Some(vm) = &mut self.vm1 {
                         vm.active_sprite_id = -1;
                         vm.finished = true;
@@ -814,16 +810,14 @@ impl Stage {
             // VMs run after UpdateObjects and before vm1/vm2.
             update_spellcard(&mgr);
             // `Stage::OnUpdate`: `vm1` / `vm2` run only while a sprite is set.
-            if let Some(vm) = &mut self.vm1 {
-                if vm.active_sprite_id > 0 {
+            if let Some(vm) = &mut self.vm1
+                && vm.active_sprite_id > 0 {
                     vm.tick(&mgr);
                 }
-            }
-            if let Some(vm) = &mut self.vm2 {
-                if vm.active_sprite_id > 0 {
+            if let Some(vm) = &mut self.vm2
+                && vm.active_sprite_id > 0 {
                     vm.tick(&mgr);
                 }
-            }
         }
     }
 

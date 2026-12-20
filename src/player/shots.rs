@@ -233,11 +233,10 @@ impl Player {
         bullet.assign_timer(0);
         bullet.bullet_state2 = i16::from(entry.bullet_state2);
         bullet.damage = i32::from(entry.damage);
-        if entry.sound_idx >= 0 {
-            if let Ok(snd) = global_sound().lock() {
+        if entry.sound_idx >= 0
+            && let Ok(snd) = global_sound().lock() {
                 snd.play_sfx(entry.sound_idx as usize);
             }
-        }
         bullet.set_anm_script(&self.anm_key, i32::from(entry.anm_file_idx), mgr);
     }
 
@@ -626,13 +625,12 @@ impl Player {
         let trail_len = usize::from(bullet.trail_length.max(0) as u16)
             .min(MAX_BULLET_HISTORY);
         for i in 0..trail_len {
-            if bullet.pos_history[i][0] >= -900.0 {
-                if let Some(region) = self.bomb_damage_regions.get_mut(i + 96) {
+            if bullet.pos_history[i][0] >= -900.0
+                && let Some(region) = self.bomb_damage_regions.get_mut(i + 96) {
                     region.pos = [bullet.pos_history[i][0], bullet.pos_history[i][1]];
                     region.lifetime = 1;
                     region.size = bullet.hitbox_size;
                 }
-            }
         }
         for i in (1..MAX_BULLET_HISTORY).rev() {
             bullet.pos_history[i] = bullet.pos_history[i - 1];
@@ -654,8 +652,8 @@ impl Player {
     }
 
     pub(crate) fn update_shots_with_mgr(&mut self, mgr: Option<&AnmManager>) {
-        if self.option_state != OptionState::Focused {
-            if let Some(uid) = self.timers[2].bullet_uid.take() {
+        if self.option_state != OptionState::Focused
+            && let Some(uid) = self.timers[2].bullet_uid.take() {
                 for b in &mut self.bullets {
                     if b.uid == uid {
                         b.bullet_state = 0;
@@ -663,7 +661,6 @@ impl Player {
                     }
                 }
             }
-        }
         if self.option_state != OptionState::Unfocused {
             for i in 0..2 {
                 if let Some(uid) = self.timers[i].bullet_uid.take() {
@@ -816,11 +813,10 @@ impl Player {
         ctx: Option<&crate::effect::EffectCtx>,
         mgr: Option<&AnmManager>,
     ) {
-        if let Some(ctx) = ctx {
-            if let Ok(mut fx) = crate::effect::global_effects().lock() {
+        if let Some(ctx) = ctx
+            && let Ok(mut fx) = crate::effect::global_effects().lock() {
                 fx.spawn_effect(id, pos, 1, 0xffff_ffff, ctx, mgr);
             }
-        }
     }
 
     fn on_missile_hit(

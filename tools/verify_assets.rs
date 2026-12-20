@@ -76,8 +76,8 @@ fn main() {
         } else if lower == "thbgm.fmt" {
             let tracks = th07::sound::ThBgmFormat::parse_table(&data);
             bgm_tracks = tracks.len();
-            if let Some(bgm) = idx.thbgm_dat.as_ref() {
-                if let Ok(meta) = std::fs::metadata(bgm) {
+            if let Some(bgm) = idx.thbgm_dat.as_ref()
+                && let Ok(meta) = std::fs::metadata(bgm) {
                     let size = meta.len();
                     bgm_playable = tracks
                         .iter()
@@ -88,7 +88,6 @@ fn main() {
                         })
                         .count();
                 }
-            }
         }
     }
 
