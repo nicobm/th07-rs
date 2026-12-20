@@ -411,7 +411,7 @@ impl Player {
     }
 
     /// `Player::BreakBorderNaturally` (`Player.cpp:1973-2025`).
-    fn break_border_naturally(&mut self, state: &mut GameState) {
+    pub fn break_border_naturally(&mut self, state: &mut GameState) {
         state.increase_cherry_max(10_000);
         state.increase_cherry(10_000);
         let cherry_diff = state.cherry.saturating_mul(10);
@@ -471,6 +471,7 @@ impl Player {
         input: u16,
         prev_input: u16,
         state: &mut GameState,
+        msg_active: bool,
     ) -> bool {
         let mut bomb_just_activated = false;
         let bomb_pressed =
@@ -501,6 +502,7 @@ impl Player {
             self.bomb_timer = 0;
             self.is_bombing = false;
             if bomb_pressed
+                && !msg_active
                 && self.respawn_timer != 0
                 && state.bombs > 0
                 && self.border_invulnerability_time == 0
@@ -808,6 +810,19 @@ impl Player {
     }
 
     pub fn update(&mut self, input: u16, prev_input: u16, state: &mut GameState) -> bool {
+        self.update_with_msg(input, prev_input, state, false)
+    }
+
+    /// `Player::OnUpdate` with `g_Gui.HasCurrentMsgIdx()` visibility: during
+    /// an active dialogue the player still moves/shoots/ticks, but
+    /// `UpdateBorderAndBombState` refuses to start a new bomb.
+    pub fn update_with_msg(
+        &mut self,
+        input: u16,
+        prev_input: u16,
+        state: &mut GameState,
+        msg_active: bool,
+    ) -> bool {
         self.pending_bomb_banner = None;
         self.pending_end_bomb_banner = false;
         self.anim_tick += 1;
@@ -817,7 +832,8 @@ impl Player {
         // frame before `UpdateShots` (via PlayerLaser) repopulates them.
         self.clear_bomb_damage_regions();
 
-        let bomb_just_activated = self.update_border_and_bomb_state(input, prev_input, state);
+        let bomb_just_activated =
+            self.update_border_and_bomb_state(input, prev_input, state, msg_active);
 
         if self.player_state == PlayerState::Dead && self.update_death(state) {
             self.respawn();
@@ -1564,6 +1580,29 @@ mod tests {
         p.update(0, 0, &mut st);
         assert!(p.active_bomb.is_none());
         assert_eq!(p.bomb_timer, 0);
+    }
+
+    #[test]
+    fn active_dialogue_blocks_new_bombs_but_still_updates_player() {
+        let mut p = player_with_sht();
+        let mut st = GameState {
+            bombs: 3,
+            ..GameState::default()
+        };
+        p.player_state = PlayerState::Alive;
+        p.invuln_timer = 0;
+        p.respawn_timer = 15;
+        let start_x = p.x;
+        let activated = p.update_with_msg(
+            button::TH_BUTTON_BOMB | button::TH_BUTTON_RIGHT,
+            0,
+            &mut st,
+            true,
+        );
+        assert!(!activated);
+        assert_eq!(st.bombs, 3);
+        assert!(p.active_bomb.is_none());
+        assert!(p.x > start_x, "movement still runs while dialogue is active");
     }
 
     #[test]

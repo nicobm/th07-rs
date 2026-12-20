@@ -529,16 +529,16 @@ impl Supervisor {
                         .dialogue
                         .as_ref()
                         .is_some_and(|d| d.msg_wait());
-                    let bomb = if dialogue_active {
-                        false
-                    } else {
-                        self.player.effective_framerate_multiplier = self
-                            .combat
-                            .as_ref()
-                            .map_or(1.0, |c| c.effective_framerate_multiplier);
-                        self.player
-                            .update(game_input, self.prev_game_input, &mut self.game)
-                    };
+                    self.player.effective_framerate_multiplier = self
+                        .combat
+                        .as_ref()
+                        .map_or(1.0, |c| c.effective_framerate_multiplier);
+                    let bomb = self.player.update_with_msg(
+                        game_input,
+                        self.prev_game_input,
+                        &mut self.game,
+                        dialogue_active,
+                    );
                     if let Some((sprite, name)) = self.player.pending_bomb_banner.take() {
                         let guard = crate::anm::global_anm().lock().ok();
                         self.gui
@@ -621,6 +621,24 @@ impl Supervisor {
                         }
                         if combat.stage_cleared && combat.clear_timer == 0 {
                             stage_done = true;
+                        }
+                    }
+                    // `GuiImpl::RunMsg` (`Gui.cpp:830-837`) runs in the GUI
+                    // calc chain after combat: every active-dialogue frame
+                    // breaks any ready/active Border naturally and recollects
+                    // all items (unless the player is dead).
+                    let run_msg = self
+                        .dialogue
+                        .as_ref()
+                        .is_some_and(|d| d.is_active());
+                    if run_msg {
+                        if self.player.border_state != crate::player::BorderState::None {
+                            self.player.break_border_naturally(&mut self.game);
+                        }
+                        if self.player.player_state != crate::player::PlayerState::Dead
+                            && let Some(combat) = &mut self.combat
+                        {
+                            combat.remove_all_items();
                         }
                     }
                     if let Some((idx, portrait, name, raw_name)) = pending_spellcard_begin {
@@ -1193,6 +1211,58 @@ mod tests {
         assert_eq!(sup.game.extends_from_points, -1);
         assert_eq!(sup.gui.clear_cherry_max, 200_000);
         assert_eq!(sup.gui.finished_stage, 2);
+    }
+
+    #[test]
+    fn active_dialogue_breaks_border_naturally_and_recollects_items() {
+        use crate::game::{Item, ItemKind, ItemState};
+        use crate::player::BorderState;
+        use crate::ui::msg_parser::{MsgFile, MsgInstr};
+
+        let mut sup = Supervisor::new();
+        sup.state = SupervisorState::InGame;
+        sup.game = GameState::new(Difficulty::Normal, ShotType::ReimuA, 1, false);
+        sup.game.cherry = 10_000;
+        sup.game.border_timer = 540;
+        sup.player = Player::new(ShotType::ReimuA);
+        sup.player.player_state = crate::player::PlayerState::Border;
+        sup.player.border_state = BorderState::Active;
+        sup.player.border_timer = 540;
+        sup.player.invuln_timer = 540;
+        sup.stage = Some(Stage::load(1));
+        let mut combat = CombatWorld::new(1);
+        combat
+            .items
+            .push(Item::new(ItemKind::Point, 100.0, 100.0));
+        sup.combat = Some(combat);
+        let mut dlg = DialogueVm::load(1, ShotType::ReimuA);
+        dlg.msg_file = Some(MsgFile {
+            scripts: vec![vec![
+                MsgInstr {
+                    time: 0,
+                    opcode: 3, // MSG_DIALOGUE with empty text
+                    args: vec![0, 0, 0, 0, 0],
+                },
+                MsgInstr {
+                    time: 0,
+                    opcode: 4, // MSG_PAUSE keeps the dialogue active
+                    args: 100i32.to_le_bytes().to_vec(),
+                },
+            ]],
+        });
+        dlg.start(0);
+        sup.dialogue = Some(dlg);
+
+        sup.tick(0);
+        assert_eq!(sup.player.border_state, BorderState::None);
+        assert_eq!(sup.game.border_timer, 0);
+        assert_eq!(sup.game.cherry_max, 210_000);
+        assert_eq!(sup.game.cherry, 20_000);
+        assert_eq!(sup.game.score, 200_000);
+        assert_eq!(
+            sup.combat.as_ref().expect("combat").items[0].state,
+            ItemState::AutoCollect
+        );
     }
 
     #[test]
