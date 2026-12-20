@@ -1123,6 +1123,7 @@ impl Player {
         {
             return 0;
         }
+        state.replay_event_flags |= crate::replay::replay_event::PLAYER_HIT;
         if self.player_state == PlayerState::Border {
             self.break_border(state, false);
             return 1;
@@ -1219,6 +1220,7 @@ impl Player {
             || player_top > l_bottom
             || player_bottom < l_top)
         {
+            state.replay_event_flags |= crate::replay::replay_event::PLAYER_HIT;
             if self.player_state == PlayerState::Border {
                 self.break_border(state, false);
                 return 1;

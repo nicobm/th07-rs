@@ -148,6 +148,13 @@ pub struct GameState {
     pub bombs: i32,
     pub power: i32,
     pub graze: i32,
+    /// `g_GameManager.globals->deaths` (`CheckGameIntegrityOnDeath`).
+    pub deaths: i32,
+    /// `g_GameManager.globals->bombsUsed` (`AddBombsUsed`).
+    pub bombs_used: i32,
+    /// `g_ReplayManager->replayEventFlags` accumulated during the current
+    /// gameplay frame and stored in `ReplayDataInput.inputKey`.
+    pub replay_event_flags: u16,
     /// `g_GameManager.globals->grazeInStage` (capped 9999, reset per stage).
     pub graze_in_stage: i32,
     pub point_items: i32,
@@ -196,6 +203,9 @@ impl GameState {
             bombs: shot_type.initial_bombs(),
             power: if practice || stage >= 7 { 128 } else { 0 },
             graze: 0,
+            deaths: 0,
+            bombs_used: 0,
+            replay_event_flags: 0,
             graze_in_stage: 0,
             point_items: 0,
             point_items_stage: 0,

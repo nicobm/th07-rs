@@ -6064,6 +6064,7 @@ impl CombatWorld {
             e.timer_cb_sub = None;
             e.periodic_sub = None;
             let death_type = e.death_type;
+            state.replay_event_flags |= crate::replay::replay_event::ENEMY_KILLED;
             if e.is_boss {
                 // `EnemyManager.cpp:956,976`: bossPresent = 0 when a boss dies.
                 boss_removed = true;
@@ -6551,6 +6552,7 @@ impl CombatWorld {
                 [item_collect_radius, item_collect_radius],
             ) == 1;
             if collided {
+                state.replay_event_flags |= crate::replay::replay_event::ITEM_COLLECTED;
                 let item_below_poc = item.y < poc_y;
                 let kind = item.kind;
                 let in_bomb = player.bomb_timer > 0;
@@ -8772,6 +8774,10 @@ mod tests {
             .push(Item::new(ItemKind::Point, player.x, player.y));
         world.update(&mut player, &mut state, false, false);
         assert_eq!(world.pending_popups.len(), 1);
+        assert_eq!(
+            state.replay_event_flags & crate::replay::replay_event::ITEM_COLLECTED,
+            crate::replay::replay_event::ITEM_COLLECTED
+        );
         let req = world.pending_popups[0];
         assert_eq!(req.ring, 1);
         assert_eq!(req.x, 192.0);
@@ -10024,6 +10030,10 @@ mod tests {
         assert_eq!(state.score, 100_000);
         assert!(!boss.can_die);
         assert_eq!(boss.hp, 0);
+        assert_eq!(
+            state.replay_event_flags & crate::replay::replay_event::ENEMY_KILLED,
+            crate::replay::replay_event::ENEMY_KILLED
+        );
         assert_eq!(boss.sub_id, Some(1));
         assert_eq!(boss.death_cb_sub, None);
     }

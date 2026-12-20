@@ -156,6 +156,24 @@ impl Supervisor {
         )
     }
 
+    /// `ReplayManager::OnUpdateRecord` + `OnUpdateRng`: store this frame's
+    /// input/event flags, then clear the per-frame flags. Slow mode disables
+    /// input recording (Extra/Phantasm force slowMode = 0).
+    fn record_live_frame(&mut self, input: u16) {
+        if self.replay.is_recording() {
+            let flags = self.game.replay_event_flags;
+            let slow = self.config.slow_mode != 0
+                && !matches!(
+                    self.game.difficulty,
+                    Difficulty::Extra | Difficulty::Phantasm
+                );
+            if !slow {
+                self.replay.record_frame(input, flags, self.fps);
+            }
+        }
+        self.game.replay_event_flags = 0;
+    }
+
     fn save_config(&mut self) {
         if let Ok(snd) = global_sound().lock() {
             self.config.music_mode = u8::from(snd.bgm_enabled);
@@ -352,6 +370,7 @@ impl Supervisor {
                 if pressed(button::TH_BUTTON_MENU) || pressed(button::TH_BUTTON_ENTER) {
                     self.state = SupervisorState::Paused;
                     self.pause_menu.begin();
+                    self.game.replay_event_flags |= crate::replay::replay_event::PAUSED;
                     if let Ok(snd) = global_sound().lock() {
                         if self.game.stage != 6 || self.gui.frame_counter >= 300 {
                             snd.pause_bgm();
@@ -372,7 +391,6 @@ impl Supervisor {
                             }
                         }
                     } else {
-                        self.replay.record_frame(self.game.stage_frame, input, self.fps);
                         input
                     };
                     let mut next_level = false;
@@ -388,6 +406,7 @@ impl Supervisor {
                     }
                     if next_level {
                         self.prev_game_input = game_input;
+                        self.record_live_frame(game_input);
                         self.advance_next_stage();
                         self.prev_input = input;
                         return;
@@ -512,6 +531,7 @@ impl Supervisor {
                     if let Ok(anm) = crate::anm::global_anm().lock() {
                         self.gui.tick_vms(&anm);
                     }
+                    self.record_live_frame(game_input);
                     if game_over {
                         // `Player::UpdateDeath` sets isInRetryMenu when
                         // livesRemaining <= 0; the chain freezes gameplay

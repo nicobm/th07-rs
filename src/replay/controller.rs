@@ -144,29 +144,33 @@ impl ReplayController {
             lives_remaining: state.lives.clamp(0, 255) as u8,
             bombs_remaining: state.bombs.clamp(0, 255) as u8,
             rank: state.rank.clamp(0, 255) as u8,
-            power_item_count_for_score: 0,
-            spell_cards_captured: 0,
+            power_item_count_for_score: state.power_item_count_for_score.clamp(0, 255) as u8,
+            spell_cards_captured: state.spell_cards_captured.clamp(0, 255) as u8,
             unused_28: 0,
             inputs: Vec::with_capacity(4096),
             fps: Vec::with_capacity(256),
         });
     }
 
-    /// Records one gameplay frame's raw input bits and periodic FPS sample.
-    pub fn record_frame(&mut self, stage_frame: i32, input: u16, fps: f32) {
+    /// `ReplayManager::OnUpdateRecord`: records the raw input in `frameNum`
+    /// and the accumulated event flags in `inputKey` (the decompiled field
+    /// names are swapped relative to their actual use), plus a periodic FPS
+    /// sample every 30 recorded frames.
+    pub fn record_frame(&mut self, input: u16, event_flags: u16, fps: f32) {
         if self.mode != ReplayMode::Recording {
             return;
         }
         let Some(stage) = &mut self.recording_stage else {
             return;
         };
+        let frame_id = stage.inputs.len();
         if stage.inputs.len() < MAX_REPLAY_INPUTS {
             stage.inputs.push(ReplayDataInput {
-                frame_num: (stage_frame.max(0) & 0xffff) as u16,
-                input_key: input,
+                frame_num: input,
+                input_key: event_flags,
             });
         }
-        if stage_frame >= 0 && stage_frame % 30 == 0 {
+        if frame_id % 30 == 0 {
             stage.fps.push(fps.clamp(0.0, 255.0) as u8);
         }
     }
@@ -269,6 +273,8 @@ impl ReplayController {
         state.lives = i32::from(stage.lives_remaining);
         state.bombs = i32::from(stage.bombs_remaining);
         state.rank = i32::from(stage.rank);
+        state.power_item_count_for_score = i32::from(stage.power_item_count_for_score);
+        state.spell_cards_captured = i32::from(stage.spell_cards_captured);
         Some(stage.stage_rng_seed as u16)
     }
 
@@ -282,7 +288,8 @@ impl ReplayController {
         let stage = self.bundle.stages.get(slot)?.as_deref()?;
         let entry = stage.inputs.get(self.playback_cursor)?;
         self.playback_cursor += 1;
-        Some(entry.input_key)
+        // `ReplayManager.cpp:112`: `g_CurFrameGameInput = replayInputs->frameNum`.
+        Some(entry.frame_num)
     }
 
     /// Returns the next recorded stage number after `current_stage`, if any.
@@ -339,8 +346,9 @@ mod tests {
         rec.begin_stage_recording(1, &st, 0x4321);
 
         let inputs = [0x0001u16, 0x0011, 0x0021, 0x0004, 0x0000];
-        for (f, &inp) in inputs.iter().enumerate() {
-            rec.record_frame(f as i32, inp, 60.0);
+        let flags = [0x0001u16, 0x0002, 0x0004, 0x0008, 0x0040];
+        for (&inp, &ev) in inputs.iter().zip(flags.iter()) {
+            rec.record_frame(inp, ev, 60.0);
         }
         let bytes = rec.export_recorded_bytes(99_500).expect("replay bytes");
 
@@ -358,6 +366,13 @@ mod tests {
         assert_eq!(restored.score, 42_000);
         assert_eq!(restored.cherry, 12_340);
         assert_eq!(restored.lives, 4);
+
+        let bundle = parse_replay(&bytes).expect("parse replay for field check");
+        let stage = bundle.stages[0].as_ref().expect("stage 0");
+        assert_eq!(stage.inputs[0].frame_num, inputs[0]);
+        assert_eq!(stage.inputs[0].input_key, flags[0]);
+        assert_eq!(stage.inputs[4].frame_num, inputs[4]);
+        assert_eq!(stage.inputs[4].input_key, flags[4]);
 
         let mut replayed = Vec::new();
         while let Some(inp) = play.next_playback_input() {

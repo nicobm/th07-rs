@@ -327,6 +327,7 @@ impl Player {
         self.player_state = PlayerState::Invulnerable;
         self.invuln_timer = 40;
         self.border_invulnerability_time = 40;
+        state.replay_event_flags |= crate::replay::replay_event::BORDER_BROKEN;
         state.border_timer = 0;
         state.cherry_plus = 0;
         self.pending_break_border = true;
@@ -350,6 +351,7 @@ impl Player {
             }
         self.border_state = BorderState::Active;
         self.player_state = PlayerState::Border;
+        state.replay_event_flags |= crate::replay::replay_event::BORDER_ACTIVATED;
         self.border_timer = state.border_timer.max(1);
         self.invuln_timer = self.border_timer;
         state.pending_status_popup = Some((0, 2));
@@ -486,6 +488,8 @@ impl Player {
                 && state.bombs > 0
                 && self.border_invulnerability_time == 0
             {
+                state.replay_event_flags |= crate::replay::replay_event::BOMB_USED;
+                state.bombs_used += 1;
                 state.bombs -= 1;
                 state.decrease_subrank(200);
                 let mut bomb = ActiveBombState::start(
@@ -627,6 +631,8 @@ impl Player {
             }
             self.respawn_timer -= 1;
             if self.respawn_timer == 0 {
+                state.replay_event_flags |= crate::replay::replay_event::PLAYER_DEATH;
+                state.deaths += 1;
                 state.power_item_count_for_score = 0;
                 self.pending_spellcard_fail = true;
                 if state.lives > 0 {
@@ -1462,6 +1468,11 @@ mod tests {
             p.update(0, 0, &mut st);
         }
         assert_eq!(st.power, 16);
+        assert_eq!(st.deaths, 1);
+        assert_eq!(
+            st.replay_event_flags & crate::replay::replay_event::PLAYER_DEATH,
+            crate::replay::replay_event::PLAYER_DEATH
+        );
         assert_eq!(p.pending_spawn_items.len(), 6);
         assert_eq!(p.pending_spawn_items[0], ItemKind::BigPower);
         assert!(p.pending_activate_all_items);
@@ -1509,6 +1520,11 @@ mod tests {
         let activated = p.update(button::TH_BUTTON_BOMB, 0, &mut st);
         assert!(activated);
         assert_eq!(st.bombs, 2);
+        assert_eq!(st.bombs_used, 1);
+        assert_eq!(
+            st.replay_event_flags & crate::replay::replay_event::BOMB_USED,
+            crate::replay::replay_event::BOMB_USED
+        );
         assert!(p.active_bomb.is_some());
         assert_eq!(p.player_state, PlayerState::Invulnerable);
         assert!(p.pending_remove_all_items);
@@ -1546,6 +1562,10 @@ mod tests {
         assert_eq!(st.cherry_plus, 0);
         assert!(p.pending_break_border);
         assert!(p.pending_remove_all_items);
+        assert_eq!(
+            st.replay_event_flags & crate::replay::replay_event::BORDER_BROKEN,
+            crate::replay::replay_event::BORDER_BROKEN
+        );
     }
 
     #[test]
@@ -1567,6 +1587,10 @@ mod tests {
         assert_eq!(p.invuln_timer, 539);
         assert_eq!(st.border_timer, 539);
         assert_eq!(st.cherry_plus, 50_000);
+        assert_eq!(
+            st.replay_event_flags & crate::replay::replay_event::BORDER_ACTIVATED,
+            crate::replay::replay_event::BORDER_ACTIVATED
+        );
         assert!(p.border_effect.is_some());
 
         let mut guard = 0;
@@ -1651,8 +1675,13 @@ mod tests {
         assert_eq!(p.calc_killbox_collision(&mut st, &mut rng, [95.0, 100.0], [4.0, 4.0]), 0);
         assert_eq!(p.player_state, PlayerState::Alive);
         let before_gen = rng.generation_count;
+        st.replay_event_flags = 0;
         assert_eq!(p.calc_killbox_collision(&mut st, &mut rng, [102.0, 100.0], [4.0, 4.0]), 1);
         assert_eq!(p.player_state, PlayerState::Dead);
+        assert_eq!(
+            st.replay_event_flags & crate::replay::replay_event::PLAYER_HIT,
+            crate::replay::replay_event::PLAYER_HIT
+        );
         // RerollRng consumes 5 u32 + 3 f32 draws = 16 u16 generations.
         assert_eq!(rng.generation_count, before_gen + 16);
 
