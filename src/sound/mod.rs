@@ -21,6 +21,7 @@ pub mod sfx {
     pub const BOMB_REIMU_A: usize = 13;
     pub const BOMB: usize = 14;
     pub const ENEMY_SPELLCARD_END: usize = 15;
+    pub const BOMB_SAKUMARI: usize = 19;
     pub const ENEMY_DAMAGED: usize = 20;
     pub const ITEM_GET: usize = 21;
     pub const EXTEND: usize = 28;

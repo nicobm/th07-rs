@@ -63,6 +63,10 @@ pub struct Player {
     pub option_vms: [AnmVm; 2],
     pub previous_horizontal_speed: f32,
     pub previous_vertical_speed: f32,
+    pub horizontal_movement_speed_multiplier_during_bomb: f32,
+    pub vertical_movement_speed_multiplier_during_bomb: f32,
+    /// `Player::effect`: attached special effect (e.g. bomb invulnerability).
+    pub effect: Option<usize>,
     /// Deferred side effects consumed by `CombatWorld::update`.
     pub pending_spawn_items: Vec<ItemKind>,
     pub pending_activate_all_items: bool,
@@ -71,6 +75,8 @@ pub struct Player {
     pub pending_break_border: bool,
     pub pending_death_fx: bool,
     pub pending_game_over: bool,
+    pub pending_screen_shakes: Vec<(i32, f32, f32)>,
+    pub pending_stop_bullet_movement: bool,
     pub sht_header: Option<ShtHeader>,
     pub sht: Option<ShtFile>,
     pub sht_focus: Option<ShtFile>,
@@ -174,6 +180,9 @@ impl Player {
             option_vms,
             previous_horizontal_speed: 0.0,
             previous_vertical_speed: 0.0,
+            horizontal_movement_speed_multiplier_during_bomb: 1.0,
+            vertical_movement_speed_multiplier_during_bomb: 1.0,
+            effect: None,
             pending_spawn_items: Vec::new(),
             pending_activate_all_items: false,
             pending_remove_all_items: false,
@@ -181,6 +190,8 @@ impl Player {
             pending_break_border: false,
             pending_death_fx: false,
             pending_game_over: false,
+            pending_screen_shakes: Vec::new(),
+            pending_stop_bullet_movement: false,
             sht_header,
             sht,
             sht_focus,
@@ -256,6 +267,11 @@ impl Player {
         self.pending_break_border = false;
         self.pending_death_fx = false;
         self.pending_game_over = false;
+        self.pending_screen_shakes.clear();
+        self.pending_stop_bullet_movement = false;
+        self.horizontal_movement_speed_multiplier_during_bomb = 1.0;
+        self.vertical_movement_speed_multiplier_during_bomb = 1.0;
+        self.effect = None;
         for region in &mut self.bomb_damage_regions {
             *region = BombDamageRegion::default();
         }
@@ -342,15 +358,17 @@ impl Player {
         if self.border_invulnerability_time != 0 {
             self.border_invulnerability_time -= 1;
         }
-        if self.is_bombing() {
-            if self.bomb_timer > 0 {
-                self.bomb_timer -= 1;
-            }
-            if let Some(bomb) = &mut self.active_bomb {
-                state.cherry = (state.cherry - bomb.cherry_drain_per_frame).max(0);
-                if !bomb.tick() {
-                    self.active_bomb = None;
-                }
+        if let Some(mut bomb) = self.active_bomb.take() {
+            state.cherry = (state.cherry - bomb.cherry_drain_per_frame).max(0);
+            let active = {
+                let guard = global_anm().lock().ok();
+                bomb.calc(self, state, guard.as_deref())
+            };
+            if active {
+                self.bomb_timer = (bomb.duration - bomb.timer + 1).max(1);
+                self.active_bomb = Some(bomb);
+            } else {
+                self.bomb_timer = 0;
             }
         } else {
             self.bomb_timer = 0;
@@ -361,7 +379,7 @@ impl Player {
             {
                 state.bombs -= 1;
                 state.decrease_subrank(200);
-                let bomb = ActiveBombState::start(
+                let mut bomb = ActiveBombState::start(
                     state.shot_type,
                     self.focused,
                     state.cherry,
@@ -369,21 +387,22 @@ impl Player {
                     state.difficulty,
                     self.x - PLAYFIELD_X,
                 );
-                let invuln_frames = bomb.spec.invuln_frames;
-                let duration = bomb.spec.duration;
-                self.bomb_timer = duration;
-                self.active_bomb = Some(bomb);
-                self.player_state = PlayerState::Invulnerable;
-                self.invuln_timer = self.invuln_timer.max(invuln_frames);
                 let initial_respawn = self
                     .sht_header
                     .as_ref()
                     .map_or(15, |h| h.initial_respawn_timer);
                 self.respawn_timer = (self.respawn_timer + 6).min(initial_respawn);
-                self.pending_remove_all_items = true;
                 bomb_just_activated = true;
                 if let Ok(snd) = global_sound().lock() {
                     snd.play_sfx(sfx::BOMB);
+                }
+                let active = {
+                    let guard = global_anm().lock().ok();
+                    bomb.calc(self, state, guard.as_deref())
+                };
+                if active {
+                    self.bomb_timer = (bomb.duration - bomb.timer + 1).max(1);
+                    self.active_bomb = Some(bomb);
                 }
             }
         }
@@ -436,8 +455,12 @@ impl Player {
         let horizontal_velocity = dx * speed;
         let vertical_velocity = dy * speed;
 
-        self.x = (self.x + dx * speed).clamp(PLAYFIELD_X + 12.0, PLAYFIELD_X + PLAYFIELD_W - 12.0);
-        self.y = (self.y + dy * speed).clamp(PLAYFIELD_Y + 18.0, PLAYFIELD_Y + PLAYFIELD_H - 18.0);
+        self.x = (self.x
+            + dx * speed * self.horizontal_movement_speed_multiplier_during_bomb)
+            .clamp(PLAYFIELD_X + 12.0, PLAYFIELD_X + PLAYFIELD_W - 12.0);
+        self.y = (self.y
+            + dy * speed * self.vertical_movement_speed_multiplier_during_bomb)
+            .clamp(PLAYFIELD_Y + 18.0, PLAYFIELD_Y + PLAYFIELD_H - 18.0);
 
         // `HandlePlayerInputs`: directional sprite script transitions
         // (`ANM_SCRIPT_PLAYER_MOVING/STOPPING_LEFT/RIGHT`).
@@ -584,6 +607,16 @@ impl Player {
         if self.bullet_grace_period != 0 {
             self.bullet_grace_period -= 1;
             self.pending_clear_bullets = true;
+        }
+        if self.player_state == PlayerState::Invulnerable {
+            if let Some(slot) = self.effect {
+                if let Ok(mut fx) = crate::effect::global_effects().lock() {
+                    fx.set_effect_pos(
+                        slot,
+                        [self.x - PLAYFIELD_X, self.y - PLAYFIELD_Y, 0.0],
+                    );
+                }
+            }
         }
         match self.player_state {
             PlayerState::Invulnerable => {
@@ -924,27 +957,12 @@ impl Player {
             }
         }
 
-        // Bomb viewport darkening + spell ring (`BombData::DarkenViewport` + `etama.anm` entry 2)
+        // `BombData::DarkenViewport` overlay.
         if let Some(bomb) = &self.active_bomb {
             let dim = bomb.darken_overlay_argb();
             if (dim & 0xff00_0000) != 0 {
                 draw_solid_rect(PLAYFIELD_X, PLAYFIELD_Y, PLAYFIELD_W, PLAYFIELD_H, dim, false);
             }
-            let t = bomb.timer as f32 / bomb.spec.duration.max(1) as f32;
-            let scale = 0.4 + t * 1.6;
-            let alpha = ((1.0 - t) * 220.0) as u32;
-            let col = (alpha << 24) | 0x00ff_ccff;
-            let _ = anm_guard.as_ref().is_some_and(|anm| {
-                anm.draw_entry_sprite("etama.anm", 2, 0, self.x, self.y, scale, scale, -t * 4.0, col, true)
-            });
-        } else if self.bomb_timer > 0 {
-            let t = (180 - self.bomb_timer) as f32 / 180.0;
-            let scale = 0.4 + t * 1.6;
-            let alpha = ((1.0 - t) * 220.0) as u32;
-            let col = (alpha << 24) | 0x00ff_ccff;
-            let _ = anm_guard.as_ref().is_some_and(|anm| {
-                anm.draw_entry_sprite("etama.anm", 2, 0, self.x, self.y, scale, scale, -t * 4.0, col, true)
-            });
         }
 
         // Player shots: real `.sht` ANM scripts via `DrawBullets` /
@@ -965,6 +983,13 @@ impl Player {
                     }
                     draw_solid_rect(b.x - 3.0, b.y - 8.0, 6.0, 16.0, b.color, true);
                 }
+            }
+        }
+
+        // `BombData::Bomb*Draw`: per-shot bomb projectile VMs.
+        if let Some(bomb) = &self.active_bomb {
+            if let Some(anm) = anm_guard.as_ref() {
+                bomb.draw(self, anm);
             }
         }
 

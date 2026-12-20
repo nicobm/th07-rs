@@ -1253,6 +1253,23 @@ impl CombatWorld {
             self.bullets.clear();
             self.lasers.clear();
         }
+        let shakes = std::mem::take(&mut player.pending_screen_shakes);
+        for (duration, start, end) in shakes {
+            self.register_shake(duration, start, end);
+        }
+        if player.pending_stop_bullet_movement {
+            player.pending_stop_bullet_movement = false;
+            for b in &mut self.bullets {
+                if !b.active {
+                    continue;
+                }
+                b.vx = 0.0;
+                b.vy = 0.0;
+                b.speed = 0.0;
+                b.sprite_offset = 0;
+                b.sprite_id = b.base_sprite_id;
+            }
+        }
         let need_fx =
             player.pending_break_border || player.pending_death_fx;
         if !need_fx {
@@ -5062,15 +5079,9 @@ impl CombatWorld {
     ) -> bool {
         state.stage_frame += 1;
 
-        if bomb_activated {
-            self.cancel_all_bullets(state);
-            for e in &mut self.enemies {
-                if e.active && e.invuln_timer == 0 {
-                    e.hp -= 240;
-                    e.last_damage = 240.0;
-                }
-            }
-        }
+        // Bomb damage/cancellation now comes from `BombData::Bomb*Calc`
+        // opening real `bomb_damage_regions` and `bomb_cancel_regions`.
+        let _ = bomb_activated;
 
         if state.tick_border() {
             player.invuln_timer = player.invuln_timer.max(40);

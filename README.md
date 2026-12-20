@@ -64,6 +64,7 @@ It preserves:
 | Enemy collision | Player shots (`hitboxSize` + half-damage `grazeSize`), contact hitboxes, `canDie`/`isHittable`, `hasNoCollision` (132), and projectile enemy behaviour (136: graze every 6 frames, 10 life per contact, no player damage) | Substantial |
 | Item system | `ItemManager` ring-buffer spawning, power-to-cherry conversion at max power, `MoveRandom` 60-frame interpolation, PoC/grab-box collection from `.sht` headers, full-power score sequence, all 10 item types (`PointBullet`/`CherrySmall`/`Star` included), cherry/cherry-plus gains, despawn-to-cherry, auto-collect and point extends | Substantial |
 | Player state & respawn | `PlayerState`/`BorderState`, `HandlePlayerInputs`, `UpdateBorderAndBombState`, `UpdateDeath`/`Respawn`/`UpdateState` timers, death-penalty power items and cherry penalty, bullet grace period, `playerSprite`/`optionsSprite` ANM VMs (idle/move/stop scripts), sprite scale/color/blend death/respawn animation, bomb invulnerability, `BombCancelRegion` growing/expiring cancel fields + `CalcBombCollision`, and Supernatural Border break hooks | Substantial |
+| Player bombs (`BombData.cpp`) | All 12 `BombReimuA/B`, `BombMarisaA/B`, `BombSakuyaA/B` (unfocused/focused) calc + draw paths with projectile arrays, damage regions, cancel regions, `SpawnBombInvulnEffect` (effect 25), cherry drain, screen shakes, `StopBulletMovement` (Sakuya B), per-bomb sounds/effects and 128-slot `PlayerBombProjectile` state | Substantial |
 | Effects | `EffectManager` pool (400 normal + 8 special slots, 34-type `g_EffectMapping`), burst/gather/orbit/weather physics, camera- and player-following effects, ECL opcodes 100/117/118/140/149, spell ring (90/91), `ModifyEffect1eAcceleration`, playfield `ScreenEffect` shake & pulse overlays, and camera-projected 3D weather billboards (layer 1) | Complete |
 | Enemy trails | `ECL_SET_TRAIL` (138): 96-node position/velocity/angle history, history-keeping OOB despawn, trail hitboxes every 6th node with `flags & 2` taper and `flags & 16` head-hide, rendered as continuous tapered triangle-strip ribbon meshes | Complete |
 | EX instructions (`EnemyEclInstr.cpp`) | Complete 24-entry table (`0..=23`) with `ECL_RUN_EX_INS` (121) / `ECL_SET_EX_INS` (122) dispatch: boss sync, Alice curve & split patterns, Prismriver laser reflections & along-laser shots, Youmu slow-motion game speed / curve / redirect, Yuyuko butterfly count / transform / enemy spawn / Resurrection Butterfly BGM, screen flash/shake, and Ran/Yukari dir-change emitters | Complete |
@@ -257,7 +258,7 @@ Safety and code-quality guarantees enforced across the crate (`Cargo.toml`, `src
 cargo clippy --all-targets -- -D warnings
 cargo clippy --no-default-features --all-targets -- -D warnings
 cargo audit
-cargo test                 # 198 unit tests + 5 byte-exact tests
+cargo test                 # 200 unit tests + 5 byte-exact tests
 cargo build --examples     # helper utilities in tools/
 ```
 
