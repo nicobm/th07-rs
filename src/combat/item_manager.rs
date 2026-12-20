@@ -7,8 +7,8 @@
 use crate::core::rng::Rng;
 use crate::game::Difficulty;
 
-/// Maximum simultaneous items (`ItemManager.hpp`).
-pub const MAX_ITEMS: usize = 512;
+/// Maximum simultaneous items (`ItemManager.hpp:64`).
+pub const MAX_ITEMS: usize = 1100;
 
 /// Exact `g_FullPowerScoreBonus[31]` table (`ItemManager.cpp:16-19`).
 pub const FULL_POWER_SCORE_BONUS: [i32; 31] = [
@@ -125,6 +125,44 @@ pub fn should_poc_autocollect(
 ) -> bool {
     let high_diff = matches!(difficulty, Difficulty::Extra | Difficulty::Phantasm);
     ((power >= 128 || high_diff) && player_y < poc_y) || border_active
+}
+
+/// Exact port of `ITEM_POINT` score calculation (`ItemManager.cpp:251-270`).
+#[must_use]
+pub fn point_item_score(
+    item_y: f32,
+    poc_y: f32,
+    auto_collect: bool,
+    cherry: i32,
+    cherry_start: i32,
+) -> i32 {
+    let mut score = if item_y < poc_y || auto_collect {
+        50_000
+    } else {
+        50_000 - (item_y - poc_y) as i32 * 100
+    };
+    let effective_cherry = cherry - cherry_start;
+    if score >= 50_000 {
+        if effective_cherry > 50_000 {
+            score = effective_cherry;
+        }
+    } else if effective_cherry > 50_000 {
+        score += (effective_cherry - 50_000) / 5;
+    }
+    score -= score % 10;
+    score.max(0)
+}
+
+/// Exact port of `ITEM_CHERRY` max-cherry score calculation (`ItemManager.cpp:424-433`).
+#[must_use]
+pub fn cherry_item_score(item_y: f32, poc_y: f32, auto_collect: bool) -> i32 {
+    let mut score = if item_y < poc_y || auto_collect {
+        50_000
+    } else {
+        50_000 - (item_y - poc_y) as i32 * 100
+    };
+    score -= score % 10;
+    score.max(0)
 }
 
 /// Fixed-capacity ring-buffer item pool mirroring `g_ItemManager`.
@@ -250,10 +288,10 @@ impl ItemPool {
                 if item.vy < -2.2 {
                     item.vy = -2.2;
                 }
-                item.vy = (item.vy + 0.03).min(3.0);
             }
             item.x += item.vx;
             item.y += item.vy;
+            item.vy = (item.vy + 0.03).min(3.0);
             item.timer += 1;
         }
     }
@@ -307,5 +345,50 @@ mod tests {
         assert_eq!(full_power_bonus(0), 10);
         assert_eq!(full_power_bonus(30), 51200);
         assert_eq!(full_power_bonus(99), 51200);
+    }
+
+    #[test]
+    fn point_and_cherry_item_scores_match_item_manager_cpp() {
+        assert_eq!(
+            super::point_item_score(100.0, 128.0, false, 0, 0),
+            50_000
+        );
+        assert_eq!(
+            super::point_item_score(138.0, 128.0, false, 0, 0),
+            49_000
+        );
+        assert_eq!(
+            super::point_item_score(200.0, 128.0, true, 60_000, 0),
+            60_000
+        );
+        assert_eq!(
+            super::point_item_score(138.0, 128.0, false, 60_000, 0),
+            51_000
+        );
+        assert_eq!(super::cherry_item_score(100.0, 128.0, false), 50_000);
+        assert_eq!(super::cherry_item_score(138.0, 128.0, false), 49_000);
+        assert_eq!(super::cherry_item_score(250.0, 128.0, true), 50_000);
+        assert_eq!(super::MAX_ITEMS, 1100);
+    }
+
+    #[test]
+    fn item_pool_moves_before_applying_gravity() {
+        let mut pool = ItemPool::new();
+        let mut rng = Rng::new(1);
+        let idx = pool
+            .spawn(
+                100.0,
+                100.0,
+                ManagedItemType::Point,
+                ManagedItemState::Default,
+                0,
+                &mut rng,
+            )
+            .expect("pool has free slot");
+        pool.update(192.0, 380.0, false, 7.5, false, false);
+        let item = pool.get(idx).expect("spawned item exists");
+        // Initial vy is -2.2; ItemManager.cpp:180 adds velocity before +0.03 gravity.
+        assert!((item.y - 97.8).abs() < 1e-4);
+        assert!((item.vy - (-2.17)).abs() < 1e-4);
     }
 }

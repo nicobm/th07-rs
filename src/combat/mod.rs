@@ -5042,8 +5042,8 @@ impl CombatWorld {
                 item.x += ang.cos() * collect_speed;
                 item.y += ang.sin() * collect_speed;
             } else {
-                item.vy = (item.vy + 0.03).min(3.0);
                 item.y += item.vy;
+                item.vy = (item.vy + 0.03).min(3.0);
             }
             let dx = item.x - player.x;
             let dy = item.y - player.y;
@@ -5109,13 +5109,19 @@ impl CombatWorld {
                         }
                     }
                     ItemKind::Cherry => {
-                        state.add_cherry(1_000);
+                        if state.cherry >= state.cherry_max {
+                            let pts = item_manager::cherry_item_score(
+                                item.y,
+                                poc_y,
+                                item.auto_collect,
+                            );
+                            state.add_score(pts as u64);
+                        }
                         if state.add_cherry_plus(1_000) {
                             if let Ok(snd) = global_sound().lock() {
                                 snd.play_sfx(sfx::BORDER_ACTIVATE);
                             }
                         }
-                        state.add_score(2_000);
                     }
                     ItemKind::Star => {
                         let bombing = player.bomb_timer > 0;
