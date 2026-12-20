@@ -5063,7 +5063,7 @@ impl CombatWorld {
                                 }
                             }
                         }
-                        state.subrank = state.subrank.saturating_add(1);
+                        state.increase_subrank(1);
                     }
                     ItemKind::BigPower => {
                         if state.power >= 128 {
@@ -5090,7 +5090,7 @@ impl CombatWorld {
                     }
                     ItemKind::Point => {
                         let subrank_gain = if item.y < PLAYFIELD_Y + 128.0 { 10 } else { 3 };
-                        state.subrank = state.subrank.saturating_add(subrank_gain);
+                        state.increase_subrank(subrank_gain);
                         if state.collect_point_item(at_poc) {
                             if let Ok(snd) = global_sound().lock() {
                                 snd.play_sfx(sfx::EXTEND);
@@ -5099,7 +5099,7 @@ impl CombatWorld {
                     }
                     ItemKind::Bomb => {
                         state.bombs = (state.bombs + 1).min(8);
-                        state.subrank = state.subrank.saturating_add(5);
+                        state.increase_subrank(5);
                     }
                     ItemKind::Life => {
                         if state.extend_from_points() {
@@ -5147,7 +5147,7 @@ impl CombatWorld {
                 }
             } else if item.y > PLAYFIELD_Y + PLAYFIELD_H + 16.0 {
                 item.active = false;
-                state.subrank = (state.subrank - 3).max(0);
+                state.decrease_subrank(3);
             }
         }
         self.items.retain(|i| i.active);

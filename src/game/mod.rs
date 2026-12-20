@@ -209,17 +209,21 @@ impl GameState {
         }
     }
 
+    /// Exact port of `GameManager::AddCherry` (`GameManager.cpp:933-945`).
     pub fn add_cherry(&mut self, amount: i32) {
-        self.cherry = (self.cherry + amount).max(0);
-        if self.cherry > self.cherry_max {
-            self.cherry_max = self.cherry;
-        }
+        self.cherry = (self.cherry + amount).clamp(0, self.cherry_max);
     }
 
-    /// Adds Cherry+ and activates **Supernatural Border** when reaching 50,000.
+    /// Exact port of `GameManager::IncreaseCherryMax` (`GameManager.cpp:959-966`).
+    pub fn increase_cherry_max(&mut self, amount: i32) {
+        self.cherry_max = self.cherry_max.saturating_add(amount).clamp(0, 9_999_990);
+    }
+
+    /// Exact port of `GameManager::AddCherryPlus` (`GameManager.cpp:909-930`).
     /// Returns `true` if Supernatural Border just activated on this call.
     pub fn add_cherry_plus(&mut self, amount: i32) -> bool {
-        if self.border_timer > 0 {
+        self.cherry = (self.cherry + amount).clamp(0, self.cherry_max);
+        if amount <= 0 || self.border_timer > 0 {
             return false;
         }
         self.cherry_plus = (self.cherry_plus + amount).clamp(0, CHERRY_PLUS_MAX);
@@ -229,6 +233,32 @@ impl GameState {
             return true;
         }
         false
+    }
+
+    /// Exact port of `GameManager::IncreaseSubrank` (`GameManager.cpp:879-891`).
+    pub fn increase_subrank(&mut self, amount: i32) {
+        let max_rank = RANK_ARRAY[self.difficulty as usize][2];
+        self.subrank = self.subrank.saturating_add(amount);
+        while self.subrank >= 100 {
+            self.rank += 1;
+            self.subrank -= 100;
+        }
+        if self.rank > max_rank {
+            self.rank = max_rank;
+        }
+    }
+
+    /// Exact port of `GameManager::DecreaseSubrank` (`GameManager.cpp:894-906`).
+    pub fn decrease_subrank(&mut self, amount: i32) {
+        let min_rank = RANK_ARRAY[self.difficulty as usize][1];
+        self.subrank = self.subrank.saturating_sub(amount);
+        while self.subrank < 0 {
+            self.rank -= 1;
+            self.subrank += 100;
+        }
+        if self.rank < min_rank {
+            self.rank = min_rank;
+        }
     }
 
     /// Exact point-item extend thresholds from `ItemManager.cpp:288-314`.
@@ -274,11 +304,11 @@ impl GameState {
     pub fn extend_from_points(&mut self) -> bool {
         if self.lives < 8 {
             self.lives += 1;
-            self.subrank = self.subrank.saturating_add(200);
+            self.increase_subrank(200);
             true
         } else if self.bombs < 8 {
             self.bombs += 1;
-            self.subrank = self.subrank.saturating_add(200);
+            self.increase_subrank(200);
             true
         } else {
             false
@@ -293,7 +323,7 @@ impl GameState {
             if self.border_timer == 0 {
                 let bonus = (self.cherry_max as u64).saturating_mul(2);
                 self.add_score(bonus);
-                self.cherry_max = self.cherry_max.saturating_add(10_000);
+                self.increase_cherry_max(10_000);
                 return true;
             }
         }
@@ -353,12 +383,14 @@ mod tests {
     fn point_item_extend_thresholds() {
         let mut st = GameState::default();
         let start_lives = st.lives;
+        let start_rank = st.rank;
         for _ in 0..49 {
             assert!(!st.collect_point_item(true));
         }
         assert!(st.collect_point_item(true));
         assert_eq!(st.lives, start_lives + 1);
-        assert_eq!(st.subrank, 200);
+        assert_eq!(st.rank, start_rank + 2);
+        assert_eq!(st.subrank, 0);
         assert_eq!(st.next_extend_points, 125);
         assert_eq!(GameState::next_extend_threshold(Difficulty::Normal, 6), 1000);
         assert_eq!(GameState::next_extend_threshold(Difficulty::Extra, 0), 200);
@@ -374,12 +406,40 @@ mod tests {
             bombs: 3,
             ..Default::default()
         };
+        let start_rank = st.rank;
         assert!(st.extend_from_points());
         assert_eq!(st.lives, 8);
         assert_eq!(st.bombs, 4);
-        assert_eq!(st.subrank, 200);
+        assert_eq!(st.rank, start_rank + 2);
+        assert_eq!(st.subrank, 0);
         st.bombs = 8;
         assert!(!st.extend_from_points());
+    }
+
+    #[test]
+    fn subrank_and_cherry_match_game_manager_cpp() {
+        let mut st = GameState {
+            rank: 31,
+            ..Default::default()
+        };
+        st.increase_subrank(250);
+        assert_eq!(st.rank, 32);
+        assert_eq!(st.subrank, 50);
+
+        st.rank = 10;
+        st.subrank = 10;
+        st.decrease_subrank(50);
+        assert_eq!(st.rank, 10);
+        assert_eq!(st.subrank, 60);
+
+        // AddCherryPlus raises cherry as well, clamped to cherry_max.
+        assert!(!st.add_cherry_plus(12_000));
+        assert_eq!(st.cherry, 12_000);
+        assert_eq!(st.cherry_plus, 12_000);
+        st.add_cherry(100_000);
+        assert_eq!(st.cherry, st.cherry_max);
+        st.increase_cherry_max(99_999_999);
+        assert_eq!(st.cherry_max, 9_999_990);
     }
 
     #[test]
