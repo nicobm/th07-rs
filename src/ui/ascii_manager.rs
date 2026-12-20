@@ -69,43 +69,49 @@ fn glyph_5x7(c: char) -> [u8; 7] {
     }
 }
 
-/// Draws crisp text at `(x, y)` with scale `scale` and ARGB `color`.
-/// Uses the real `ascii.anm` font glyphs when loaded (`sp = ch - 1`), falling
-/// back to the built-in 5x7 bitmap font when assets are absent.
-pub fn draw_text(text: &str, x: f32, y: f32, scale: f32, color: u32) {
+fn draw_text_anm_impl(
+    anm: &crate::anm::AnmManager,
+    text: &str,
+    x: f32,
+    y: f32,
+    scale: f32,
+    color: u32,
+) -> bool {
+    if anm.get_entry_sprite("ascii.anm", 0, 32).is_none() {
+        return false;
+    }
     let adv = 6.2 * scale;
     let glyph_size = 7.6 * scale;
     let sp_scale = glyph_size / 16.0;
     let half_h = 3.5 * scale;
-
-    if let Ok(anm) = global_anm().lock()
-        && anm.get_entry_sprite("ascii.anm", 0, 32).is_some() {
-            let mut cx = x;
-            for ch in text.chars() {
-                if ch == ' ' {
-                    cx += adv;
-                    continue;
-                }
-                if ch.is_ascii() && ('!'..='~').contains(&ch) {
-                    let sp_id = (ch as i32) - 1;
-                    let _ = anm.draw_entry_sprite(
-                        "ascii.anm",
-                        0,
-                        sp_id,
-                        cx + adv * 0.5,
-                        y + half_h,
-                        sp_scale,
-                        sp_scale,
-                        0.0,
-                        color,
-                        false,
-                    );
-                }
-                cx += adv;
-            }
-            return;
+    let mut cx = x;
+    for ch in text.chars() {
+        if ch == ' ' {
+            cx += adv;
+            continue;
         }
+        if ch.is_ascii() && ('!'..='~').contains(&ch) {
+            let sp_id = (ch as i32) - 1;
+            let _ = anm.draw_entry_sprite(
+                "ascii.anm",
+                0,
+                sp_id,
+                cx + adv * 0.5,
+                y + half_h,
+                sp_scale,
+                sp_scale,
+                0.0,
+                color,
+                false,
+            );
+        }
+        cx += adv;
+    }
+    true
+}
 
+fn draw_text_bitmap(text: &str, x: f32, y: f32, scale: f32, color: u32) {
+    let adv = 6.2 * scale;
     let mut cx = x;
     for ch in text.chars() {
         let rows = glyph_5x7(ch);
@@ -124,6 +130,46 @@ pub fn draw_text(text: &str, x: f32, y: f32, scale: f32, color: u32) {
             }
         }
         cx += adv;
+    }
+}
+
+/// Lock-free variant of [`draw_text`] for callers that already hold the
+/// `global_anm()` mutex (avoids recursive `Mutex` deadlock).
+pub fn draw_text_with_anm(
+    anm: &crate::anm::AnmManager,
+    text: &str,
+    x: f32,
+    y: f32,
+    scale: f32,
+    color: u32,
+) {
+    if !draw_text_anm_impl(anm, text, x, y, scale, color) {
+        draw_text_bitmap(text, x, y, scale, color);
+    }
+}
+
+/// Lock-free shadow variant of [`draw_text_shadow`].
+pub fn draw_text_shadow_with_anm(
+    anm: &crate::anm::AnmManager,
+    text: &str,
+    x: f32,
+    y: f32,
+    scale: f32,
+    color: u32,
+) {
+    let alpha = color & 0xff00_0000;
+    draw_text_with_anm(anm, text, x + scale * 0.7, y + scale * 0.7, scale, alpha);
+    draw_text_with_anm(anm, text, x, y, scale, color);
+}
+
+/// Draws crisp text at `(x, y)` with scale `scale` and ARGB `color`.
+/// Uses the real `ascii.anm` font glyphs when loaded (`sp = ch - 1`), falling
+/// back to the built-in 5x7 bitmap font when assets are absent.
+pub fn draw_text(text: &str, x: f32, y: f32, scale: f32, color: u32) {
+    if let Ok(anm) = global_anm().lock() {
+        draw_text_with_anm(&anm, text, x, y, scale, color);
+    } else {
+        draw_text_bitmap(text, x, y, scale, color);
     }
 }
 

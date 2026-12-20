@@ -9,7 +9,7 @@ use crate::anm::{draw_solid_rect, global_anm};
 use crate::core::button;
 use crate::game::ShotType;
 use crate::sound::global_sound;
-use crate::ui::ascii_manager::draw_text_shadow;
+use crate::ui::ascii_manager::{draw_text_shadow, draw_text_shadow_with_anm};
 use crate::ui::msg_parser::MsgFile;
 use crate::ui::{PLAYFIELD_H, PLAYFIELD_W, PLAYFIELD_X, PLAYFIELD_Y};
 
@@ -545,7 +545,18 @@ impl DialogueVm {
                     );
                 }
             } else if !self.lines[i].is_empty() {
-                draw_text_shadow(&self.lines[i], 72.0, ly + 6.0, 1.2, 0xffff_ffff);
+                if let Some(ref anm) = anm_guard {
+                    draw_text_shadow_with_anm(
+                        anm,
+                        &self.lines[i],
+                        72.0,
+                        ly + 6.0,
+                        1.2,
+                        0xffff_ffff,
+                    );
+                } else {
+                    draw_text_shadow(&self.lines[i], 72.0, ly + 6.0, 1.2, 0xffff_ffff);
+                }
             }
         }
 

@@ -10,7 +10,7 @@ use crate::anm::{draw_colored_quad, global_anm, AnmManager, AnmVm};
 use crate::game::GameState;
 use crate::player::BorderState;
 use crate::sound::global_sound;
-use ascii_manager::{draw_ascii_string, draw_text_shadow};
+use ascii_manager::{draw_ascii_string, draw_text_shadow_with_anm};
 
 pub const PLAYFIELD_X: f32 = 32.0;
 pub const PLAYFIELD_Y: f32 = 16.0;
@@ -473,6 +473,9 @@ pub fn draw_hud(
     life_count: u8,
     is_replay: bool,
 ) {
+    let banner_dims = spellcard_name
+        .filter(|s| !s.is_ascii())
+        .and_then(prepare_spellcard_banner);
     let Ok(anm) = global_anm().lock() else {
         return;
     };
@@ -694,9 +697,27 @@ pub fn draw_hud(
     }
     if let Some(sc) = spellcard_name {
         if sc.is_ascii() {
-            draw_text_shadow(sc, PLAYFIELD_X + 12.0, PLAYFIELD_Y + 26.0, 1.2, 0xffff_ccff);
-        } else {
-            draw_spellcard_banner(sc, PLAYFIELD_X + 12.0, PLAYFIELD_Y + 24.0);
+            draw_text_shadow_with_anm(
+                &anm,
+                sc,
+                PLAYFIELD_X + 12.0,
+                PLAYFIELD_Y + 26.0,
+                1.2,
+                0xffff_ccff,
+            );
+        } else if let Some((w, h)) = banner_dims
+            && w > 0
+            && h > 0
+        {
+            let _ = anm.draw_texture_rect(
+                "__spellcard_name",
+                0,
+                PLAYFIELD_X + 12.0,
+                PLAYFIELD_Y + 24.0,
+                w as f32,
+                h as f32,
+                0xffff_ffff,
+            );
         }
     }
     let _ = boss_hp_ratio;
@@ -964,7 +985,8 @@ pub fn draw_hud(
 
 /// Rasterizes and caches a UTF-8 (Japanese) spellcard name for the playfield
 /// top banner so `ab_glyph` only runs when the active spellcard changes.
-fn draw_spellcard_banner(text: &str, x: f32, y: f32) {
+/// Must be called **before** acquiring the `global_anm()` mutex in `draw_hud`.
+fn prepare_spellcard_banner(text: &str) -> Option<(u32, u32)> {
     use std::sync::{Mutex, OnceLock};
 
     #[derive(Default)]
@@ -975,31 +997,19 @@ fn draw_spellcard_banner(text: &str, x: f32, y: f32) {
     }
     static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(Cache::default()));
-    let Ok(mut guard) = cache.lock() else {
-        return;
-    };
+    let mut guard = cache.lock().ok()?;
     if guard.text != text
-        && let Some((w, h, rgba)) = dialogue::rasterize_line_rgba(text, 13.0, 0xffff_ccff, 340) {
-            if let Ok(mut anm) = global_anm().lock() {
-                anm.upload_dynamic_rgba("__spellcard_name", w, h, rgba);
-            }
-            guard.text.clear();
-            guard.text.push_str(text);
-            guard.w = w;
-            guard.h = h;
+        && let Some((w, h, rgba)) = dialogue::rasterize_line_rgba(text, 13.0, 0xffff_ccff, 340)
+    {
+        if let Ok(mut anm) = global_anm().lock() {
+            anm.upload_dynamic_rgba("__spellcard_name", w, h, rgba);
         }
-    if guard.w > 0 && guard.h > 0
-        && let Ok(anm) = global_anm().lock() {
-            let _ = anm.draw_texture_rect(
-                "__spellcard_name",
-                0,
-                x,
-                y,
-                guard.w as f32,
-                guard.h as f32,
-                0xffff_ffff,
-            );
-        }
+        guard.text.clear();
+        guard.text.push_str(text);
+        guard.w = w;
+        guard.h = h;
+    }
+    Some((guard.w, guard.h))
 }
 
 #[cfg(test)]

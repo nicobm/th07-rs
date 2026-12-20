@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use oxisound::{OxiSoundError, StreamConfig};
 
-const MAX_SFX_SLOTS: usize = 32;
+const MAX_SFX_SLOTS: usize = 38;
 const MAX_ACTIVE_SFX_VOICES: usize = 32;
 const MIXER_SAMPLE_RATE: u32 = 44_100;
 const CHUNK_FRAMES: usize = 512;
@@ -551,6 +551,12 @@ mod tests {
             out.extend_from_slice(&s.to_le_bytes());
         }
         out
+    }
+
+    #[test]
+    fn sfx_slot_capacity_covers_all_th07_sound_ids() {
+        assert_eq!(MAX_SFX_SLOTS, 38);
+        assert_eq!(crate::sound::SOUND_BUFFER_IDX_VOL.len(), 38);
     }
 
     #[test]
