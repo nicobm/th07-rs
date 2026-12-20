@@ -444,18 +444,34 @@ impl Player {
             }
     }
 
-    fn sync_border_state(&mut self, state: &mut GameState) {
-        if state.border_timer > 0 {
-            if self.border_state == BorderState::None {
-                if matches!(self.player_state, PlayerState::Alive | PlayerState::Border) {
-                    self.activate_border(state);
+    /// `Player::ActivateBorder` deferral rules (`Player.cpp:2081-2101`):
+    /// a running bomb, active dialogue, spawning/invulnerable state, or a
+    /// pending death respawn defers activation to `BORDER_READY`; a dead
+    /// player with a nonzero respawn timer breaks the queued Border instead.
+    fn try_activate_border(&mut self, state: &mut GameState, msg_active: bool) {
+        if self.is_bomb_in_use() || msg_active {
+            self.border_state = BorderState::Ready;
+            return;
+        }
+        match self.player_state {
+            PlayerState::Spawning | PlayerState::Invulnerable => {
+                self.border_state = BorderState::Ready;
+            }
+            PlayerState::Dead => {
+                if self.respawn_timer != 0 {
+                    self.break_border(state, false);
                 } else {
                     self.border_state = BorderState::Ready;
                 }
-            } else if self.border_state == BorderState::Ready
-                && self.player_state == PlayerState::Alive
-            {
-                self.activate_border(state);
+            }
+            _ => self.activate_border(state),
+        }
+    }
+
+    fn sync_border_state(&mut self, state: &mut GameState, msg_active: bool) {
+        if state.border_timer > 0 {
+            if matches!(self.border_state, BorderState::None | BorderState::Ready) {
+                self.try_activate_border(state, msg_active);
             }
         } else if self.border_state != BorderState::None
             && self.player_state != PlayerState::Border
@@ -731,6 +747,8 @@ impl Player {
         let alpha = (self.invuln_timer.max(0) as u32 * 255 / 30).min(255);
         self.player_vm.color = (alpha << 24) | 0x00ff_ffff;
         self.respawn_timer = 0;
+        self.vertical_movement_speed_multiplier_during_bomb = 1.0;
+        self.horizontal_movement_speed_multiplier_during_bomb = 1.0;
         if self.invuln_timer >= 30 {
             self.player_state = PlayerState::Invulnerable;
             self.player_vm.scale = [1.0, 1.0];
@@ -763,6 +781,11 @@ impl Player {
             PlayerState::Invulnerable => {
                 self.invuln_timer -= 1;
                 if self.invuln_timer <= 0 {
+                    if let Some(slot) = self.effect.take()
+                        && let Ok(mut fx) = crate::effect::global_effects().lock()
+                    {
+                        fx.clear_effect(slot);
+                    }
                     self.player_state = PlayerState::Alive;
                     self.invuln_timer = 0;
                     self.player_vm.color = 0xffff_ffff;
@@ -826,7 +849,7 @@ impl Player {
         self.pending_bomb_banner = None;
         self.pending_end_bomb_banner = false;
         self.anim_tick += 1;
-        self.sync_border_state(state);
+        self.sync_border_state(state, msg_active);
 
         // `UpdateBombProjectiles` clears all bomb damage-region widths every
         // frame before `UpdateShots` (via PlayerLaser) repopulates them.
@@ -1580,6 +1603,96 @@ mod tests {
         p.update(0, 0, &mut st);
         assert!(p.active_bomb.is_none());
         assert_eq!(p.bomb_timer, 0);
+    }
+
+    #[test]
+    fn border_activation_defers_for_dialogue_and_active_bombs() {
+        let mut p = player_with_sht();
+        let mut st = GameState {
+            border_timer: 540,
+            ..GameState::default()
+        };
+        p.player_state = PlayerState::Alive;
+        p.invuln_timer = 0;
+        p.respawn_timer = 15;
+
+        p.update_with_msg(0, 0, &mut st, true);
+        assert_eq!(p.border_state, BorderState::Ready);
+        assert_eq!(p.player_state, PlayerState::Alive);
+        p.update_with_msg(0, 0, &mut st, false);
+        assert_eq!(p.border_state, BorderState::Active);
+        assert_eq!(p.player_state, PlayerState::Border);
+
+        // A bomb in use also defers the next Border activation.
+        let mut p = player_with_sht();
+        let mut st = GameState {
+            border_timer: 540,
+            ..GameState::default()
+        };
+        p.player_state = PlayerState::Alive;
+        p.invuln_timer = 0;
+        p.respawn_timer = 15;
+        p.bomb_timer = 10;
+        p.update(0, 0, &mut st);
+        assert_eq!(p.border_state, BorderState::Ready);
+        assert_eq!(p.bomb_timer, 0);
+        p.update(0, 0, &mut st);
+        assert_eq!(p.border_state, BorderState::Active);
+    }
+
+    #[test]
+    fn dead_player_with_pending_respawn_breaks_queued_border() {
+        let mut p = player_with_sht();
+        let mut st = GameState {
+            border_timer: 540,
+            cherry: 10_000,
+            ..GameState::default()
+        };
+        p.player_state = PlayerState::Dead;
+        p.respawn_timer = 15;
+        p.border_state = BorderState::None;
+        p.update(0, 0, &mut st);
+        assert_eq!(p.border_state, BorderState::None);
+        assert_eq!(st.border_timer, 0);
+        assert_eq!(p.player_state, PlayerState::Invulnerable);
+        assert_eq!(st.cherry, 10_000);
+        assert!(p.pending_break_border);
+    }
+
+    #[test]
+    fn invulnerability_effect_clears_on_expiry_and_respawn_resets_bomb_speed() {
+        let mut p = player_with_sht();
+        let ctx = crate::effect::EffectCtx {
+            cam_pos: [0.0; 3],
+            cam_look: [0.0, 0.0, 1.0],
+            player_pos: [0.0; 3],
+            cherry: 0,
+            cherry_max: 50_000,
+        };
+        let slot = {
+            let mut fx = crate::effect::global_effects().lock().expect("effects");
+            fx.spawn_special_effect(25, [0.0, 0.0, 0.0], 3, 0xffff_ffff, &ctx, None)
+                .expect("special effect slot")
+        };
+        p.effect = Some(slot);
+        p.player_state = PlayerState::Invulnerable;
+        p.invuln_timer = 1;
+        let mut st = GameState::default();
+        p.update(0, 0, &mut st);
+        assert_eq!(p.player_state, PlayerState::Alive);
+        assert_eq!(p.effect, None);
+        assert!(!crate::effect::global_effects()
+            .lock()
+            .expect("effects")
+            .effects[slot]
+            .in_use);
+
+        p.horizontal_movement_speed_multiplier_during_bomb = 0.25;
+        p.vertical_movement_speed_multiplier_during_bomb = 0.25;
+        p.invuln_timer = 30;
+        p.respawn();
+        assert_eq!(p.horizontal_movement_speed_multiplier_during_bomb, 1.0);
+        assert_eq!(p.vertical_movement_speed_multiplier_during_bomb, 1.0);
     }
 
     #[test]
