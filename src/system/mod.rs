@@ -47,6 +47,7 @@ pub struct Supervisor {
     pub prev_input: u16,
     pub prev_game_input: u16,
     pub pause_cursor: usize,
+    pub stage_fade_frames: i32,
     pub frame: i32,
     pub fps: f32,
 }
@@ -76,6 +77,7 @@ impl Supervisor {
             prev_input: 0,
             prev_game_input: 0,
             pause_cursor: 0,
+            stage_fade_frames: 0,
             frame: 0,
             fps: 60.0,
         }
@@ -236,6 +238,9 @@ impl Supervisor {
         }
         self.game.stage = next;
         self.game.stage_frame = 0;
+        self.player.bullets.clear();
+        self.player.active_bomb = None;
+        self.player.bomb_timer = 0;
         self.stage = Some(Stage::load(next));
         Self::reset_stage_effects(next);
         let combat = CombatWorld::new(next);
@@ -243,11 +248,15 @@ impl Supervisor {
         self.combat = Some(combat);
         self.dialogue = Some(DialogueVm::load(next, self.game.shot_type));
         self.popups.clear();
+        self.stage_fade_frames = 45;
         self.replay.begin_stage_recording(next, &self.game, seed);
     }
 
     pub fn tick(&mut self, input: u16) {
         self.frame += 1;
+        if self.stage_fade_frames > 0 {
+            self.stage_fade_frames -= 1;
+        }
         let pressed = |bit: u16| (input & bit) != 0 && (self.prev_input & bit) == 0;
 
         match self.state {
@@ -478,6 +487,10 @@ impl Supervisor {
                 self.popups.draw();
                 if let Some(dlg) = &self.dialogue {
                     dlg.draw();
+                }
+                if self.stage_fade_frames > 0 {
+                    let alpha = ((self.stage_fade_frames as f32 / 45.0).clamp(0.0, 1.0) * 255.0) as u32;
+                    draw_solid_rect(32.0, 16.0, 384.0, 448.0, alpha << 24, false);
                 }
 
                 let (b_name, b_hp, b_x, sc_name, sc_secs) = match self

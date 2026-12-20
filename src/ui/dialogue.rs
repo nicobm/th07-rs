@@ -202,12 +202,34 @@ impl DialogueVm {
             }
             match ins.opcode {
                 0 => {
-                    // MSG_DELETE
+                    // MSG_DELETE (`Gui.cpp:842-844`)
                     self.active_script = None;
+                    self.left_portrait = None;
+                    self.right_portrait = None;
+                    self.lines = [String::new(), String::new()];
+                    self.line_dims = [(0, 0), (0, 0)];
+                    self.line_dirty = [false, false];
                     return;
                 }
-                1 | 2 => {
-                    // MSG_SHOW_PORTRAIT / MSG_CHANGE_FACE
+                1 => {
+                    // MSG_SHOW_PORTRAIT (`Gui.cpp:845-866`): arg 2 is an ANM
+                    // script index, not a face sprite ID. Only initialize the
+                    // portrait slot to expression 0 if not yet shown.
+                    let side = ins.arg_i16(0);
+                    if side == 0 {
+                        if self.left_portrait.is_none() {
+                            self.left_portrait = Some(0);
+                        }
+                        self.active_speaker = 0;
+                    } else {
+                        if self.right_portrait.is_none() {
+                            self.right_portrait = Some(0);
+                        }
+                        self.active_speaker = 1;
+                    }
+                }
+                2 => {
+                    // MSG_CHANGE_FACE (`Gui.cpp:867-874`)
                     let side = ins.arg_i16(0);
                     let expr = i32::from(ins.arg_i16(2)).max(0);
                     if side == 0 {
@@ -219,13 +241,21 @@ impl DialogueVm {
                     }
                 }
                 3 => {
-                    // MSG_DIALOGUE
+                    // MSG_DIALOGUE (`Gui.cpp:897-924`): setting line 0 clears
+                    // line 1 so old text does not linger beneath a 1-line box.
                     let line_idx = (ins.arg_i16(2).clamp(0, 1)) as usize;
+                    if line_idx == 0 {
+                        self.lines[1].clear();
+                        self.line_dims[1] = (0, 0);
+                        self.line_dirty[1] = true;
+                    }
                     self.lines[line_idx] = ins.dialogue_text();
                     self.line_dirty[line_idx] = true;
                 }
                 4 => {
-                    // MSG_PAUSE
+                    // MSG_PAUSE (`Gui.cpp:925-939`): flush dirty text lines
+                    // before returning so dialogue text is visible during pause.
+                    self.flush_dirty_lines();
                     self.pause_frames = ins.arg_i32(0).clamp(15, 360);
                     self.pc += 1;
                     return;
@@ -250,12 +280,22 @@ impl DialogueVm {
         self.timer += if fast_skip { 4 } else { 1 };
         if self.pc >= instrs.len() {
             self.active_script = None;
+            self.left_portrait = None;
+            self.right_portrait = None;
         }
 
+        self.flush_dirty_lines();
+    }
+
+    fn flush_dirty_lines(&mut self) {
         // Upload dirty Japanese text lines as GPU textures
         for i in 0..2 {
             if self.line_dirty[i] {
                 self.line_dirty[i] = false;
+                if self.lines[i].is_empty() {
+                    self.line_dims[i] = (0, 0);
+                    continue;
+                }
                 let key = format!("__msg_line_{i}");
                 if let Some((w, h, rgba)) =
                     rasterize_line_rgba(&self.lines[i], 16.0, 0xffff_ffff, 360)
