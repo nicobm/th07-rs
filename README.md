@@ -1,4 +1,6 @@
-# th07-rs
+# th07-rs _(th07)_
+
+Rust translation of the th07 (東方妖々夢　～ Perfect Cherry Blossom.) decompilation
 
 **Work in progress — playable Linux port under active development!**
 
@@ -8,38 +10,23 @@ A **100% pure-Rust translation** of [some100/th07](https://github.com/some100/th
 
 > **Important:** This repository contains **no game data or copyrighted assets**. You must legally own the original Japanese v1.00b edition of *東方妖々夢　～ Perfect Cherry Blossom.* by Team Shanghai Alice and supply your own game files.
 
-## How to build
+The repository is named `th07-rs` while the Cargo package and binary are named `th07`.
 
-```bash
-cargo build --release --bin th07
-```
+## Table of Contents
 
-Verify your game assets and install the binary, desktop entry, and icon into `~/.local` (no `sudo` required):
+- [Background](#background)
+- [Install](#install)
+- [Usage](#usage)
+- [Game Assets (v1.00b Japanese)](#game-assets-v100b-japanese)
+- [Project Layout](#project-layout)
+- [Testing & Verification](#testing--verification)
+- [Troubleshooting](#troubleshooting)
+- [Maintainers](#maintainers)
+- [Thanks](#thanks)
+- [Contributing](#contributing)
+- [License](#license)
 
-```bash
-cargo run --release -- verify "/path/to/touhou7_archive.zip"
-cargo run --release -- install "/path/to/touhou7_archive.zip"
-th07
-```
-
-`verify` scans a folder (any nesting) or `.zip`, prints the SHA-256 checksums of `Th07.dat` and `Thbgm.dat` when they match official v1.00b, and checks that every track listed in `thbgm.fmt` is present and playable in `Thbgm.dat`. The original `Th07.exe` is never required, checked, or executed.
-
-## Index
-
-1. [Overview](#1-overview)
-2. [Technologies Used](#2-technologies-used)
-3. [Project Layout](#3-project-layout)
-4. [Required Game Assets (v1.00b Japanese)](#4-required-game-assets-v100b-japanese)
-5. [Requirements & Dependencies](#5-requirements--dependencies)
-6. [Usage & Controls](#6-usage--controls)
-7. [Testing & Verification](#7-testing--verification)
-8. [Troubleshooting](#8-troubleshooting)
-9. [License](#9-license)
-10. [Credits and Acknowledgments](#10-credits-and-acknowledgments)
-
----
-
-## 1. Overview
+## Background
 
 **[some100/th07](https://github.com/some100/th07)** is a **100% implemented matching C++ decompilation** (~99.78% byte-accurate) targeting the 32-bit Windows MSVC 7.0 executable (`Th07.exe` v1.00b). **`th07-rs`** is a faithful source-level translation of that decompilation into native **64-bit Linux (`x86_64`)** Rust — **not** a static recompilation of the `.exe`.
 
@@ -81,7 +68,7 @@ It preserves:
 
 ---
 
-## 2. Technologies Used
+### Technologies Used
 
 - **Language:** 100% pure Rust (Edition 2024), including all developer and verification tools in [`tools/`](tools/).
 - **Windowing & Input:** `winit` (Wayland-only via `wayland-dlopen` and `wayland-csd-adwaita`, with automatic CJK+Latin font selection for GNOME/Adwaita client-side window titles).
@@ -91,63 +78,16 @@ It preserves:
 
 ---
 
-## 3. Project Layout
+## Install
 
-```text
-th07-rs/
-├── Cargo.toml             # Crate manifest
-├── Cargo.lock             # Pinned pure-Rust dependency lockfile
-├── LICENSE                # MIT License
-├── assets/
-│   └── th07-rs.svg        # Original TH07 scalable launcher icon
-├── tools/                 # Pure-Rust asset inspectors, byte-exact tests & gameplay verifier
-└── src/
-    ├── lib.rs             # Crate root exporting engine submodules
-    ├── anm/               # ANM v2 parser, sprite animation VM, texture atlas & text rendering
-    ├── assets/            # Asset discovery (`Th07.dat`, `Thbgm.dat`, loose saves/replays)
-    ├── audio/             # Pure-Rust `oxisound-pulse` stereo mixer
-    ├── bin/               # `th07` CLI & game entrypoint
-    ├── combat/            # Bullets, enemies, lasers, trails, `ItemManager` pool, ECL VM & all 24 EX ops
-    ├── compat/            # Shift-JIS (CP932) decoder, D3D8/D3DX math & Win32 shims
-    ├── core/              # Safe calc/draw chains, PRNG, timers, math, colors, globals
-    ├── effect/            # `EffectManager` pool (400 normal + 8 special) & `ScreenEffect` fades/shakes/pulses
-    ├── game/              # `GameState`, Cherry & Supernatural Border mechanics, 20-track Music Room
-    ├── installer/         # Pure-Rust SHA-256 verifier, ZIP reader & rootless ~/.local installer
-    ├── pbg4/              # PBG4 archive reader & LZSS compression/decompression
-    ├── platform/          # Wayland (`winit`), Vulkan/GL (`wgpu`), CJK CSD, offscreen frame dump
-    ├── player/            # Player shots, `BombData` spellcard specs, Stage 3D geometry & STD engine
-    ├── replay/            # `T7RP` replay format, live recorder/player & `Th07.cfg` (56-byte) codec
-    ├── screens/           # Title, menus, `musiccmt.txt`, `.end` ending scripts & `score.dat` (`TH7K`)
-    ├── sound/             # `SoundPlayer`, `thbgm.fmt` parser & `Thbgm.dat` PCM streamer
-    ├── system/            # `Supervisor`, 60 FPS Wayland/Vulkan main loop & Linux gamepad backend
-    └── ui/                # HUD GUI (`front.anm`, `ename.png`), score popups, `AsciiManager` & `MSG` VM
-```
-
----
-
-## 4. Required Game Assets (v1.00b Japanese)
-
-The authentic v1.00b release of Touhou 07 is **100% in Japanese** (encoded in Shift-JIS). No official English translation ever existed; English versions circulate only as community fan patches (`th07e.dat` or `thpatch`/`thcrap`).
-
-Compare your files against the official **SHA-256** checksums of the two required Japanese assets (matching [some100/th07](https://github.com/some100/th07)):
-
-| Original File | Role | Official v1.00b SHA-256 |
-| :--- | :--- | :--- |
-| `Th07.dat` | PBG4 archive (ANM v2, STD, ECL, MSG, SFX WAVs, `thbgm.fmt`) | `5fe8d772191505bf208f966da8070ee0a9e0d0ee8567a8827ef3a362bcb0c287` |
-| `Thbgm.dat` | 20-track lossless stereo PCM soundtrack | `e4ac97b24ffa46d0bf769e6d202b697625d7318bd8e2590ad7a8bf569d8759c5` |
-
-The original `Th07.exe` is not required: the port never executes it. Only these two asset archives are needed. Clean Japanese `Th07.dat` is automatically prioritized over fan-patched `th07e.dat` if both exist in the same folder. `th07 verify <DIR|ZIP>` reports the matching SHA-256 hashes and verifies all 20 tracks in `thbgm.fmt` against `Thbgm.dat`.
-
----
-
-## 5. Requirements & Dependencies
+### Dependencies
 
 ### Minimum System Requirements
 
 - **OS:** Any 64-bit (`x86_64`) Linux distribution (Fedora, Debian, Ubuntu, Arch, Void, Alpine, openSUSE, NixOS, SteamOS, etc.).
 - **Display & Graphics:** A Wayland desktop session with a Vulkan-capable GPU driver (or OpenGL / Mesa Zink fallback via `TH07_BACKEND=gl`).
 - **Audio:** PipeWire or PulseAudio (standard on modern Linux desktops; optional via `TH07_NO_AUDIO=1`).
-- **Game Data:** Your own legal copy of *Touhou 07 v1.00b* (see [Section 4](#4-required-game-assets-v100b-japanese)).
+- **Game Data:** Your own legal copy of *Touhou 07 v1.00b* (see [Game Assets](#game-assets-v100b-japanese)).
 
 ### What Each Package Does (in plain language)
 
@@ -201,9 +141,25 @@ You do **not** need to install `cargo` or `gcc` directly onto your host system (
 
 ---
 
-## 6. Usage & Controls
+### Build
+
+```bash
+cargo build --release --bin th07
+```
+
+## Usage
 
 ### Installing or running directly
+
+Verify your game assets and install the binary, desktop entry, and icon into `~/.local` (no `sudo` required):
+
+```bash
+cargo run --release -- verify "/path/to/touhou7_archive.zip"
+cargo run --release -- install "/path/to/touhou7_archive.zip"
+th07
+```
+
+`verify` scans a folder (any nesting) or `.zip`, prints the SHA-256 checksums of `Th07.dat` and `Thbgm.dat` when they match official v1.00b, and checks that every track listed in `thbgm.fmt` is present and playable in `Thbgm.dat`. The original `Th07.exe` is never required, checked, or executed.
 
 `install` accepts either a **folder (any directory tree)** or a **`.zip` archive**, validates `Th07.dat` and `Thbgm.dat` (including all 20 BGM tracks), and installs without root privileges (copying existing `Th07.cfg`/`Score.dat` only if the installed copies do not exist yet):
 
@@ -254,7 +210,56 @@ Both ergonomic **WASD + JKL** and classic Touhou bindings are active simultaneou
 
 ---
 
-## 7. Testing & Verification
+## Game Assets (v1.00b Japanese)
+
+The authentic v1.00b release of Touhou 07 is **100% in Japanese** (encoded in Shift-JIS). No official English translation ever existed; English versions circulate only as community fan patches (`th07e.dat` or `thpatch`/`thcrap`).
+
+Compare your files against the official **SHA-256** checksums of the two required Japanese assets (matching [some100/th07](https://github.com/some100/th07)):
+
+| Original File | Role | Official v1.00b SHA-256 |
+| :--- | :--- | :--- |
+| `Th07.dat` | PBG4 archive (ANM v2, STD, ECL, MSG, SFX WAVs, `thbgm.fmt`) | `5fe8d772191505bf208f966da8070ee0a9e0d0ee8567a8827ef3a362bcb0c287` |
+| `Thbgm.dat` | 20-track lossless stereo PCM soundtrack | `e4ac97b24ffa46d0bf769e6d202b697625d7318bd8e2590ad7a8bf569d8759c5` |
+
+The original `Th07.exe` is not required: the port never executes it. Only these two asset archives are needed. Clean Japanese `Th07.dat` is automatically prioritized over fan-patched `th07e.dat` if both exist in the same folder. `th07 verify <DIR|ZIP>` reports the matching SHA-256 hashes and verifies all 20 tracks in `thbgm.fmt` against `Thbgm.dat`.
+
+---
+
+## Project Layout
+
+```text
+th07-rs/
+├── Cargo.toml             # Crate manifest
+├── Cargo.lock             # Pinned pure-Rust dependency lockfile
+├── LICENSE                # MIT License
+├── assets/
+│   └── th07-rs.svg        # Original TH07 scalable launcher icon
+├── tools/                 # Pure-Rust asset inspectors, byte-exact tests & gameplay verifier
+└── src/
+    ├── lib.rs             # Crate root exporting engine submodules
+    ├── anm/               # ANM v2 parser, sprite animation VM, texture atlas & text rendering
+    ├── assets/            # Asset discovery (`Th07.dat`, `Thbgm.dat`, loose saves/replays)
+    ├── audio/             # Pure-Rust `oxisound-pulse` stereo mixer
+    ├── bin/               # `th07` CLI & game entrypoint
+    ├── combat/            # Bullets, enemies, lasers, trails, `ItemManager` pool, ECL VM & all 24 EX ops
+    ├── compat/            # Shift-JIS (CP932) decoder, D3D8/D3DX math & Win32 shims
+    ├── core/              # Safe calc/draw chains, PRNG, timers, math, colors, globals
+    ├── effect/            # `EffectManager` pool (400 normal + 8 special) & `ScreenEffect` fades/shakes/pulses
+    ├── game/              # `GameState`, Cherry & Supernatural Border mechanics, 20-track Music Room
+    ├── installer/         # Pure-Rust SHA-256 verifier, ZIP reader & rootless ~/.local installer
+    ├── pbg4/              # PBG4 archive reader & LZSS compression/decompression
+    ├── platform/          # Wayland (`winit`), Vulkan/GL (`wgpu`), CJK CSD, offscreen frame dump
+    ├── player/            # Player shots, `BombData` spellcard specs, Stage 3D geometry & STD engine
+    ├── replay/            # `T7RP` replay format, live recorder/player & `Th07.cfg` (56-byte) codec
+    ├── screens/           # Title, menus, `musiccmt.txt`, `.end` ending scripts & `score.dat` (`TH7K`)
+    ├── sound/             # `SoundPlayer`, `thbgm.fmt` parser & `Thbgm.dat` PCM streamer
+    ├── system/            # `Supervisor`, 60 FPS Wayland/Vulkan main loop & Linux gamepad backend
+    └── ui/                # HUD GUI (`front.anm`, `ename.png`), score popups, `AsciiManager` & `MSG` VM
+```
+
+---
+
+## Testing & Verification
 
 Safety and code-quality guarantees enforced across the crate (`Cargo.toml`, `src/lib.rs`, and `src/bin/th07.rs`):
 
@@ -290,7 +295,7 @@ If a run ever stalls, launch with `TH07_TRACE_FRAMES=1 th07` to print a one-line
 
 ---
 
-## 8. Troubleshooting
+## Troubleshooting
 
 - **Alpine Linux (`musl`) dynamic linking:** Because `winit` and `wgpu` load `libwayland-client.so` and `libvulkan.so` dynamically via `dlopen`, compile dynamically on `musl` targets:
   ```bash
@@ -302,15 +307,21 @@ If a run ever stalls, launch with `TH07_TRACE_FRAMES=1 th07` to print a one-line
 
 ---
 
-## 9. License
+## Maintainers
 
-Released under the **MIT License** ([`LICENSE`](LICENSE)), based on [some100/th07](https://github.com/some100/th07) (CC0 1.0 Universal). Original Touhou Project assets and music remain the property of Team Shanghai Alice and are not included in this repository.
+- [nicobm](https://github.com/nicobm)
 
----
-
-## 10. Credits and Acknowledgments
+## Thanks
 
 - **[some100/th07](https://github.com/some100/th07)** for the matching C++ decompilation of Touhou 07.
 - **[GensokyoClub/th06](https://github.com/GensokyoClub/th06)** for the foundational matching C++ decompilation of Touhou 06.
 - **[nicobm/th06-rs](https://github.com/nicobm/th06-rs)** for the pure-Rust Wayland / Vulkan / `oxisound-pulse` engine architecture.
 - **Team Shanghai Alice (ZUN)** for *東方妖々夢　～ Perfect Cherry Blossom.*
+
+## Contributing
+
+Questions and bug reports are welcome in [GitHub Issues](https://github.com/nicobm/th07-rs/issues). Pull requests are accepted; keep the crate 100% safe Rust, avoid adding copyrighted game data, and make sure formatting, Clippy, and the test suite pass before opening one.
+
+## License
+
+Released under the **MIT License** ([`LICENSE`](LICENSE), © 2026 Nicolás (nicobm)), based on [some100/th07](https://github.com/some100/th07) (CC0 1.0 Universal). Original Touhou Project assets and music remain the property of Team Shanghai Alice and are not included in this repository.
