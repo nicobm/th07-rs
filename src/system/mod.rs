@@ -73,6 +73,10 @@ pub struct Supervisor {
     /// (`GameManager.cpp:294-307`).
     pub bullet_lag_time: i32,
     pub slow_mode_slow_active: bool,
+    /// Currently displayed boss/midboss name (`GuiImpl` enemy-name texture;
+    /// starts as the stage midboss and switches to the stage boss on
+    /// `MsgRead(msgIdx % 10 == 0)`).
+    pub boss_name: &'static str,
 }
 
 impl Default for Supervisor {
@@ -113,6 +117,17 @@ impl Supervisor {
             demo_fade: None,
             bullet_lag_time: 0,
             slow_mode_slow_active: false,
+            boss_name: CombatWorld::stage_midboss_name(1),
+        }
+    }
+
+    /// `GuiImpl::MsgRead` (`Gui.cpp:775-808`): a dialogue with
+    /// `msgIdx % 10 == 0` switches the boss-name banner to the stage boss.
+    fn boss_name_for_msg(stage: i32, msg_id: i32, current: &'static str) -> &'static str {
+        if msg_id % 10 == 0 {
+            CombatWorld::stage_boss_info(stage).0
+        } else {
+            current
         }
     }
 
@@ -300,6 +315,7 @@ impl Supervisor {
         self.game = game;
         self.player = Player::new(shot_type);
         self.stage = Some(Stage::load(stage_num));
+        self.boss_name = CombatWorld::stage_midboss_name(stage_num);
         Self::reset_stage_effects(stage_num);
         let combat = CombatWorld::new(stage_num);
         let seed = combat.rng.get_seed();
@@ -355,6 +371,7 @@ impl Supervisor {
         self.game = game;
         self.player = Player::new(shot_type);
         self.stage = Some(Stage::load(stage_num));
+        self.boss_name = CombatWorld::stage_midboss_name(stage_num);
         Self::reset_stage_effects(stage_num);
         let mut combat = CombatWorld::new(stage_num);
         if let Some(seed) = self
@@ -461,6 +478,7 @@ impl Supervisor {
         self.player.is_bombing = false;
         self.player.effective_framerate_multiplier = 1.0;
         self.stage = Some(Stage::load(next));
+        self.boss_name = CombatWorld::stage_midboss_name(next);
         Self::reset_stage_effects(next);
         let combat = CombatWorld::new(next);
         let seed = combat.rng.get_seed();
@@ -752,6 +770,11 @@ impl Supervisor {
                         if let Some(msg_id) = combat.pending_msg.take() {
                             // `GuiImpl::MsgRead`: clear bullets, non-boss
                             // enemies and collect items when a dialogue starts.
+                            self.boss_name = Self::boss_name_for_msg(
+                                self.game.stage,
+                                msg_id,
+                                self.boss_name,
+                            );
                             combat.clear_for_msg(&mut self.game);
                             popup_requests.extend(std::mem::take(&mut combat.pending_popups));
                             if msg_id % 10 == 0 && self.game.stage >= 6 {
@@ -1085,7 +1108,7 @@ impl Supervisor {
                     .and_then(|c| c.active_boss())
                 {
                     Some(boss) => (
-                        Some(boss.name),
+                        Some(self.boss_name),
                         Some(boss.hp as f32 / boss.max_hp.max(1) as f32),
                         boss.spellcard.as_deref().filter(|_| spellcard_active),
                     ),
@@ -1247,6 +1270,23 @@ pub fn run_game_loop() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn boss_name_starts_at_midboss_and_switches_on_boss_msg() {
+        assert_eq!(CombatWorld::stage_midboss_name(1), "Cirno");
+        assert_eq!(CombatWorld::stage_midboss_name(2), "Chen");
+        assert_eq!(CombatWorld::stage_midboss_name(4), "Lily White");
+        assert_eq!(CombatWorld::stage_midboss_name(7), "Chen");
+        assert_eq!(CombatWorld::stage_midboss_name(8), "Ran Yakumo");
+        let mid = CombatWorld::stage_midboss_name(1);
+        assert_eq!(mid, "Cirno");
+        assert_eq!(
+            Supervisor::boss_name_for_msg(1, 5, mid),
+            "Cirno",
+            "non-boss dialogue keeps midboss name"
+        );
+        assert_eq!(Supervisor::boss_name_for_msg(1, 0, mid), "Letty Whiterock");
+    }
 
     #[test]
     fn slow_mode_lag_cadence_matches_game_manager_cpp() {

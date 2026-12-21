@@ -1258,6 +1258,22 @@ impl CombatWorld {
         }
     }
 
+    /// Initial boss-name texture copied by `GuiImpl::AddedCallback`
+    /// (`Gui.cpp:510-640`): stage midboss names. The stage boss name replaces
+    /// it when `MsgRead` loads a script with `msgIdx % 10 == 0`
+    /// (`Gui.cpp:775-808`).
+    #[must_use]
+    pub const fn stage_midboss_name(stage: i32) -> &'static str {
+        match stage {
+            1 => "Cirno",
+            2 | 7 => "Chen",
+            3 => "Alice Margatroid",
+            4 => "Lily White",
+            5 | 6 => "Youmu Konpaku",
+            _ => "Ran Yakumo",
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn make_enemy(
         enm_anm: &str,
