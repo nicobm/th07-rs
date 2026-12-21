@@ -215,7 +215,7 @@ mod tests {
 
     #[test]
     fn roundtrip_ascii_and_binary() {
-        let sample = b"Touhou Youyoumu ~ Perfect Cherry Blossom. Touhou Youyoumu ~ Perfect Cherry Blossom. 0123456789";
+        let sample = "東方妖々夢　～ Perfect Cherry Blossom. 東方妖々夢　～ Perfect Cherry Blossom. 0123456789".as_bytes();
         let packed = compress(sample);
         assert!(packed.len() < sample.len());
         let unpacked = decompress(&packed, sample.len());

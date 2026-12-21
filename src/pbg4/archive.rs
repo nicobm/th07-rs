@@ -194,7 +194,7 @@ mod tests {
 
     #[test]
     fn synthetic_pbg4_roundtrip() {
-        let payload_a = b"Hello from Touhou 07 Perfect Cherry Blossom.";
+        let payload_a = "Hello from 東方妖々夢　～ Perfect Cherry Blossom.".as_bytes();
         let payload_b = b"CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC";
         let comp_a = lzss::compress(payload_a);
         let comp_b = lzss::compress(payload_b);

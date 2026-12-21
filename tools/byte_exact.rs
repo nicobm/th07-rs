@@ -40,7 +40,7 @@ fn th07_cfg_roundtrip_exact_56_bytes() {
 
 #[test]
 fn replay_obfuscation_and_checksum() {
-    let orig = b"T7RP Stage 1 Perfect Cherry Blossom.".to_vec();
+    let orig = "T7RP 東方妖々夢　～ Perfect Cherry Blossom.".as_bytes().to_vec();
     let header = [0u8; REPLAY_HEADER_SIZE];
     let csum = replay_checksum(&header, &orig);
     let mut buf = orig.clone();
