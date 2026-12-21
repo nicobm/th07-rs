@@ -536,15 +536,15 @@ impl Player {
     fn update_border_and_bomb_state(
         &mut self,
         input: u16,
-        prev_input: u16,
+        _prev_input: u16,
         state: &mut GameState,
         msg_active: bool,
     ) -> bool {
         let mut bomb_just_activated = false;
-        let bomb_pressed =
-            (input & button::TH_BUTTON_BOMB) != 0 && (prev_input & button::TH_BUTTON_BOMB) == 0;
+        // `IS_PRESSED_GAME(TH_BUTTON_BOMB)` is a held-input test, not an edge.
+        let bomb_held = (input & button::TH_BUTTON_BOMB) != 0;
 
-        if self.border_state != BorderState::None && !self.is_bomb_in_use() && bomb_pressed {
+        if self.border_state != BorderState::None && !self.is_bomb_in_use() && bomb_held {
             self.break_border(state, true);
             self.is_bombing = false;
             return false;
@@ -568,7 +568,7 @@ impl Player {
         } else {
             self.bomb_timer = 0;
             self.is_bombing = false;
-            if bomb_pressed
+            if bomb_held
                 && !msg_active
                 && self.respawn_timer != 0
                 && state.bombs > 0
@@ -614,19 +614,37 @@ impl Player {
     fn handle_player_inputs(&mut self, input: u16, state: &GameState, msg_active: bool) {
         self.focused = (input & button::TH_BUTTON_FOCUS) != 0;
 
+        // `Player.cpp:1253-1287`: Up overrides Down, and Right overrides Left
+        // when opposite directions are held together.
+        let left = (input & button::TH_BUTTON_LEFT) != 0;
+        let right = (input & button::TH_BUTTON_RIGHT) != 0;
+        let up = (input & button::TH_BUTTON_UP) != 0;
+        let down = (input & button::TH_BUTTON_DOWN) != 0;
         let mut dx = 0.0f32;
         let mut dy = 0.0f32;
-        if (input & button::TH_BUTTON_LEFT) != 0 {
-            dx -= 1.0;
-        }
-        if (input & button::TH_BUTTON_RIGHT) != 0 {
-            dx += 1.0;
-        }
-        if (input & button::TH_BUTTON_UP) != 0 {
-            dy -= 1.0;
-        }
-        if (input & button::TH_BUTTON_DOWN) != 0 {
-            dy += 1.0;
+        if up {
+            dy = -1.0;
+            if left {
+                dx = -1.0;
+            }
+            if right {
+                dx = 1.0;
+            }
+        } else if down {
+            dy = 1.0;
+            if left {
+                dx = -1.0;
+            }
+            if right {
+                dx = 1.0;
+            }
+        } else {
+            if left {
+                dx = -1.0;
+            }
+            if right {
+                dx = 1.0;
+            }
         }
         self.move_dir = if dx < 0.0 {
             -1
@@ -769,12 +787,15 @@ impl Player {
             self.player_vm.color = (alpha << 24) | 0x00ff_ffff;
             self.player_vm.additive = true;
             self.player_vm.blend_mode = 1;
+            self.previous_horizontal_speed = 0.0;
+            self.previous_vertical_speed = 0.0;
             if self.invuln_timer >= 30 {
                 self.player_state = PlayerState::Spawning;
                 self.x = PLAYFIELD_X + PLAYFIELD_W * 0.5;
                 self.y = PLAYFIELD_Y + PLAYFIELD_H - 64.0;
                 self.invuln_timer = 0;
                 self.player_vm.scale = [3.0, 3.0];
+                self.set_player_anim_script(0);
                 if state.lives <= 0 {
                     self.pending_game_over = true;
                 } else {
@@ -2083,6 +2104,63 @@ mod tests {
         assert_eq!(p.bullets.len(), 1);
         assert!((p.bullets[0].x - (PLAYFIELD_X + 104.0)).abs() < 1e-4);
         assert!((p.bullets[0].y - (PLAYFIELD_Y + 98.0)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn held_bomb_chains_after_bomb_end_and_opposite_directions_follow_cpp_priority() {
+        let mut p = player_with_sht();
+        let mut st = GameState {
+            bombs: 3,
+            ..GameState::default()
+        };
+        p.player_state = PlayerState::Alive;
+        p.invuln_timer = 0;
+        p.respawn_timer = 15;
+        assert!(p.update(button::TH_BUTTON_BOMB, 0, &mut st));
+        assert_eq!(st.bombs, 2);
+        let mut ended = false;
+        for _ in 0..600 {
+            p.update(button::TH_BUTTON_BOMB, button::TH_BUTTON_BOMB, &mut st);
+            if p.active_bomb.is_none() {
+                ended = true;
+                break;
+            }
+        }
+        assert!(ended, "first bomb finishes");
+        assert_eq!(st.bombs, 2, "the frame the bomb ends does not spend another bomb");
+        p.update(button::TH_BUTTON_BOMB, button::TH_BUTTON_BOMB, &mut st);
+        assert_eq!(
+            st.bombs, 1,
+            "holding Bomb starts the next bomb like IS_PRESSED_GAME"
+        );
+        assert!(p.active_bomb.is_some());
+
+        let mut p = Player::new(ShotType::ReimuA);
+        p.player_state = PlayerState::Alive;
+        p.invuln_timer = 0;
+        p.respawn_timer = 15;
+        p.x = PLAYFIELD_X + 100.0;
+        p.y = PLAYFIELD_Y + 100.0;
+        let mut st = GameState::default();
+        let speed = ShotType::ReimuA.move_speeds().0;
+        p.update(
+            button::TH_BUTTON_LEFT | button::TH_BUTTON_RIGHT,
+            0,
+            &mut st,
+        );
+        assert!(
+            (p.x - (PLAYFIELD_X + 100.0 + speed)).abs() < 1e-4,
+            "Right wins over Left"
+        );
+        p.update(
+            button::TH_BUTTON_UP | button::TH_BUTTON_DOWN,
+            0,
+            &mut st,
+        );
+        assert!(
+            (p.y - (PLAYFIELD_Y + 100.0 - speed)).abs() < 1e-4,
+            "Up wins over Down"
+        );
     }
 
     #[test]

@@ -265,9 +265,9 @@ impl GameState {
             num_retries: 0,
             lives: 2,
             bombs: shot_type.initial_bombs(),
-            // `GameManager::AddedCallback`: practice stages 2-6 set power to
-            // 128; Extra/Phantasm also start fully powered.
-            power: if (practice && stage >= 2) || stage >= 7 {
+            // `GameManager::AddedCallback`: only practice stages 2-6 start
+            // powered to 128; Extra/Phantasm normal runs start at 0.
+            power: if practice && stage >= 2 {
                 128
             } else {
                 0
@@ -720,8 +720,10 @@ mod tests {
         }
         let extra = GameState::new(Difficulty::Extra, ShotType::ReimuA, 7, false);
         assert_eq!((extra.cherry, extra.cherry_max), (200_000, 400_000));
+        assert_eq!(extra.power, 0, "Extra normal runs start at 0 power");
         let phantasm = GameState::new(Difficulty::Phantasm, ShotType::ReimuA, 8, false);
         assert_eq!((phantasm.cherry, phantasm.cherry_max), (300_000, 400_000));
+        assert_eq!(phantasm.power, 0, "Phantasm normal runs start at 0 power");
 
         let practice1 = GameState::new(Difficulty::Normal, ShotType::ReimuA, 1, true);
         assert_eq!(practice1.power, 0, "practice stage 1 keeps 0 power");

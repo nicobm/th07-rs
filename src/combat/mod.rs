@@ -1295,9 +1295,9 @@ impl CombatWorld {
             x: screen_x,
             y: screen_y,
             vx: 0.0,
-            vy: 1.0,
-            speed: 1.0,
-            angle: std::f32::consts::FRAC_PI_2,
+            vy: 0.0,
+            speed: 0.0,
+            angle: 0.0,
             angular_vel: 0.0,
             accel: 0.0,
             move_mode: MoveMode::Axis,
@@ -1321,7 +1321,11 @@ impl CombatWorld {
             bullet_rank_amount2: [0, 0],
             shoot_interval: 0,
             shoot_timer: 0,
-            bullet_props: None,
+            bullet_props: Some(BulletProps {
+                sound_idx: 7,      // SOUND_BOMB_MARISA_A_FOCUS
+                sound_override: 25, // SOUND_DIR_CHANGING
+                ..BulletProps::default()
+            }),
             laser_props: LaserProps::default(),
             laser_ids: [0; 32],
             laser_idx: 0,
@@ -1332,11 +1336,11 @@ impl CombatWorld {
             anm_ex_right: -1,
             anm_ex_flags: 255,
             sub_vms: [None, None],
-            // `EnemyManager` template defaults: fairies use a 16x16 hitbox and
-            // only opt into contact damage / a graze box from ECL (101/102/153).
-            hitbox: [16.0, 16.0, 16.0],
+            // `EnemyManager::Initialize` template defaults
+            // (`EnemyManager.hpp:302,325`): 12x12 hitbox and contact damage on.
+            hitbox: [12.0, 12.0, 12.0],
             graze_box: [0.0, 0.0, 0.0],
-            has_contact_hitbox: false,
+            has_contact_hitbox: true,
             can_die: true,
             is_hittable: true,
             can_be_damaged: true,
@@ -1566,8 +1570,12 @@ impl CombatWorld {
                 continue;
             }
             spawned.push(Self::make_auto_item(kind, b.x, b.y));
-            Self::enter_bullet_despawn(b, None);
+            // `BulletManager::RemoveAllBullets` (`BulletManager.cpp:477`):
+            // item-spawning clears `memset` the bullet inactive immediately
+            // instead of starting its donut despawn animation.
+            b.active = false;
         }
+        self.bullets.retain(|b| b.active);
         for l in &mut self.lasers {
             if !l.active {
                 continue;
@@ -2278,13 +2286,16 @@ impl CombatWorld {
         }
 
         // args[0].s[0] = bullet type, args[0].s[1] = sprite/colour offset.
-        let word0 = if (ins.param_mask & 1) == 0 {
-            ins.arg_i32(0)
-        } else {
-            Self::ecl_int_var(e, ins.arg_i32(0), state, rng, player_x, player_y)
-        };
-        let bullet_type = (word0 & 0xffff) as i16 as i32;
+        // `EclManager.cpp:1280-1285,1324-1327`: each 16-bit half is resolved
+        // independently as a variable when its own paramMask bit is set.
+        let word0 = ins.arg_i32(0);
+        let type_raw = (word0 & 0xffff) as i16 as i32;
         let offset_raw = (word0 >> 16) as u16 as i16 as i32;
+        let bullet_type = if (ins.param_mask & 1) == 0 {
+            type_raw
+        } else {
+            Self::ecl_int_var(e, type_raw, state, rng, player_x, player_y)
+        };
         let sprite_offset = if (ins.param_mask & 2) == 0 {
             offset_raw
         } else {
@@ -3409,8 +3420,8 @@ impl CombatWorld {
                 }
             }
             6 => self.ex_split_bullets_or_shoot_backwards(args[1], lunatic, player_x, player_y, mgr),
-            7 => self.ex_reflect_bullets_from_lasers(enemy_idx),
-            8 => self.ex_shoot_bullets_along_laser(enemy_idx, difficulty),
+            7 => self.ex_reflect_bullets_from_lasers(enemy_idx, mgr),
+            8 => self.ex_shoot_bullets_along_laser(enemy_idx, difficulty, mgr),
             9 => {
                 // ExInsEffect1eAccel
                 self.register_shake(80, 8.0, 0.0);
@@ -3728,12 +3739,48 @@ impl CombatWorld {
         self.bullets.extend(spawned);
     }
 
+    /// Copies bullet-type-5 (shard) sprite/collision template data after an
+    /// EX conversion (`bullet->sprites = bulletTypeTemplates[5]`).
+    fn convert_bullet_to_shard(b: &mut EnemyBullet, mgr: Option<&AnmManager>) {
+        let (anm_entry, base, _) = bullet_type_layout(5);
+        let sprite_id = (base + b.sprite_offset).max(0);
+        b.bullet_type = 5;
+        b.anm_entry = anm_entry;
+        b.sprite_id = sprite_id;
+        b.base_sprite_id = base;
+        b.radius = Self::bullet_graze_radius(mgr, 5, anm_entry, sprite_id);
+        let props = BulletProps {
+            bullet_type: 5,
+            anm_entry,
+            sprite_offset: b.sprite_offset,
+            sprite_id,
+            radius: b.radius,
+            ..BulletProps::default()
+        };
+        let (normal, fast, spawn_normal, slow, donut) = Self::bullet_script_ids(5);
+        let mut vm = AnmVm::with_script("etama.anm", normal);
+        vm.z_write_disable = true;
+        if let Some(mgr) = mgr {
+            vm.tick(mgr);
+        }
+        b.vm = vm;
+        if b.spawn_vm.is_some() {
+            let script = match b.spawn_state {
+                BulletSpawnState::SpawningFast => fast,
+                BulletSpawnState::SpawningNormal => spawn_normal,
+                BulletSpawnState::SpawningSlow => slow,
+                BulletSpawnState::Normal | BulletSpawnState::Despawn => normal,
+            };
+            b.spawn_vm = Some(Self::make_bullet_effect_vm(mgr, &props, script));
+        }
+        b.despawn_vm = Some(Self::make_bullet_effect_vm(mgr, &props, donut));
+    }
+
     /// `ExInsReflectBulletsFromLasers` (EX 7): reflects bullets crossing an
     /// active/spawning laser perpendicularly and converts them to shards.
-    fn ex_reflect_bullets_from_lasers(&mut self, enemy_idx: usize) {
+    fn ex_reflect_bullets_from_lasers(&mut self, enemy_idx: usize, mgr: Option<&AnmManager>) {
         let timer = self.enemies[enemy_idx].timer;
         let mul = self.effective_framerate_multiplier;
-        let (shard_entry, shard_base, _) = bullet_type_layout(5);
         for (i, laser) in self.lasers.iter().enumerate() {
             if !laser.active || laser.state == LaserState::Despawning {
                 continue;
@@ -3778,10 +3825,7 @@ impl CombatWorld {
                     b.vx = b.angle.cos() * b.speed * mul;
                     b.vy = b.angle.sin() * b.speed * mul;
                     b.state2 = 10;
-                    b.bullet_type = 5;
-                    b.anm_entry = shard_entry;
-                    b.sprite_id = (shard_base + b.sprite_offset).max(0);
-                    b.base_sprite_id = shard_base;
+                    Self::convert_bullet_to_shard(b, mgr);
                 }
             }
         }
@@ -3793,10 +3837,10 @@ impl CombatWorld {
         &mut self,
         enemy_idx: usize,
         difficulty: crate::game::Difficulty,
+        mgr: Option<&AnmManager>,
     ) {
         let timer = self.enemies[enemy_idx].timer;
         let hard_plus = (difficulty as u8) >= (crate::game::Difficulty::Hard as u8);
-        let (shard_entry, shard_base, _) = bullet_type_layout(5);
         for (i, laser) in self.lasers.iter().enumerate() {
             if !laser.active || laser.state == LaserState::Despawning {
                 continue;
@@ -3844,10 +3888,7 @@ impl CombatWorld {
                 b.angle = ny.atan2(nx);
                 b.vx = b.angle.cos() * b.speed;
                 b.vy = b.angle.sin() * b.speed;
-                b.bullet_type = 5;
-                b.anm_entry = shard_entry;
-                b.sprite_id = (shard_base + b.sprite_offset).max(0);
-                b.base_sprite_id = shard_base;
+                Self::convert_bullet_to_shard(b, mgr);
                 b.state2 = if hard_plus { (i as i32) + 1 } else { -1 };
             }
         }
@@ -4921,7 +4962,7 @@ impl CombatWorld {
                 }
                 125 => {
                     // ECL_SET_SCRIPT_WAIT_TIME: `g_Stage.scriptWaitTime`.
-                    crate::player::stage::add_stage_script_wait(resolve_i(e, 0, rng));
+                    crate::player::stage::set_stage_script_wait(resolve_i(e, 0, rng));
                 }
                 41 => {
                     // ECL_SUB_CALL. `ECL_SET_NO_STACK_RET` (130) turns this into
@@ -5259,13 +5300,16 @@ impl CombatWorld {
                     // angle1, speed1, startOffset, endOffset, startLength,
                     // width, startTime, duration, endTime, hitboxStart,
                     // hitboxEnd, flags.
-                    let word0 = if (ins.param_mask & 1) == 0 {
-                        ins.arg_i32(0)
-                    } else {
-                        Self::ecl_int_var(e, ins.arg_i32(0), state, rng, player_x, player_y)
-                    };
-                    let sprite = (word0 & 0xffff) as i16 as i32;
+                    // `EclManager.cpp:1382-1388`: low/high i16 halves are
+                    // resolved independently from paramMask bits 0 and 1.
+                    let word0 = ins.arg_i32(0);
+                    let sprite_raw = (word0 & 0xffff) as i16 as i32;
                     let offset_raw = (word0 >> 16) as u16 as i16 as i32;
+                    let sprite = if (ins.param_mask & 1) == 0 {
+                        sprite_raw
+                    } else {
+                        Self::ecl_int_var(e, sprite_raw, state, rng, player_x, player_y)
+                    };
                     let sprite_offset = if (ins.param_mask & 2) == 0 {
                         offset_raw
                     } else {
@@ -5805,8 +5849,8 @@ impl CombatWorld {
                 }
                 110 => {
                     // `EclManager.cpp:1696-1706`: sets both `life` and
-                    // `maxLife`; boss 0 also clears the segmented health bar.
-                    let life = resolve_i(e, 0, rng).max(1);
+                    // `maxLife` without clamping; boss 0 also clears the bar.
+                    let life = resolve_i(e, 0, rng);
                     e.hp = life;
                     e.max_hp = life;
                     if e.is_boss && e.boss_id == 0 {
@@ -6102,6 +6146,7 @@ impl CombatWorld {
         };
 
         let enemy_framerate_mul = self.effective_framerate_multiplier;
+        let mut frozen_enemies: Vec<u32> = Vec::new();
         {
             // Borrow the ECL script without deep-cloning it every frame.
             let Self {
@@ -6116,18 +6161,14 @@ impl CombatWorld {
                 if !e.active {
                     continue;
                 }
-                e.timer += 1;
-                if e.invuln_timer > 0 {
-                    e.invuln_timer -= 1;
-                }
                 // `ECL_FREEZE_ECL_DURING_BOMB` (161): while a bomb runs the
-                // original skips this enemy's script, movement and collisions,
-                // undoing the timer increment it just did.
+                // original skips this enemy's script, movement, collisions and
+                // timer increment (`EnemyManager.cpp:655-664`).
                 if e.freeze_ecl_during_bombs
                     && (player.bomb_timer > 0
                         || player.player_state != crate::player::PlayerState::Alive)
                 {
-                    e.timer -= 1;
+                    frozen_enemies.push(e.uid);
                     // `goto LAB_00421da7` still reaches `Enemy::UpdateEffects`
                     // (EnemyManager.cpp:1091) before the loop continues.
                     Self::update_enemy_effects(e);
@@ -6649,6 +6690,7 @@ impl CombatWorld {
                     e.hitbox,
                     e.graze_box,
                     e.timer,
+                    e.uid,
                 )
             })
             .collect();
@@ -6667,10 +6709,16 @@ impl CombatWorld {
                 hitbox,
                 graze_box,
                 enemy_timer,
+                enemy_uid,
             ),
         ) in self.enemies.iter_mut().zip(enemy_snapshots)
         {
             if !active {
+                continue;
+            }
+            if frozen_enemies.contains(&enemy_uid) {
+                e.last_collision_out = 0;
+                apply_enemy_damage_feedback(e, false);
                 continue;
             }
             if !can_die || !is_hittable || has_no_collision || invisible_on_bomb {
@@ -6961,6 +7009,16 @@ impl CombatWorld {
                 false
             }
         });
+        // `EnemyManager.cpp:1092-1099`: timer and invincibilityTimer advance
+        // at the end of the enemy update, after ECL/EX/movement/collisions.
+        for e in &mut self.enemies {
+            if !frozen_enemies.contains(&e.uid) {
+                e.timer += 1;
+            }
+            if e.invuln_timer > 0 {
+                e.invuln_timer -= 1;
+            }
+        }
         if boss_removed {
             self.boss_spawned = false;
         }
@@ -7479,7 +7537,13 @@ impl CombatWorld {
                         state.increase_subrank(1);
                     }
                     ItemKind::Point => {
-                        let subrank_gain = if item_below_poc { 10 } else { 3 };
+                        // `ItemManager.cpp:276-283`: subrank uses the fixed
+                        // 128px playfield line, not the shot's POC y.
+                        let subrank_gain = if item.y < PLAYFIELD_Y + 128.0 {
+                            10
+                        } else {
+                            3
+                        };
                         state.increase_subrank(subrank_gain);
                         let pts = item_manager::point_item_score(
                             item.y,
@@ -9550,6 +9614,103 @@ mod tests {
     }
 
     #[test]
+    fn packed_bullet_and_laser_sprite_words_resolve_only_their_own_half() {
+        // ECL_SPAWN_BULLET_PATTERN_* (66): args[0].s[0]=variable id 10000
+        // (local int1 = 6), args[0].s[1]=offset 2, paramMask bit0 set.
+        let mut spawn_ins = ins(
+            66,
+            0,
+            0,
+            &[
+                ((2u32 << 16) | 10000u32) as i32,
+                1,
+                1,
+                2.0f32.to_bits() as i32,
+                0.0f32.to_bits() as i32,
+                0.0f32.to_bits() as i32,
+                0.0f32.to_bits() as i32,
+                0,
+            ],
+        );
+        spawn_ins.param_mask = 1;
+        let world = world_with_sub(vec![
+            ins(4, 0, 0, &[10000, 6]), // local int1 = 6 (arrowhead type)
+            spawn_ins,
+        ]);
+        let mut e = enemy_running(0);
+        e.x = PLAYFIELD_X + 100.0;
+        e.y = PLAYFIELD_Y + 100.0;
+        let mut state = GameState::default();
+        let mut rng = Rng::new(1);
+        let mut out = EclStepOutputs::default();
+        CombatWorld::run_enemy_ecl(
+            &mut e,
+            world.ecl.as_ref().expect("ecl"),
+            "stg1enm.anm",
+            None,
+            0.0,
+            0.0,
+            &mut state,
+            &mut rng,
+            &mut out,
+            &[],
+            false,
+            1.0,
+        );
+        assert_eq!(out.new_bullets.len(), 1);
+        assert_eq!(out.new_bullets[0].bullet_type, 6);
+        assert_eq!(out.new_bullets[0].sprite_offset, 2);
+
+        // Same packed-word split for ECL_SPAWN_LASER_PATTERN_FIXED (82).
+        let mut laser_ins = ins(
+            82,
+            0,
+            0,
+            &[
+                ((5u32 << 16) | 10000u32) as i32,
+                0.0f32.to_bits() as i32,
+                2.0f32.to_bits() as i32,
+                0.0f32.to_bits() as i32,
+                100.0f32.to_bits() as i32,
+                100.0f32.to_bits() as i32,
+                8.0f32.to_bits() as i32,
+                10,
+                20,
+                30,
+                0,
+                30,
+                0,
+            ],
+        );
+        laser_ins.param_mask = 1;
+        let world = world_with_sub(vec![
+            ins(4, 0, 0, &[10000, 3]), // local int1 = 3 (laser sprite type 4)
+            laser_ins,
+        ]);
+        let mut e = enemy_running(0);
+        let mut out = EclStepOutputs::default();
+        CombatWorld::run_enemy_ecl(
+            &mut e,
+            world.ecl.as_ref().expect("ecl"),
+            "stg1enm.anm",
+            None,
+            0.0,
+            0.0,
+            &mut state,
+            &mut rng,
+            &mut out,
+            &[],
+            false,
+            1.0,
+        );
+        assert!(matches!(
+            out.laser_ops.last(),
+            Some(LaserOp::Spawn { props, .. })
+                if props.sprite == 3 && props.sprite_offset == 5
+        ));
+    }
+
+    #[test]
     fn bullet_commands_scale_with_framerate_multiplier_and_follow_2000_chain() {
         // `0x2000` sets spawnDelay and continues to the next command in the
         // same RunCommands call (`goto next` in BulletManager.cpp:439-442).
@@ -10305,8 +10466,7 @@ mod tests {
                 .any(|i| i.kind == ItemKind::Cherry),
             "remaining power items become cherries"
         );
-        assert_eq!(world.bullets.len(), 1);
-        assert_eq!(world.bullets[0].spawn_state, BulletSpawnState::Despawn);
+        assert!(world.bullets.is_empty(), "AUTOCOLLECT clear removes bullets immediately");
         assert!(world
             .items
             .iter()
@@ -10471,6 +10631,28 @@ mod tests {
     }
 
     #[test]
+    fn enemy_template_defaults_and_end_of_frame_timer_match_cpp() {
+        let e = CombatWorld::make_enemy("stg1enm.anm", None, 0, 100.0, 100.0, 10, 0, 100);
+        assert_eq!(e.hitbox, [12.0, 12.0, 12.0]);
+        assert!(e.has_contact_hitbox);
+        assert_eq!((e.vx, e.vy, e.speed, e.angle), (0.0, 0.0, 0.0, 0.0));
+        let props = e.bullet_props.expect("template bullet props");
+        assert_eq!((props.sound_idx, props.sound_override), (7, 25));
+
+        let mut world = world_with_sub(vec![]);
+        let mut e = enemy_running(0);
+        e.sub_id = None;
+        world.enemies.push(e);
+        let mut player = Player::new(ShotType::ReimuA);
+        player.player_state = PlayerState::Alive;
+        player.x = 1000.0;
+        player.y = 1000.0;
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(world.enemies[0].timer, 1, "timer advances once at frame end");
+    }
+
+    #[test]
     fn enemy_contact_uses_scaled_boxes_and_loses_ten_life() {
         let mut world = world_with_sub(vec![]);
         let mut player = Player::new(ShotType::ReimuA);
@@ -10503,7 +10685,7 @@ mod tests {
         e.is_projectile = true;
         e.hitbox = [30.0, 30.0, 0.0];
         e.hp = 100;
-        e.timer = 5; // incremented to 6 by update -> timer % 6 == 0
+        e.timer = 6; // timer is tested before the end-of-frame increment
         e.x = player.x;
         e.y = player.y;
         world.enemies.push(e);
@@ -10639,7 +10821,7 @@ mod tests {
         let mut e = enemy_running(0);
         e.is_boss = true;
         e.boss_id = 0;
-        e.timer = 1;
+        e.timer = 2;
         e.timer_cb_threshold = 2;
         e.ecl_globals = world.ecl_globals.clone();
         world.enemies.push(e);
@@ -11721,7 +11903,7 @@ mod tests {
         // EX 7 reflects bullet crossing laser[0] into shard (type 5)
         let mut world = world_with_sub(vec![ins(121, 0, 0, &[7, 0])]);
         let mut e = enemy_running(0);
-        e.timer = 1; // incremented to 2 -> 2 % 2 == 0 matches laser 0
+        e.timer = 2; // ECL/EX sees the timer before the end-of-frame increment
         world.enemies.push(e);
         world.lasers.push(EnemyLaser {
             id: 1,
@@ -11762,6 +11944,8 @@ mod tests {
         world.update(&mut player, &mut state, false, false);
         assert_eq!(world.bullets[0].bullet_type, 5, "EX 7 converts reflected bullet to shard");
         assert_eq!(world.bullets[0].state2, 10);
+        assert_eq!(world.bullets[0].radius, 4.0, "converted shard uses 4px graze box");
+        assert_eq!(world.bullets[0].vm.script_id, 5, "converted bullet VM switches to shard script");
 
         // EX 12 bursts large bubble bullet (type 10, height 64 > 48) into 18 bullets on Normal
         let mut world2 = world_with_sub(vec![ins(121, 0, 0, &[12, 0])]);
@@ -12093,8 +12277,7 @@ mod tests {
         e.y = PLAYFIELD_Y + 120.0;
         world.enemies.push(e);
         world.clear_for_msg(&mut state);
-        assert_eq!(world.bullets.len(), 1);
-        assert_eq!(world.bullets[0].spawn_state, BulletSpawnState::Despawn);
+        assert!(world.bullets.is_empty(), "message clear removes bullets immediately");
         assert_eq!(world.screen_clear_time, 10);
         assert!(world.items.iter().all(|i| i.state == ItemState::AutoCollect));
         assert!(world
@@ -12441,6 +12624,19 @@ mod tests {
     }
 
     #[test]
+    fn ecl_set_life_zero_kills_enemy_instead_of_clamping_to_one() {
+        let mut world = world_with_sub(vec![ins(110, 0, 0, &[0])]);
+        let mut e = enemy_running(0);
+        e.hp = 50;
+        e.max_hp = 50;
+        world.enemies.push(e);
+        let mut player = Player::new(ShotType::ReimuA);
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+        assert!(world.enemies.is_empty(), "zero-life enemy dies normally");
+    }
+
+    #[test]
     fn boss_zero_timer_reports_gui_spellcard_seconds() {
         let mut world = world_with_subs(vec![vec![]]);
         let mut boss = enemy_running(0);
@@ -12455,7 +12651,8 @@ mod tests {
         player.y = 1000.0;
         let mut state = GameState::default();
         world.update(&mut player, &mut state, false, false);
-        // timer increments to 100 before HandleTimerCallback -> (600-100)/60 = 8.
+        // HandleTimerCallback sees timer=99 before the end-of-frame increment:
+        // (600 - 99) / 60 = 8.
         assert_eq!(world.spellcard_seconds_remaining, Some(8));
         world.enemies[0].timer_cb_threshold = -1;
         world.update(&mut player, &mut state, false, false);

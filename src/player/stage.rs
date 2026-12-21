@@ -57,6 +57,9 @@ pub struct Stage {
     pub script_idx: usize,
     /// `StdRawInstr`-driven script reached `STD_HALT`.
     pub script_halted: bool,
+    /// `Stage::cameraTeleported`: armed by `STD_JUMP` and consumed by the
+    /// next `STD_CAM_POS` to shift weather effects with the camera.
+    pub camera_teleported: bool,
     pub stage_pos: [f32; 3],
     pub pos_start: [f32; 3],
     pub pos_end: [f32; 3],
@@ -85,7 +88,8 @@ pub struct Stage {
 }
 
 /// `g_Stage.scriptWaitTime` (`ECL_SET_SCRIPT_WAIT_TIME`, opcode 125). The
-/// combat VM arms it and the stage script consumes it at `STD_HALT`.
+/// combat VM arms it and the stage script synchronizes to the opcode-31 marker
+/// with the matching value on the next `Stage::OnUpdate`.
 static STAGE_SCRIPT_WAIT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
 /// `g_Stage.color2` / `g_Stage.isDarkening` (`Stage.hpp:216-217`). The
@@ -419,12 +423,17 @@ pub fn global_camera_full() -> ([f32; 3], [f32; 3], [f32; 3], f32) {
         .map_or(([0.0; 3], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0], std::f32::consts::FRAC_PI_6), |c| *c)
 }
 
-/// Adds to `g_Stage.scriptWaitTime` (`ECL_SET_SCRIPT_WAIT_TIME`).
-pub fn add_stage_script_wait(amount: i32) {
-    STAGE_SCRIPT_WAIT.fetch_add(amount, std::sync::atomic::Ordering::Relaxed);
+/// `ECL_SET_SCRIPT_WAIT_TIME` (125): assigns `g_Stage.scriptWaitTime`.
+pub fn set_stage_script_wait(value: i32) {
+    STAGE_SCRIPT_WAIT.store(value, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Consumes `g_Stage.scriptWaitTime`, returning the accumulated value.
+/// Reads `g_Stage.scriptWaitTime` without consuming it.
+fn peek_stage_script_wait() -> i32 {
+    STAGE_SCRIPT_WAIT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Consumes `g_Stage.scriptWaitTime`, returning its previous value.
 fn take_stage_script_wait() -> i32 {
     STAGE_SCRIPT_WAIT.swap(0, std::sync::atomic::Ordering::Relaxed)
 }
@@ -472,7 +481,7 @@ impl Stage {
                 }
             }
 
-        let mut stage = Self {
+        let stage = Self {
             stage_num,
             bg_anm,
             std_file,
@@ -482,6 +491,7 @@ impl Stage {
             script_frame: 0,
             script_idx: 0,
             script_halted: false,
+            camera_teleported: false,
             stage_pos: [0.0; 3],
             pos_start: [0.0; 3],
             pos_end: [0.0; 3],
@@ -506,18 +516,32 @@ impl Stage {
             scroll: 0.0,
         };
         // The script executes starting on the first `OnUpdate` (`Stage.cpp:185`).
-        let _ = &mut stage;
+        // `Stage::Initialize` resets `scriptWaitTime` with the new stage.
+        let _ = take_stage_script_wait();
         reset_spellcard_runtime(stage_num);
         stage
     }
 
     fn step_script(&mut self) {
-        if self.script_halted {
-            return;
-        }
         let Some(sf) = &self.std_file else {
             return;
         };
+        self.script_halted = false;
+        // `Stage::OnUpdate` (`Stage.cpp:165-183`): ECL_SET_SCRIPT_WAIT_TIME
+        // jumps the stage script to the opcode-31 marker carrying that value.
+        let wait = peek_stage_script_wait();
+        if wait != 0 {
+            self.script_idx = 0;
+            if let Some(idx) = sf
+                .script
+                .iter()
+                .position(|ins| ins.opcode == 31 && ins.arg_i32(0) == wait)
+            {
+                self.script_idx = idx + 1;
+                self.script_frame = sf.script[idx].frame;
+                take_stage_script_wait();
+            }
+        }
         let mut halted = false;
         // Defensive budget: a malformed jump (`STD_JUMP` to an index past the
         // end of the script) would otherwise re-scan from index 0 forever.
@@ -573,10 +597,11 @@ impl Stage {
                     self.fog_timer = 0;
                 }
                 3 => {
-                    // STD_HALT: `ECL_SET_SCRIPT_WAIT_TIME` may defer the halt
-                    // by one frame (`Stage.cpp`): the wait is consumed instead.
-                    if take_stage_script_wait() != 0 {
-                        // Keep the script running next frame.
+                    // STD_HALT (`Stage.cpp:287-293`): if a wait value is armed,
+                    // consume it and continue past the halt; otherwise stay on
+                    // this instruction without advancing script time.
+                    if peek_stage_script_wait() != 0 {
+                        take_stage_script_wait();
                     } else {
                         self.script_halted = true;
                         halted = true;
@@ -589,6 +614,7 @@ impl Stage {
                     let target_idx = ins.arg_i32(0).max(0) as usize;
                     self.script_frame = ins.arg_i32(1);
                     self.cam_timers_max[0] = 0;
+                    self.camera_teleported = true;
                     if target_idx < sf.script.len() {
                         self.script_idx = target_idx;
                     } else {
@@ -601,9 +627,21 @@ impl Stage {
                     continue;
                 }
                 5 => {
-                    // STD_CAM_POS
+                    // STD_CAM_POS (`Stage.cpp:226-238`)
+                    let next_pos = [ins.arg_f32(0), ins.arg_f32(1), ins.arg_f32(2)];
+                    if self.camera_teleported {
+                        let diff = [
+                            next_pos[0] - self.cam_end.pos[0],
+                            next_pos[1] - self.cam_end.pos[1],
+                            next_pos[2] - self.cam_end.pos[2],
+                        ];
+                        if let Ok(mut fx) = crate::effect::global_effects().lock() {
+                            fx.shift_effects_after_camera_teleport(diff);
+                        }
+                        self.camera_teleported = false;
+                    }
                     self.cam_start.pos = self.cam_end.pos;
-                    self.cam_end.pos = [ins.arg_f32(0), ins.arg_f32(1), ins.arg_f32(2)];
+                    self.cam_end.pos = next_pos;
                     if self.cam_timers_max[0] == 0 {
                         self.cam.pos = self.cam_end.pos;
                     }
@@ -1200,10 +1238,6 @@ impl Stage {
                     if vm.anchor & 2 != 0 {
                         ty += hh;
                     }
-                    // `Draw3` also adds `vm->offset` after RenderObjects already
-                    // folded it into `vm->pos` (`AnmManager.cpp:1464-1465`).
-                    tx += vm.offset[0];
-                    ty += vm.offset[1];
 
                     let (sx_rot, cx_rot) = vm.rotation[0].sin_cos();
                     let (sy_rot, cy_rot) = vm.rotation[1].sin_cos();
@@ -1332,6 +1366,79 @@ mod tests {
         stage.update();
         assert!(stage.script_halted);
         assert_eq!(stage.script_idx, 0);
+    }
+
+    #[test]
+    fn script_wait_time_syncs_to_opcode31_marker_and_consumes_halt() {
+        let mut stage = Stage::load(1);
+        stage.std_file = Some(synth_std(vec![
+            StdInstr {
+                frame: 0,
+                opcode: 3, // STD_HALT
+                size: 12,
+                args: [0, 0, 0],
+            },
+            StdInstr {
+                frame: 10,
+                opcode: 31, // script-time wait marker
+                size: 12,
+                args: [77, 0, 0],
+            },
+            StdInstr {
+                frame: 10,
+                opcode: 13, // STD_COLOR after marker
+                size: 12,
+                args: [0x1234_5678, 0, 0],
+            },
+        ]));
+        stage.script_idx = 0;
+        stage.script_frame = 0;
+        stage.script_halted = false;
+
+        stage.step_script();
+        assert!(stage.script_halted, "STD_HALT stops without a wait");
+        assert_eq!(stage.script_idx, 0);
+
+        // Arming the wait marker revives the halted script and advances time
+        // to the marker frame so the following instruction executes.
+        set_stage_script_wait(77);
+        stage.step_script();
+        assert_eq!(peek_stage_script_wait(), 0);
+        assert_eq!(stage.script_idx, 3);
+        assert_eq!(stage.script_frame, 11);
+        assert_eq!(stage.color, 0x1234_5678);
+    }
+
+    #[test]
+    fn jump_camera_teleport_is_armed_until_next_cam_pos() {
+        let mut stage = Stage::load(1);
+        stage.std_file = Some(synth_std(vec![
+            StdInstr {
+                frame: 0,
+                opcode: 4, // STD_JUMP to index 1, time 0
+                size: 12,
+                args: [1, 0, 0],
+            },
+            StdInstr {
+                frame: 5,
+                opcode: 5, // STD_CAM_POS later at frame 5
+                size: 20,
+                args: f32_args(50.0, 0.0, 0.0),
+            },
+        ]));
+        stage.cam_end.pos = [0.0, 0.0, 1000.0];
+        stage.cam.pos = [0.0, 0.0, 1000.0];
+        stage.script_idx = 0;
+        stage.script_frame = 0;
+        stage.camera_teleported = false;
+        stage.step_script();
+        assert!(stage.camera_teleported, "STD_JUMP arms cameraTeleported");
+        assert_eq!(stage.cam_end.pos, [0.0, 0.0, 1000.0]);
+        stage.script_frame = 5;
+        stage.step_script();
+        assert!(!stage.camera_teleported, "STD_CAM_POS consumes teleport flag");
+        assert_eq!(stage.cam_end.pos, [50.0, 0.0, 0.0]);
+        assert_eq!(stage.cam.pos, [50.0, 0.0, 0.0]);
     }
 
     /// `STD_JUMP` carries an instruction index and the new script time, not a
