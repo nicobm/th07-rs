@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use crate::anm::draw_solid_rect;
 use crate::combat::CombatWorld;
 use crate::core::{button, Rng};
+use crate::effect::{ScreenEffect, ScreenEffectKind};
 use crate::game::{Difficulty, GameState, ShotType};
 use crate::player::{Player, Stage};
 use crate::replay::{ReplayController, Th07Config};
@@ -62,6 +63,12 @@ pub struct Supervisor {
     pub stage_fade_frames: i32,
     pub frame: i32,
     pub fps: f32,
+    /// Attract-mode demo playback (`g_GameManager.demo` / `demoFrames` /
+    /// `demoIdx`, `GameManager.cpp:163-184`).
+    pub demo_mode: bool,
+    pub demo_frames: i32,
+    pub demo_index: u8,
+    pub demo_fade: Option<ScreenEffect>,
 }
 
 impl Default for Supervisor {
@@ -96,6 +103,21 @@ impl Supervisor {
             stage_fade_frames: 0,
             frame: 0,
             fps: 60.0,
+            demo_mode: false,
+            demo_frames: 0,
+            demo_index: 0,
+            demo_fade: None,
+        }
+    }
+
+    /// Demo playback limits from `GameManager::OnUpdate`
+    /// (`GameManager.cpp:170-181`): `(fade_start_frame, exit_frame)`.
+    #[must_use]
+    const fn demo_frame_limits(index: u8) -> (i32, i32) {
+        match index {
+            0 => (8100, 8220),
+            1 => (7020, 7140),
+            _ => (4620, 4740),
         }
     }
 
@@ -127,6 +149,10 @@ impl Supervisor {
     /// whenever the title scene is entered (`MainMenu.cpp:2555-2566`).
     fn enter_main_menu(&mut self) {
         self.max_retries = self.scores.max_retries();
+        self.replay.stop();
+        self.demo_mode = false;
+        self.demo_frames = 0;
+        self.demo_fade = None;
         self.menu.enter();
         self.state = SupervisorState::MainMenu;
     }
@@ -240,6 +266,9 @@ impl Supervisor {
     }
 
     fn start_stage(&mut self, difficulty: Difficulty, shot_type: ShotType, stage_num: i32, practice: bool) {
+        self.demo_mode = false;
+        self.demo_frames = 0;
+        self.demo_fade = None;
         let mut game = GameState::new(difficulty, shot_type, stage_num, practice);
         Self::apply_saved_high_score(&mut game, &self.scores, difficulty, shot_type, stage_num, practice);
         game.lives = i32::from(Self::effective_life_count(
@@ -269,7 +298,23 @@ impl Supervisor {
 
     fn start_replay_bytes(&mut self, bytes: &[u8]) -> Result<(), String> {
         let (difficulty, shot_type, stage_num) = self.replay.load_for_playback(bytes)?;
+        self.demo_mode = false;
+        self.demo_frames = 0;
+        self.demo_fade = None;
         self.load_playback_stage(difficulty, shot_type, stage_num);
+        Ok(())
+    }
+
+    /// `MainMenu::OnUpdatePreInput` demo handoff + `GameManager::AddedCallback`
+    /// replay path (`MainMenu.cpp:285-318`, `GameManager.cpp:725-732`): starts
+    /// playing one of the built-in `data/demo/demorpy*.rpy` attract replays.
+    fn start_demo_bytes(&mut self, index: u8, bytes: &[u8]) -> Result<(), String> {
+        let (difficulty, shot_type, stage_num) = self.replay.load_for_playback(bytes)?;
+        self.load_playback_stage(difficulty, shot_type, stage_num);
+        self.demo_mode = true;
+        self.demo_frames = 0;
+        self.demo_index = index;
+        self.demo_fade = None;
         Ok(())
     }
 
@@ -455,6 +500,11 @@ impl Supervisor {
                     MenuAction::PlayReplay(filename) => {
                         self.start_replay_file(&filename);
                     }
+                    MenuAction::PlayDemo { index, bytes } => {
+                        if self.start_demo_bytes(index, &bytes).is_err() {
+                            self.enter_main_menu();
+                        }
+                    }
                     MenuAction::OpenResult => {
                         self.result_screen.begin_from_menu(&self.scores);
                         self.state = SupervisorState::Result;
@@ -468,7 +518,44 @@ impl Supervisor {
                 }
             }
             SupervisorState::InGame => {
-                if pressed(button::TH_BUTTON_MENU) || pressed(button::TH_BUTTON_ENTER) {
+                if self.demo_mode {
+                    // `GameManager::OnUpdate` demo block (`GameManager.cpp:163-184`):
+                    // any raw button edge returns to the title screen, and the
+                    // per-demo frame limits fade the playfield/music then exit.
+                    if input != 0 && input != self.prev_input {
+                        self.enter_main_menu();
+                        self.prev_input = input;
+                        return;
+                    }
+                    self.demo_frames += 1;
+                    let (fade_at, exit_at) = Self::demo_frame_limits(self.demo_index);
+                    if self.demo_frames == fade_at {
+                        self.demo_fade = Some(ScreenEffect::new(
+                            ScreenEffectKind::FadeInPlayArea,
+                            120,
+                            0,
+                            0,
+                            0,
+                        ));
+                        if let Ok(mut snd) = global_sound().lock() {
+                            snd.fade_out_bgm(3.0);
+                        }
+                    }
+                    if self.demo_frames >= exit_at {
+                        self.enter_main_menu();
+                        self.prev_input = input;
+                        return;
+                    }
+                    if let Some(fade) = self.demo_fade.as_mut() {
+                        let mut rng = Rng::new(1);
+                        if !fade.update(false, self.game.stage_frame, &mut rng) {
+                            self.demo_fade = None;
+                        }
+                    }
+                }
+                if !self.demo_mode
+                    && (pressed(button::TH_BUTTON_MENU) || pressed(button::TH_BUTTON_ENTER))
+                {
                     self.state = SupervisorState::Paused;
                     self.pause_menu.begin();
                     self.game.replay_event_flags |= crate::replay::replay_event::PAUSED;
@@ -1022,6 +1109,9 @@ impl Supervisor {
                         self.retry_menu.draw(&anm);
                     }
                 }
+                if let Some(fade) = &self.demo_fade {
+                    fade.draw();
+                }
             }
             SupervisorState::Exit => {}
         }
@@ -1118,6 +1208,13 @@ pub fn run_game_loop() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn demo_frame_limits_match_game_manager_cpp() {
+        assert_eq!(Supervisor::demo_frame_limits(0), (8100, 8220));
+        assert_eq!(Supervisor::demo_frame_limits(1), (7020, 7140));
+        assert_eq!(Supervisor::demo_frame_limits(2), (4620, 4740));
+    }
 
     #[test]
     fn window_title_follows_touhou_title_convention() {

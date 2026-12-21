@@ -40,6 +40,10 @@ pub enum MenuAction {
         practice: bool,
     },
     PlayReplay(String),
+    PlayDemo {
+        index: u8,
+        bytes: Vec<u8>,
+    },
     OpenResult,
     SaveConfig,
     Quit,
@@ -65,6 +69,12 @@ pub struct MainMenu {
     title_vms: Vec<AnmVm>,
     pub frame: i32,
     pub anm_loaded: bool,
+    /// Idle frames on the title screen before the attract-mode demo starts
+    /// (`MainMenu::demoFramesCount`, `MainMenu.cpp:278-306`).
+    demo_frames_count: i32,
+    /// Next `data/demo/demorpy{0,1,2}.rpy` index (`GameManager::demoIdx`
+    /// starts at 2 and increments before loading, `GameManager.hpp:27`).
+    demo_idx: u8,
 }
 
 /// Exact `g_MainMenuStrings[8]` order (`MainMenu.cpp:131-140`).
@@ -105,6 +115,8 @@ impl MainMenu {
             title_vms: Vec::new(),
             frame: 0,
             anm_loaded: false,
+            demo_frames_count: 0,
+            demo_idx: 2,
         }
     }
 
@@ -112,6 +124,7 @@ impl MainMenu {
         self.page = MenuPage::Title;
         self.extra_mode = false;
         self.frame = 0;
+        self.demo_frames_count = 0;
         if !self.anm_loaded {
             if let Ok(mut anm) = global_anm().lock() {
                 let _ = anm.load_anm("ascii.anm");
@@ -270,6 +283,31 @@ impl MainMenu {
                         _ => {}
                     }
                 }
+                if self.page == MenuPage::Title {
+                    // `MainMenu::OnUpdatePreInput` (`MainMenu.cpp:278-306`):
+                    // after 900 idle frames, cycle through the three demo
+                    // replays stored in `Th07.dat` and hand off to gameplay.
+                    self.demo_frames_count += 1;
+                    if input != 0 {
+                        self.demo_frames_count = 0;
+                    }
+                    if self.demo_frames_count > 900 {
+                        self.demo_idx = (self.demo_idx + 1) % 3;
+                        let path = format!("data/demo/demorpy{}.rpy", self.demo_idx);
+                        let demo = crate::assets::read_game_file(&path).ok().and_then(|bytes| {
+                            let valid = crate::replay::parse_replay(&bytes)
+                                .is_ok_and(|bundle| bundle.stages.iter().any(Option::is_some));
+                            valid.then_some(bytes)
+                        });
+                        if let Some(bytes) = demo {
+                            return MenuAction::PlayDemo {
+                                index: self.demo_idx,
+                                bytes,
+                            };
+                        }
+                        self.demo_frames_count = 0;
+                    }
+                }
             }
             MenuPage::DifficultySelect => {
                 let option_count = if self.extra_mode {
@@ -286,6 +324,7 @@ impl MainMenu {
                 } else if cancel {
                     self.play_sfx(sfx::BACK);
                     self.page = MenuPage::Title;
+                    self.demo_frames_count = 0;
                     self.cursor = if self.extra_mode { 1 } else { 0 };
                     self.extra_mode = false;
                 } else if confirm {
@@ -376,6 +415,9 @@ impl MainMenu {
                     } else {
                         MenuPage::DifficultySelect
                     };
+                    if self.page == MenuPage::Title {
+                        self.demo_frames_count = 0;
+                    }
                     self.cursor = 0;
                 } else if confirm {
                     if !shot_allowed(self.cursor) {
@@ -455,6 +497,7 @@ impl MainMenu {
                 if cancel {
                     self.play_sfx(sfx::BACK);
                     self.page = MenuPage::Title;
+                    self.demo_frames_count = 0;
                     self.cursor = 3;
                 }
             }
@@ -468,6 +511,7 @@ impl MainMenu {
                 } else if cancel {
                     self.play_sfx(sfx::BACK);
                     self.page = MenuPage::Title;
+                    self.demo_frames_count = 0;
                     self.cursor = 4;
                 }
             }
@@ -488,6 +532,7 @@ impl MainMenu {
                 } else if cancel {
                     self.play_sfx(sfx::BACK);
                     self.page = MenuPage::Title;
+                    self.demo_frames_count = 0;
                     self.cursor = 5;
                 }
                 self.sync_music_comment_textures();
@@ -526,12 +571,14 @@ impl MainMenu {
                         }
                         _ => {
                             self.page = MenuPage::Title;
+                            self.demo_frames_count = 0;
                             self.cursor = 6;
                         }
                     }
                 } else if cancel {
                     self.play_sfx(sfx::BACK);
                     self.page = MenuPage::Title;
+                    self.demo_frames_count = 0;
                     self.cursor = 6;
                 }
             }
