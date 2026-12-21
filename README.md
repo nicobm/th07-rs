@@ -2,11 +2,11 @@
 
 **Work in progress — playable Linux port under active development!**
 
-A **100% pure-Rust translation** of [some100/th07](https://github.com/some100/th07)'s **matching C++ decompilation** of **東方妖々夢 ～ Perfect Cherry Blossom.** (version 1.00b) for 64-bit Linux, built on the same pure-Rust architecture as [nicobm/th06-rs](https://github.com/nicobm/th06-rs). It runs natively on Wayland with Vulkan (and automatic OpenGL / Mesa Zink fallback), a CJK-capable pure-Rust Adwaita CSD title bar (so `東方妖々夢` renders properly on GNOME / Fedora Silverblue as well as server-side decorators like LXQt/KDE), and a 100% pure-Rust `oxisound-pulse` audio mixer (native PulseAudio/PipeWire socket protocol), with no SDL, no X11, no C/C++ game code, no network, and no `-devel` build packages required.
+A **100% pure-Rust translation** of [some100/th07](https://github.com/some100/th07)'s **matching C++ decompilation** of **東方妖々夢　～ Perfect Cherry Blossom.** (version 1.00b) for 64-bit Linux, built on the same pure-Rust architecture as [nicobm/th06-rs](https://github.com/nicobm/th06-rs). It runs natively on Wayland with Vulkan (and automatic OpenGL / Mesa Zink fallback), a CJK-capable pure-Rust Adwaita CSD title bar (so `東方妖々夢　～ Perfect Cherry Blossom.` renders properly on GNOME / Fedora Silverblue as well as server-side decorators like LXQt/KDE), and a 100% pure-Rust `oxisound-pulse` audio mixer (native PulseAudio/PipeWire socket protocol, registering the game title as its PipeWire/PulseAudio client name), with no SDL, no X11, no C/C++ game code, no network, and no `-devel` build packages required.
 
 `th07-rs` is **100% safe Rust** across the entire crate — enforced at compile time via `#![forbid(unsafe_code)]` and `#![deny(clippy::unwrap_used, clippy::panic)]` (plus `[lints]` in `Cargo.toml`), verified warning-free under `cargo clippy --all-targets -- -D warnings` (both default and `--no-default-features` builds), and audited with `cargo audit` (0 security vulnerabilities) — covering graphics, CJK window decorations, audio, compression, image decoding, font rendering, plug-and-play Linux gamepads, and all engine subsystems using pure-Rust libraries while preserving faithful C++ gameplay behavior and byte-exact 2003 on-disk formats.
 
-> **Important:** This repository contains **no game data or copyrighted assets**. You must legally own a copy of *東方妖々夢 ～ Perfect Cherry Blossom.* (v1.00b, original Japanese edition) by Team Shanghai Alice and supply your own game files.
+> **Important:** This repository contains **no game data or copyrighted assets**. You must legally own a copy of *東方妖々夢　～ Perfect Cherry Blossom.* (v1.00b, original Japanese edition) by Team Shanghai Alice and supply your own game files.
 
 ## How to build
 
@@ -17,8 +17,8 @@ cargo build --release --bin th07
 Verify your game assets and install the binary, desktop entry, and icon into `~/.local` (no `sudo` required):
 
 ```bash
-cargo run --release -- verify "/path/to/TH07 ~ Perfect Cherry Blossom.zip"
-cargo run --release -- install "/path/to/TH07 ~ Perfect Cherry Blossom.zip"
+cargo run --release -- verify "/path/to/touhou7_archive.zip"
+cargo run --release -- install "/path/to/touhou7_archive.zip"
 th07
 ```
 
@@ -86,7 +86,7 @@ It preserves:
 - **Language:** 100% pure Rust (Edition 2024), including all developer and verification tools in [`tools/`](tools/).
 - **Windowing & Input:** `winit` (Wayland-only via `wayland-dlopen` and `wayland-csd-adwaita`, with automatic CJK+Latin font selection for GNOME/Adwaita client-side window titles).
 - **Graphics:** `wgpu` (`default-features = false`, only the pure-Rust `vulkan` / `gles` / `wgsl` features) defaulting to Vulkan (`wgpu::Backends::VULKAN`) with automatic fallback to OpenGL / Mesa Zink (`wgpu::Backends::GL`).
-- **Audio:** Non-blocking **100% pure-Rust** stereo mixer backed directly by [`oxisound-core`](https://crates.io/crates/oxisound-core) + [`oxisound-pulse`](https://crates.io/crates/oxisound-pulse) (the `oxisound` facade and its default `cpal`/`alsa` feature are not used), speaking the native PulseAudio/PipeWire IPC protocol directly over Unix sockets with zero C audio libraries (`no alsa-lib`, `no libpulse`, `no cpal`), streaming lossless 20-track PCM BGM from `Thbgm.dat` (with exact `thbgm.fmt` loop points) and polyphonic `se_*.wav` sound effects from `Th07.dat`.
+- **Audio:** Non-blocking **100% pure-Rust** stereo mixer backed directly by [`oxisound-core`](https://crates.io/crates/oxisound-core) + [`oxisound-pulse`](https://crates.io/crates/oxisound-pulse) (the `oxisound` facade and its default `cpal`/`alsa` feature are not used), speaking the native PulseAudio/PipeWire IPC protocol directly over Unix sockets with zero C audio libraries (`no alsa-lib`, `no libpulse`, `no cpal`), streaming lossless 20-track PCM BGM from `Thbgm.dat` (with exact `thbgm.fmt` loop points) and polyphonic `se_*.wav` sound effects from `Th07.dat`. The audio client is opened with the canonical game title (`東方妖々夢　～ Perfect Cherry Blossom.`) as its PipeWire/PulseAudio client name, so volume mixers show the game title instead of `oxisound`.
 - **Text & Compression:** `ab_glyph` for optional Japanese TrueType fonts with a built-in 5×7 ASCII bitmap fallback, and `flate2` (`rust_backend`) / `png` / `jpeg-decoder` for assets and frame dumps.
 
 ---
@@ -160,7 +160,7 @@ Cargo manages all Rust libraries automatically, and **`th07-rs` requires zero C/
 | **`wayland-libs`** (`libwayland-client0` / `wayland`) | Running the game | Lets `th07` open and display a native Wayland window (loaded dynamically at runtime). |
 | **`libxkbcommon`** (`libxkbcommon0`) | Running the game | Translates keyboard layouts and key presses on Wayland. |
 | **`mesa-vulkan-drivers`** (`vulkan-icd-loader` / `vulkan-loader`) | Running the game | GPU driver library used to render graphics with Vulkan (falls back to OpenGL / Mesa Zink automatically). |
-| **Japanese fonts** *(optional)* | Running the game | Renders Japanese dialogue, spellcard names, and the `東方妖々夢` window title cleanly (`DroidSansFallback` / `Noto Sans CJK`). |
+| **Japanese fonts** *(optional)* | Running the game | Renders Japanese dialogue, spellcard names, and the `東方妖々夢　～ Perfect Cherry Blossom.` window title cleanly (`DroidSansFallback` / `Noto Sans CJK`). |
 
 ### Packages by Distribution
 
@@ -181,7 +181,7 @@ You do **not** need to install `cargo` or `gcc` directly onto your host system (
   distrobox create -n th07-build --image fedora:latest
   distrobox enter th07-build
   sudo dnf install -y cargo gcc
-  cargo run --release -- install "/path/to/TH07 ~ Perfect Cherry Blossom.zip"
+  cargo run --release -- install "/path/to/touhou7_archive.zip"
   exit
   # Now run natively on your host:
   th07
@@ -191,7 +191,7 @@ You do **not** need to install `cargo` or `gcc` directly onto your host system (
   toolbox create
   toolbox enter
   sudo dnf install -y cargo gcc
-  cargo run --release -- install "/path/to/TH07 ~ Perfect Cherry Blossom.zip"
+  cargo run --release -- install "/path/to/touhou7_archive.zip"
   exit
   # Now run natively on your host:
   th07
@@ -215,9 +215,9 @@ You do **not** need to install `cargo` or `gcc` directly onto your host system (
 To run without installing:
 
 ```bash
-cargo run --release -- --assets "/path/to/TH07 ~ Perfect Cherry Blossom"
+cargo run --release -- --assets "/path/to/touhou7_folder"
 # or:
-TH07_ASSETS_DIR="/path/to/TH07 ~ Perfect Cherry Blossom" cargo run --release
+TH07_ASSETS_DIR="/path/to/touhou7_folder" cargo run --release
 ```
 
 Asset lookup priority on startup:
@@ -274,16 +274,16 @@ cargo build --examples     # helper utilities in tools/
 Asset inspection and full archive verification against your local copy of `Th07.dat`:
 
 ```bash
-cargo run --example list_assets -- "/path/to/TH07 ~ Perfect Cherry Blossom"
-cargo run --example verify_assets -- "/path/to/TH07 ~ Perfect Cherry Blossom"
-cargo run --example check_anm -- "/path/to/TH07 ~ Perfect Cherry Blossom" title00.anm
+cargo run --example list_assets -- "/path/to/touhou7_folder"
+cargo run --example verify_assets -- "/path/to/touhou7_folder"
+cargo run --example check_anm -- "/path/to/touhou7_folder" title00.anm
 ```
 
 End-to-end live Wayland verification (tests title screen, menu navigation, Stage 1 gameplay, and OpenGL/Zink fallback against real assets):
 
 ```bash
 cargo build --bin th07
-cargo run --example verify_gameplay -- "/path/to/TH07 ~ Perfect Cherry Blossom"
+cargo run --example verify_gameplay -- "/path/to/touhou7_folder"
 ```
 
 If a run ever stalls, launch with `TH07_TRACE_FRAMES=1 th07` to print a one-line state summary every 60 frames (`frame`, supervisor state, stage, enemy/bullet/item counts, and FPS).
@@ -313,4 +313,4 @@ Released under the **MIT License** ([`LICENSE`](LICENSE)), based on [some100/th0
 - **[some100/th07](https://github.com/some100/th07)** for the matching C++ decompilation of Touhou 07.
 - **[GensokyoClub/th06](https://github.com/GensokyoClub/th06)** for the foundational matching C++ decompilation of Touhou 06.
 - **[nicobm/th06-rs](https://github.com/nicobm/th06-rs)** for the pure-Rust Wayland / Vulkan / `oxisound-pulse` engine architecture.
-- **Team Shanghai Alice (ZUN)** for *東方妖々夢 ～ Perfect Cherry Blossom.*
+- **Team Shanghai Alice (ZUN)** for *東方妖々夢　～ Perfect Cherry Blossom.*

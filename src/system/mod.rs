@@ -23,7 +23,9 @@ use crate::ui::{draw_hud, GuiHud, SpellcardBannerStats};
 
 /// Official Japanese window title (rendered natively via pure-Rust `ab_glyph`
 /// with automatic CJK+Latin font selection on GNOME/Adwaita Wayland CSD).
-pub const WINDOW_TITLE: &str = "東方妖々夢 ～ Perfect Cherry Blossom.";
+/// Also used as the audio client name so PipeWire/PulseAudio volume mixers show
+/// the game title instead of the `oxisound` library default.
+pub const WINDOW_TITLE: &str = "東方妖々夢　～ Perfect Cherry Blossom.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SupervisorState {
@@ -1116,6 +1118,19 @@ pub fn run_game_loop() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_title_follows_touhou_title_convention() {
+        let title = WINDOW_TITLE;
+        assert_eq!(title, "東方妖々夢　～ Perfect Cherry Blossom.");
+        let chars: Vec<char> = title.chars().collect();
+        assert_eq!(chars[5], '\u{3000}');
+        assert_eq!(chars[6], '\u{ff5e}');
+        assert_eq!(chars[7], ' ');
+        assert!(title.ends_with('.'));
+        assert!(!title.contains('\u{301c}'));
+        assert!(!title.contains(" ~ "));
+    }
 
     #[test]
     fn supervisor_start_stage_uses_config_and_mode_life_counts() {

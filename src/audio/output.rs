@@ -13,7 +13,8 @@
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use oxisound_core::{AudioDevice, OutputStream, OxiSoundError, StreamConfig};
+use oxisound_core::{OutputStream, OxiSoundError, StreamConfig};
+use oxisound_pulse::{PulseDevice, PulseDeviceRole};
 
 const MAX_SFX_SLOTS: usize = 38;
 const MAX_ACTIVE_SFX_VOICES: usize = 32;
@@ -25,8 +26,9 @@ const STREAM_BUFFER_SECS: f32 = 0.08;
 /// `oxisound-pulse` native-protocol backend directly (no `oxisound` facade /
 /// `cpal`/`alsa`/`libpulse` path can ever be pulled in).
 fn pulse_output(config: StreamConfig) -> Result<Box<dyn OutputStream>, OxiSoundError> {
-    let device = <oxisound_pulse::PulseDevice as AudioDevice>::default_output()?;
-    device.open_output(config)
+    let device = PulseDevice::open_default(PulseDeviceRole::Sink, crate::system::WINDOW_TITLE)?;
+    let stream = device.open_output_concrete(config)?;
+    Ok(Box::new(stream))
 }
 
 /// Plays interleaved 16-bit PCM via pure-Rust `oxisound-pulse` and waits for

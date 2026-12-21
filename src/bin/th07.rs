@@ -1,4 +1,4 @@
-//! `th07` CLI and game launcher for Touhou 07 (`東方妖々夢 ～ Perfect Cherry Blossom.`).
+//! `th07` CLI and game launcher for Touhou 07 (`東方妖々夢　～ Perfect Cherry Blossom.`).
 
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::panic)]
@@ -8,13 +8,14 @@ use std::process::ExitCode;
 
 fn print_usage() {
     println!(
-        "th07-rs — Pure-Rust Wayland/Vulkan port of 東方妖々夢 ～ Perfect Cherry Blossom. (v1.00b)\n\
+        "th07-rs — Pure-Rust Wayland/Vulkan port of {}\n\
          \n\
          USAGE:\n\
            th07 [--assets <DIR>]              Launch the game\n\
            th07 install <DIR_OR_ZIP>          Verify & install assets + .desktop to ~/.local\n\
            th07 verify <DIR_OR_ZIP>           Check Th07.dat/Thbgm.dat hashes & BGM tracks\n\
-           th07 --help                        Show this help message"
+           th07 --help                        Show this help message",
+        th07::system::WINDOW_TITLE
     );
 }
 

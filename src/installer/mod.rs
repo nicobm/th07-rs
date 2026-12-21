@@ -770,7 +770,7 @@ fn dir_in_path(dir: &Path) -> bool {
 pub fn print_missing_assets_help() {
     let data_hint = default_data_dir();
     eprintln!(
-        "東方妖々夢 ～ Perfect Cherry Blossom. (v1.00b) assets were not found.\n\
+        "{} assets (v1.00b) were not found.\n\
          \n\
          This repository contains NO game data. Provide your own legal Japanese v1.00b copy\n\
          (any folder layout containing Th07.dat + Thbgm.dat, or a .zip archive).\n\
@@ -792,6 +792,7 @@ pub fn print_missing_assets_help() {
            - Thbgm.dat  (20-track lossless stereo PCM soundtrack)\n\
          \n\
          The original Th07.exe is not required and is never executed.",
+        crate::system::WINDOW_TITLE,
         data_hint.display()
     );
 }
@@ -916,6 +917,27 @@ pub fn verify_source(input: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Builds the `.desktop` launcher content using the canonical game title for
+/// `Name`, `Name[ja]`, and `Comment`.
+fn desktop_entry(bin_path: &Path, data_dir: &Path) -> String {
+    let title = crate::system::WINDOW_TITLE;
+    format!(
+        "[Desktop Entry]\n\
+         Type=Application\n\
+         Name={title}\n\
+         Name[ja]={title}\n\
+         Comment=Pure-Rust translation of {title}\n\
+         Exec={bin}\n\
+         Path={data}\n\
+         Icon=th07-rs\n\
+         StartupWMClass=th07\n\
+         Terminal=false\n\
+         Categories=Game;ArcadeGame;\n",
+        bin = bin_path.display(),
+        data = data_dir.display()
+    )
+}
+
 /// Verifies and installs Touhou 07 assets, the `th07` binary, icon, and
 /// `.desktop` launcher under `~/.local` without root privileges.
 pub fn install_from_source(source: &Path) -> Result<(), String> {
@@ -1001,21 +1023,7 @@ pub fn install_from_source(source: &Path) -> Result<(), String> {
         fs::create_dir_all(apps_parent)
             .map_err(|e| format!("failed to create {}: {e}", apps_parent.display()))?;
     }
-    let desktop = format!(
-        "[Desktop Entry]\n\
-         Type=Application\n\
-         Name=東方妖々夢 ～ Perfect Cherry Blossom.\n\
-         Name[ja]=東方妖々夢 ～ Perfect Cherry Blossom.\n\
-         Comment=Pure-Rust translation of 東方妖々夢 ～ Perfect Cherry Blossom.\n\
-         Exec={}\n\
-         Path={}\n\
-         Icon=th07-rs\n\
-         StartupWMClass=th07\n\
-         Terminal=false\n\
-         Categories=Game;ArcadeGame;\n",
-        paths.bin_path.display(),
-        paths.data_dir.display()
-    );
+    let desktop = desktop_entry(&paths.bin_path, &paths.data_dir);
     fs::write(&paths.desktop_path, desktop)
         .map_err(|e| format!("failed to write {}: {e}", paths.desktop_path.display()))?;
 
@@ -1248,5 +1256,16 @@ mod tests {
         let paths = user_install_paths().expect("resolve user install paths");
         let icon_str = paths.icon_path.to_string_lossy().replace('\\', "/");
         assert!(icon_str.ends_with("icons/hicolor/scalable/apps/th07-rs.svg"));
+    }
+
+    #[test]
+    fn desktop_entry_uses_canonical_game_title() {
+        let entry = desktop_entry(Path::new("/tmp/th07"), Path::new("/tmp/data"));
+        let title = crate::system::WINDOW_TITLE;
+        assert!(entry.contains(&format!("Name={title}\n")));
+        assert!(entry.contains(&format!("Name[ja]={title}\n")));
+        assert!(entry.contains(&format!("Comment=Pure-Rust translation of {title}\n")));
+        assert!(entry.contains("Exec=/tmp/th07\n"));
+        assert!(entry.contains("Path=/tmp/data\n"));
     }
 }
