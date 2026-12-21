@@ -611,7 +611,7 @@ impl Player {
 
     /// `Player::HandlePlayerInputs` movement/option/shoot-start portion
     /// (`Player.cpp:1264-1420`).
-    fn handle_player_inputs(&mut self, input: u16, state: &GameState) {
+    fn handle_player_inputs(&mut self, input: u16, state: &GameState, msg_active: bool) {
         self.focused = (input & button::TH_BUTTON_FOCUS) != 0;
 
         let mut dx = 0.0f32;
@@ -687,8 +687,10 @@ impl Player {
         // `HandlePlayerInputs`: option placement state machine.
         self.update_options(state);
 
-        // Shooting option-angle steering (Sakuya's rotating options).
-        let shoot_held = (input & button::TH_BUTTON_SHOOT) != 0;
+        // `Player.cpp:1608-1646`: both shoot-timer startup and the rotating
+        // option-angle steering are gated on `!g_Gui.HasCurrentMsgIdx()`.
+        let shoot_held =
+            (input & button::TH_BUTTON_SHOOT) != 0 && !msg_active;
         if shoot_held && !self.focused {
             let pi = std::f32::consts::PI;
             if horizontal_velocity != 0.0 {
@@ -891,8 +893,10 @@ impl Player {
     }
 
     /// `Player::OnUpdate` with `g_Gui.HasCurrentMsgIdx()` visibility: during
-    /// an active dialogue the player still moves/shoots/ticks, but
-    /// `UpdateBorderAndBombState` refuses to start a new bomb.
+    /// an active dialogue the player still moves/ticks and existing shots
+    /// update, but `HandlePlayerInputs` refuses to start a new shoot timer or
+    /// steer the rotating options and `UpdateBorderAndBombState` refuses to
+    /// start a new bomb.
     pub fn update_with_msg(
         &mut self,
         input: u16,
@@ -924,7 +928,7 @@ impl Player {
             self.player_state,
             PlayerState::Dead | PlayerState::Spawning
         ) {
-            self.handle_player_inputs(input, state);
+            self.handle_player_inputs(input, state, msg_active);
         }
 
         // `ExecuteScript(&playerSprite)` + options VMs.
@@ -1751,6 +1755,34 @@ mod tests {
         assert_eq!(st.bombs, 3);
         assert!(p.active_bomb.is_none());
         assert!(p.x > start_x, "movement still runs while dialogue is active");
+    }
+
+    #[test]
+    fn active_dialogue_blocks_shooting_and_option_steering() {
+        let mut p = player_with_sht();
+        let mut st = GameState::default();
+        p.player_state = PlayerState::Alive;
+        p.invuln_timer = 0;
+        p.respawn_timer = 15;
+        p.option_angle = 0.0;
+        let start_angle = p.option_angle;
+        assert_eq!(p.fire_bullet_timer, -1);
+
+        p.update_with_msg(button::TH_BUTTON_SHOOT, 0, &mut st, true);
+        assert_eq!(
+            p.fire_bullet_timer, -1,
+            "shoot held during dialogue must not start the fire timer"
+        );
+        assert_eq!(
+            p.option_angle, start_angle,
+            "shoot-held option steering is disabled during dialogue"
+        );
+
+        p.update_with_msg(button::TH_BUTTON_SHOOT, 0, &mut st, false);
+        assert!(
+            p.fire_bullet_timer >= 0,
+            "shoot held outside dialogue starts the fire timer"
+        );
     }
 
     #[test]
