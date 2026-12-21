@@ -61,6 +61,8 @@ pub struct MainMenu {
     pub default_difficulty: Difficulty,
     pub result_diff_idx: usize,
     pub music_cursor: usize,
+    pub music_listing_offset: usize,
+    pub music_selected_idx: usize,
     pub music_comments: Vec<TrackComment>,
     music_cmt_uploaded: Option<usize>,
     music_cmt_dims: Vec<(u32, u32)>,
@@ -144,6 +146,8 @@ impl MainMenu {
             default_difficulty: Difficulty::Normal,
             result_diff_idx: 1,
             music_cursor: 0,
+            music_listing_offset: 0,
+            music_selected_idx: 0,
             music_comments: Vec::new(),
             music_cmt_uploaded: None,
             music_cmt_dims: Vec::new(),
@@ -315,6 +319,10 @@ impl MainMenu {
                         }
                         5 => {
                             self.page = MenuPage::MusicRoom;
+                            self.music_cursor = 0;
+                            self.music_listing_offset = 0;
+                            self.music_selected_idx = 0;
+                            self.music_cmt_uploaded = None;
                             self.sync_music_comment_textures();
                         }
                         6 => {
@@ -567,26 +575,58 @@ impl MainMenu {
                 }
             }
             MenuPage::MusicRoom => {
-                let len = MUSIC_ROOM_TRACKS.len();
+                let len = if self.music_comments.is_empty() {
+                    MUSIC_ROOM_TRACKS.len()
+                } else {
+                    self.music_comments.len()
+                };
+                let len = len.max(1);
                 if up {
-                    self.music_cursor = (self.music_cursor + len - 1) % len;
+                    if self.music_cursor == 0 {
+                        self.music_cursor = len - 1;
+                        self.music_listing_offset = len.saturating_sub(10);
+                    } else {
+                        self.music_cursor -= 1;
+                        if self.music_listing_offset > self.music_cursor {
+                            self.music_listing_offset = self.music_cursor;
+                        }
+                    }
                     self.play_sfx(sfx::MOVE_MENU);
                 } else if down {
-                    self.music_cursor = (self.music_cursor + 1) % len;
+                    self.music_cursor += 1;
+                    if self.music_cursor >= len {
+                        self.music_cursor = 0;
+                        self.music_listing_offset = 0;
+                    } else if self.music_cursor >= self.music_listing_offset + 10 {
+                        self.music_listing_offset = self.music_cursor - 9;
+                    }
                     self.play_sfx(sfx::MOVE_MENU);
                 } else if confirm {
                     self.play_sfx(sfx::SELECT);
-                    let (file, _) = MUSIC_ROOM_TRACKS[self.music_cursor];
-                    if let Ok(mut snd) = global_sound().lock() {
-                        snd.play_bgm_by_name(file);
+                    self.music_selected_idx = self.music_cursor.min(len - 1);
+                    let file = self
+                        .music_comments
+                        .get(self.music_selected_idx)
+                        .map(|c| c.path.clone())
+                        .unwrap_or_else(|| {
+                            MUSIC_ROOM_TRACKS[self.music_selected_idx % MUSIC_ROOM_TRACKS.len()]
+                                .0
+                                .to_owned()
+                        });
+                    if let Some(path) = file.strip_prefix("bgm/") {
+                        if let Ok(mut snd) = global_sound().lock() {
+                            snd.play_audio(path);
+                        }
+                    } else if let Ok(mut snd) = global_sound().lock() {
+                        snd.play_bgm_by_name(&file);
                     }
+                    self.sync_music_comment_textures();
                 } else if cancel {
                     self.play_sfx(sfx::BACK);
                     self.page = MenuPage::Title;
                     self.demo_frames_count = 0;
                     self.cursor = 5;
                 }
-                self.sync_music_comment_textures();
             }
             MenuPage::Options => {
                 const OPTION_COUNT: usize = 9;
@@ -813,22 +853,19 @@ impl MainMenu {
     }
 
     fn sync_music_comment_textures(&mut self) {
-        if self.music_cmt_uploaded == Some(self.music_cursor) {
+        if self.music_cmt_uploaded == Some(self.music_selected_idx) {
             return;
         }
-        self.music_cmt_uploaded = Some(self.music_cursor);
+        self.music_cmt_uploaded = Some(self.music_selected_idx);
         self.music_cmt_dims.clear();
-        let Some(cmt) = self.music_comments.get(self.music_cursor) else {
+        let Some(cmt) = self.music_comments.get(self.music_selected_idx) else {
             return;
         };
-        let mut all_lines = Vec::with_capacity(cmt.lines.len() + 1);
-        all_lines.push((cmt.title.as_str(), 0xffff_ee88u32));
-        for line in &cmt.lines {
-            all_lines.push((line.as_str(), 0xffee_e6ffu32));
-        }
-        for (i, (text, color)) in all_lines.into_iter().enumerate() {
+        // The original descriptionSprites show only the eight comment lines;
+        // the title is a separate title sprite.
+        for (i, line) in cmt.lines.iter().take(music_room::MAX_COMMENT_LINES).enumerate() {
             if let Some((w, h, rgba)) =
-                crate::ui::dialogue::rasterize_line_rgba(text, 13.0, color, 496)
+                crate::ui::dialogue::rasterize_line_rgba(line, 13.0, 0xffee_e6ff, 496)
             {
                 if let Ok(mut anm) = global_anm().lock() {
                     anm.upload_dynamic_rgba(&format!("__music_cmt_{i}"), w, h, rgba);
@@ -1223,25 +1260,39 @@ impl MainMenu {
                 if !drew_hdr {
                     draw_text_centered("MUSIC ROOM (THBGM.DAT)", 320.0, 44.0, 2.0, 0xffff_ccff);
                 }
-                let start = self.music_cursor.saturating_sub(3);
-                let end = (start + 8).min(MUSIC_ROOM_TRACKS.len());
+                let track_count = if self.music_comments.is_empty() {
+                    MUSIC_ROOM_TRACKS.len()
+                } else {
+                    self.music_comments.len()
+                };
+                let start = self.music_listing_offset.min(track_count);
+                let end = (start + 10).min(track_count);
                 for (row, idx) in (start..end).enumerate() {
-                    let (_, title) = MUSIC_ROOM_TRACKS[idx];
-                    let y = 86.0 + row as f32 * 20.0;
+                    let fallback_title = MUSIC_ROOM_TRACKS
+                        .get(idx)
+                        .map_or("", |(_, title)| *title);
+                    let title = self
+                        .music_comments
+                        .get(idx)
+                        .map_or(fallback_title, |c| c.title.as_str());
+                    let y = 86.0 + row as f32 * 18.0;
                     let col = if idx == self.music_cursor { 0xffff_ee66 } else { 0xffdd_ccee };
-                    draw_text_shadow(title, 76.0, y, 1.1, col);
+                    if idx == self.music_cursor {
+                        draw_text_shadow(">", 52.0, y, 1.1, col);
+                    }
+                    draw_text_shadow(&format!("{:2}. {}", idx + 1, title), 76.0, y, 1.1, col);
                 }
                 if !self.music_cmt_dims.is_empty() {
-                    draw_solid_rect(68.0, 250.0, 504.0, 166.0, 0x880c_0614, false);
-                    draw_solid_rect(68.0, 250.0, 504.0, 1.5, 0xaa99_77cc, false);
+                    draw_solid_rect(68.0, 286.0, 504.0, 138.0, 0x880c_0614, false);
+                    draw_solid_rect(68.0, 286.0, 504.0, 1.5, 0xaa99_77cc, false);
                     if let Ok(anm) = global_anm().lock() {
-                        for (i, &(w, h)) in self.music_cmt_dims.iter().take(9).enumerate() {
+                        for (i, &(w, h)) in self.music_cmt_dims.iter().take(8).enumerate() {
                             if w > 0 && h > 0 {
                                 let _ = anm.draw_texture_rect(
                                     &format!("__music_cmt_{i}"),
                                     0,
                                     72.0,
-                                    254.0 + i as f32 * 17.5,
+                                    290.0 + i as f32 * 16.0,
                                     w as f32,
                                     h as f32,
                                     0xffff_ffff,
@@ -1347,6 +1398,43 @@ impl MainMenu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn music_room_scrolls_ten_rows_and_updates_description_only_on_confirm() {
+        let mut menu = MainMenu::new();
+        let scores = ScoreData::default();
+        let mut cfg = Th07Config::default();
+        menu.music_comments = (0..12)
+            .map(|i| TrackComment {
+                path: format!("th07_{:02}.wav", i + 1),
+                title: format!("Track {}", i + 1),
+                lines: vec![format!("Comment {}", i + 1)],
+            })
+            .collect();
+        menu.page = MenuPage::MusicRoom;
+        menu.music_cursor = 0;
+        menu.music_listing_offset = 0;
+        menu.music_selected_idx = 0;
+        menu.music_cmt_uploaded = None;
+        menu.sync_music_comment_textures();
+        let initial_selected = menu.music_cmt_uploaded;
+        assert_eq!(initial_selected, Some(0));
+
+        // Walking down past the 10 visible rows scrolls listingOffset.
+        for _ in 0..10 {
+            menu.update(button::TH_BUTTON_DOWN, 0, &scores, Difficulty::Normal, &mut cfg);
+        }
+        assert_eq!(menu.music_cursor, 10);
+        assert_eq!(menu.music_listing_offset, 1);
+        assert_eq!(
+            menu.music_cmt_uploaded,
+            Some(0),
+            "cursor movement does not refresh the description"
+        );
+        menu.update(button::TH_BUTTON_SHOOT, 0, &scores, Difficulty::Normal, &mut cfg);
+        assert_eq!(menu.music_selected_idx, 10);
+        assert_eq!(menu.music_cmt_uploaded, Some(10));
+    }
 
     #[test]
     fn difficulty_select_persists_default_and_practice_uses_selected_difficulty() {

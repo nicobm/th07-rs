@@ -152,6 +152,9 @@ pub struct DialogueVm {
     pub stage_results: bool,
     /// Set by `MSG_MUSIC` (7) so Supervisor can update `stageTextVm[0]`.
     pub stage_music_text: Option<i32>,
+    /// Set by `MSG_FADE_IN_EFFECT` (14): registers the 402-frame white
+    /// fullscreen fade-in ScreenEffect.
+    pub fade_in_fullscreen: bool,
     pub left_portrait: Option<i32>,
     pub right_portrait: Option<i32>,
     pub active_speaker: u8,
@@ -203,6 +206,7 @@ impl DialogueVm {
             next_level: false,
             stage_results: false,
             stage_music_text: None,
+            fade_in_fullscreen: false,
             left_portrait: None,
             right_portrait: None,
             active_speaker: 0,
@@ -242,6 +246,7 @@ impl DialogueVm {
                 self.next_level = false;
                 self.stage_results = false;
                 self.stage_music_text = None;
+                self.fade_in_fullscreen = false;
                 self.left_portrait = None;
                 self.right_portrait = None;
             }
@@ -408,8 +413,9 @@ impl DialogueVm {
                     self.dialogue_skippable = ins.args.first().copied().unwrap_or(0) != 0;
                 }
                 14 => {
-                    // MSG_FADE_IN_EFFECT: handled by the supervisor's screen
-                    // effects in the original; no dialogue state change.
+                    // MSG_FADE_IN_EFFECT (`Gui.cpp:1021-1024`): Supervisor
+                    // registers SCREEN_EFFECT_FADE_IN_FULLSCREEN(0x192, white).
+                    self.fade_in_fullscreen = true;
                 }
                 _ => {}
             }

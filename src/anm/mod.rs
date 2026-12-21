@@ -824,6 +824,9 @@ pub struct AnmManager {
     /// `Player` darkening (`SetColor` vs `SetColorWithMulEnabled`).
     color: std::cell::Cell<u32>,
     color_mul_enabled: std::cell::Cell<bool>,
+    /// `AnmManager::offset` (`AnmManager.hpp`): global 2D screen offset used
+    /// by `ScreenEffect` shakes and applied to every AnmManager draw.
+    offset: std::cell::Cell<[f32; 2]>,
 }
 
 impl Default for AnmManager {
@@ -843,6 +846,7 @@ impl AnmManager {
             rng: std::cell::Cell::new(crate::core::Rng::new(0x1d07)),
             color: std::cell::Cell::new(0),
             color_mul_enabled: std::cell::Cell::new(false),
+            offset: std::cell::Cell::new([0.0, 0.0]),
         }
     }
 
@@ -868,6 +872,15 @@ impl AnmManager {
     #[must_use]
     pub fn global_color(&self) -> u32 {
         self.color.get()
+    }
+
+    pub fn set_offset(&self, offset: [f32; 2]) {
+        self.offset.set(offset);
+    }
+
+    #[must_use]
+    pub fn offset(&self) -> [f32; 2] {
+        self.offset.get()
     }
 
     /// Applies the active global color multiplier (`colorMulEnabled`) to a
@@ -1109,10 +1122,11 @@ impl AnmManager {
         let Some(sp) = self.get_sprite(anm_key, sprite_id) else {
             return false;
         };
+        let [ox, oy] = self.offset.get();
         draw_textured_quad(
             sp.texture_id,
-            cx,
-            cy,
+            cx + ox,
+            cy + oy,
             sp.width * scale_x,
             sp.height * scale_y,
             rot_z,
@@ -1141,10 +1155,11 @@ impl AnmManager {
         let Some(sp) = self.get_entry_sprite(anm_key, entry_idx, local_sprite_id) else {
             return false;
         };
+        let [ox, oy] = self.offset.get();
         draw_textured_quad(
             sp.texture_id,
-            cx,
-            cy,
+            cx + ox,
+            cy + oy,
             sp.width * scale_x,
             sp.height * scale_y,
             rot_z,
@@ -1171,10 +1186,11 @@ impl AnmManager {
         let Some(sp) = self.get_sprite(anm_key, sprite_id) else {
             return false;
         };
+        let [ox, oy] = self.offset.get();
         draw_textured_quad(
             sp.texture_id,
-            x + w * 0.5,
-            y + h * 0.5,
+            x + w * 0.5 + ox,
+            y + h * 0.5 + oy,
             w,
             h,
             0.0,
@@ -1203,10 +1219,11 @@ impl AnmManager {
         let Some(&tex_id) = anm.texture_ids.get(tex_idx) else {
             return false;
         };
+        let [ox, oy] = self.offset.get();
         draw_textured_quad(
             tex_id,
-            x + w * 0.5,
-            y + h * 0.5,
+            x + w * 0.5 + ox,
+            y + h * 0.5 + oy,
             w,
             h,
             0.0,
@@ -1242,6 +1259,8 @@ impl AnmManager {
         let dv = sp.v1 - sp.v0;
         let va = sp.v0 + dv * v_frac0;
         let vb = sp.v0 + dv * v_frac1;
+        let [ox, oy] = self.offset.get();
+        let corners = corners.map(|[x, y]| [x + ox, y + oy]);
         draw_textured_quad_corners(
             sp.texture_id,
             corners,
@@ -1273,6 +1292,9 @@ impl AnmManager {
             return false;
         };
         let color = self.modulate_color(color);
+        let [ox, oy] = self.offset.get();
+        let x = x + ox;
+        let y = y + oy;
         let hw = sp.width * scale[0] * 0.5;
         let hh = sp.height * scale[1] * 0.5;
         let u0 = sp.u0 + vm.uv_scroll[0];

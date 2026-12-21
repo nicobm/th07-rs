@@ -1081,6 +1081,59 @@ impl ScoreData {
         std::fs::write(path, self.to_bytes()).map_err(|e| format!("{}: {e}", path.display()))
     }
 
+    /// Adds elapsed wall-clock time to the `Plst.total*` startup counters
+    /// with the carry normalization from `Supervisor::UpdateStartupTime`.
+    pub fn add_total_time_ms(&mut self, elapsed_ms: u64) {
+        Self::add_clock_time(
+            &mut self.total_hours,
+            &mut self.total_minutes,
+            &mut self.total_seconds,
+            &mut self.total_milliseconds,
+            elapsed_ms,
+        );
+    }
+
+    /// Adds elapsed active-gameplay time to the `Plst.game*` counters with
+    /// the carry normalization from `Supervisor::UpdateTime`.
+    pub fn add_game_time_ms(&mut self, elapsed_ms: u64) {
+        Self::add_clock_time(
+            &mut self.game_hours,
+            &mut self.game_minutes,
+            &mut self.game_seconds,
+            &mut self.game_milliseconds,
+            elapsed_ms,
+        );
+    }
+
+    fn add_clock_time(
+        hours: &mut u32,
+        minutes: &mut u32,
+        seconds: &mut u32,
+        milliseconds: &mut u32,
+        elapsed_ms: u64,
+    ) {
+        let mut rem = elapsed_ms;
+        *hours = hours.saturating_add((rem / 3_600_000) as u32);
+        rem %= 3_600_000;
+        *minutes = minutes.saturating_add((rem / 60_000) as u32);
+        rem %= 60_000;
+        *seconds = seconds.saturating_add((rem / 1000) as u32);
+        rem %= 1000;
+        *milliseconds = milliseconds.saturating_add(rem as u32);
+        if *milliseconds >= 1000 {
+            *seconds = seconds.saturating_add(*milliseconds / 1000);
+            *milliseconds %= 1000;
+        }
+        if *seconds >= 60 {
+            *minutes = minutes.saturating_add(*seconds / 60);
+            *seconds %= 60;
+        }
+        if *minutes >= 60 {
+            *hours = hours.saturating_add(*minutes / 60);
+            *minutes %= 60;
+        }
+    }
+
     /// `MainMenu.cpp:2555-2566`: retries allowed per credit based on total
     /// gameplay hours (`Plst.gameHours`).
     #[must_use]
@@ -1116,6 +1169,34 @@ impl ScoreData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plst_clock_updates_normalize_carries_like_supervisor_cpp() {
+        let mut sc = ScoreData::default();
+        sc.add_total_time_ms(3_661_001);
+        assert_eq!(
+            (
+                sc.total_hours,
+                sc.total_minutes,
+                sc.total_seconds,
+                sc.total_milliseconds
+            ),
+            (1, 1, 1, 1)
+        );
+        sc.add_total_time_ms(999);
+        assert_eq!(sc.total_seconds, 2);
+        assert_eq!(sc.total_milliseconds, 0);
+        sc.add_game_time_ms(59_999);
+        assert_eq!(
+            (sc.game_hours, sc.game_minutes, sc.game_seconds, sc.game_milliseconds),
+            (0, 0, 59, 999)
+        );
+        sc.add_game_time_ms(1);
+        assert_eq!(
+            (sc.game_hours, sc.game_minutes, sc.game_seconds, sc.game_milliseconds),
+            (0, 1, 0, 0)
+        );
+    }
 
     #[test]
     fn score_dat_th7k_roundtrip() {

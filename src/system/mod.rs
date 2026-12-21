@@ -2,8 +2,9 @@
 
 pub mod controller;
 
+use std::time::Instant;
 #[cfg(feature = "vulkan")]
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::anm::draw_solid_rect;
 use crate::combat::CombatWorld;
@@ -80,6 +81,11 @@ pub struct Supervisor {
     /// `g_GameManager.catkAgain` snapshot taken at run start; Slow Mode
     /// restores it instead of committing spellcard stats from that run.
     run_start_spellcards: Vec<crate::screens::score_file::SpellcardStat>,
+    /// Chain-level `ScreenEffect` instances (currently fullscreen fades).
+    pub screen_effects: Vec<ScreenEffect>,
+    /// Wall-clock marks backing `Supervisor::UpdateStartupTime` / `UpdateTime`.
+    startup_time_mark: Instant,
+    game_time_mark: Option<Instant>,
 }
 
 impl Default for Supervisor {
@@ -122,6 +128,9 @@ impl Supervisor {
             slow_mode_slow_active: false,
             boss_name: CombatWorld::stage_midboss_name(1),
             run_start_spellcards: Vec::new(),
+            screen_effects: Vec::new(),
+            startup_time_mark: Instant::now(),
+            game_time_mark: None,
         }
     }
 
@@ -156,6 +165,7 @@ impl Supervisor {
     }
 
     pub fn init(&mut self) {
+        self.startup_time_mark = Instant::now();
         // Load persistent `Th07.cfg` (56 bytes) if present
         if let Some(cfg_path) = crate::assets::resolve_path("Th07.cfg")
             && let Ok(bytes) = std::fs::read(&cfg_path)
@@ -196,6 +206,8 @@ impl Supervisor {
     /// `ResultScreen::RegisterChain(1)` enters name entry for normal runs or
     /// the replay-save prompt for practice.
     fn enter_result_screen(&mut self, practice: bool, finished: bool) {
+        self.pause_game_time();
+        self.update_startup_time();
         if finished {
             self.game.finished = true;
         }
@@ -267,7 +279,29 @@ impl Supervisor {
         }
     }
 
-    fn save_scores(&self) {
+    fn update_startup_time(&mut self) {
+        let now = Instant::now();
+        let elapsed = now.duration_since(self.startup_time_mark).as_millis() as u64;
+        self.scores.add_total_time_ms(elapsed);
+        self.startup_time_mark = now;
+    }
+
+    fn pause_game_time(&mut self) {
+        if let Some(mark) = self.game_time_mark.take() {
+            self.scores
+                .add_game_time_ms(mark.elapsed().as_millis() as u64);
+        }
+    }
+
+    fn resume_game_time(&mut self) {
+        if self.game_time_mark.is_none() {
+            self.game_time_mark = Some(Instant::now());
+        }
+    }
+
+    fn save_scores(&mut self) {
+        // `ResultScreen::SaveScore` calls `UpdateStartupTime` before writing Plst.
+        self.update_startup_time();
         if let Some(score_path) = crate::assets::resolve_path("score.dat") {
             let _ = self.scores.save_to_path(&score_path);
         }
@@ -346,6 +380,7 @@ impl Supervisor {
         self.replay.begin_recording(difficulty, shot_type, self.config);
         self.replay.begin_stage_recording(stage_num, &self.game, seed);
         self.prev_game_input = 0;
+        self.game_time_mark = Some(Instant::now());
         self.state = SupervisorState::InGame;
     }
 
@@ -405,6 +440,7 @@ impl Supervisor {
             self.gui.reset_for_stage(true, anm.as_deref());
         }
         self.prev_game_input = 0;
+        self.game_time_mark = None;
         self.state = SupervisorState::InGame;
     }
 
@@ -467,6 +503,7 @@ impl Supervisor {
             );
             self.scores.increment_no_continue_clear(self.game.difficulty);
             self.replay.commit_active_recording(self.game.score);
+            self.pause_game_time();
             self.ending.enter_for_shot(self.game.shot_type);
             self.state = SupervisorState::Ending;
             return;
@@ -511,6 +548,14 @@ impl Supervisor {
     }
 
     pub fn tick(&mut self, input: u16) {
+        // Flush any sounds queued by an early-returning previous frame.
+        if let Ok(snd) = global_sound().lock() {
+            snd.process_sfx_queue();
+        }
+        let stage_frame = self.game.stage_frame;
+        self.screen_effects.retain_mut(|effect| {
+            crate::core::global::with_rng(|rng| effect.update(false, stage_frame, rng))
+        });
         self.frame += 1;
         if self.stage_fade_frames > 0 {
             self.stage_fade_frames -= 1;
@@ -613,6 +658,7 @@ impl Supervisor {
                     && !self.slow_mode_slow_active
                     && (pressed(button::TH_BUTTON_MENU) || pressed(button::TH_BUTTON_ENTER))
                 {
+                    self.pause_game_time();
                     self.state = SupervisorState::Paused;
                     self.pause_menu.begin();
                     self.game.replay_event_flags |= crate::replay::replay_event::PAUSED;
@@ -668,12 +714,24 @@ impl Supervisor {
                     let mut next_level = false;
                     let mut stage_results = false;
                     let mut stage_music_text = None;
+                    let mut fade_in_fullscreen = false;
                     if let Some(dlg) = &mut self.dialogue {
                         dlg.update(game_input, self.prev_game_input);
                         next_level = dlg.next_level;
                         stage_results = dlg.stage_results;
                         dlg.stage_results = false;
                         stage_music_text = dlg.stage_music_text.take();
+                        fade_in_fullscreen = dlg.fade_in_fullscreen;
+                        dlg.fade_in_fullscreen = false;
+                    }
+                    if fade_in_fullscreen {
+                        self.screen_effects.push(ScreenEffect::new(
+                            ScreenEffectKind::FadeInFullscreen,
+                            0x192,
+                            0x00ff_ffff,
+                            0,
+                            0,
+                        ));
                     }
                     if let Some(idx) = stage_music_text {
                         let guard = crate::anm::global_anm().lock().ok();
@@ -933,6 +991,7 @@ impl Supervisor {
                         // `Player::UpdateDeath` sets isInRetryMenu when
                         // livesRemaining <= 0; the chain freezes gameplay
                         // while AsciiManager updates RetryMenu.
+                        self.pause_game_time();
                         self.state = SupervisorState::Retry;
                         self.retry_menu.begin();
                     } else if stage_done {
@@ -963,6 +1022,7 @@ impl Supervisor {
                 match outcome {
                     PauseMenuOutcome::Continue => {}
                     PauseMenuOutcome::Unpause => {
+                        self.resume_game_time();
                         self.state = SupervisorState::InGame;
                     }
                     PauseMenuOutcome::ReturnToMenu => {
@@ -1008,6 +1068,7 @@ impl Supervisor {
                             self.game.difficulty,
                             self.game.shot_type,
                         );
+                        self.resume_game_time();
                         self.state = SupervisorState::InGame;
                     }
                     RetryMenuOutcome::ResultFromGame => {
@@ -1022,6 +1083,9 @@ impl Supervisor {
                 }
             }
             SupervisorState::Result => {
+                // `DrawStats` refreshes the startup timer while overall stats
+                // are on screen (`ResultScreen.cpp:1740,1974`).
+                self.update_startup_time();
                 if self.config.slow_mode != 0
                     && self.result_screen.state
                         == crate::screens::result_screen::RESULT_STATE_ENTER_NAME
@@ -1060,6 +1124,9 @@ impl Supervisor {
             SupervisorState::Exit => {}
         }
 
+        if let Ok(snd) = global_sound().lock() {
+            snd.process_sfx_queue();
+        }
         self.prev_input = input;
     }
 
@@ -1069,6 +1136,7 @@ impl Supervisor {
         // at the start of every frame.
         if let Ok(anm) = crate::anm::global_anm().lock() {
             anm.set_color(0x8080_8080);
+            anm.set_offset([0.0, 0.0]);
         }
         match self.state {
             SupervisorState::MainMenu => {
@@ -1081,6 +1149,13 @@ impl Supervisor {
                 self.result_screen.draw(&self.game, &self.scores);
             }
             SupervisorState::InGame | SupervisorState::Paused | SupervisorState::Retry => {
+                let shake = self
+                    .combat
+                    .as_ref()
+                    .map_or([0.0, 0.0], |c| c.shake_offset);
+                if let Ok(anm) = crate::anm::global_anm().lock() {
+                    anm.set_offset(shake);
+                }
                 if let Some(st) = &self.stage {
                     st.draw(self.frame);
                 }
@@ -1201,6 +1276,9 @@ impl Supervisor {
                 }
             }
             SupervisorState::Exit => {}
+        }
+        for effect in &self.screen_effects {
+            effect.draw();
         }
     }
 }
@@ -1489,6 +1567,35 @@ mod tests {
         assert_eq!(sup.player.bomb_timer, 0);
         assert_eq!(sup.player.move_dir, 0);
         assert!(!sup.player.focused);
+    }
+
+    #[test]
+    fn msg_fade_in_effect_registers_fullscreen_white_fade() {
+        use crate::ui::msg_parser::{MsgFile, MsgInstr};
+
+        let mut sup = Supervisor::new();
+        sup.state = SupervisorState::InGame;
+        sup.game = GameState::new(Difficulty::Normal, ShotType::ReimuA, 1, false);
+        sup.player = Player::new(ShotType::ReimuA);
+        sup.stage = Some(Stage::load(1));
+        sup.combat = Some(CombatWorld::new(1));
+        let mut dlg = DialogueVm::load(1, ShotType::ReimuA);
+        dlg.msg_file = Some(MsgFile {
+            scripts: vec![vec![MsgInstr {
+                time: 0,
+                opcode: 14, // MSG_FADE_IN_EFFECT
+                args: vec![],
+            }]],
+        });
+        dlg.start(0);
+        sup.dialogue = Some(dlg);
+        sup.tick(0);
+        assert_eq!(sup.screen_effects.len(), 1);
+        let fade = &sup.screen_effects[0];
+        assert_eq!(fade.kind, ScreenEffectKind::FadeInFullscreen);
+        assert_eq!(fade.duration, 0x192);
+        assert_eq!(fade.arg1, 0x00ff_ffff);
+        assert!(!sup.dialogue.as_ref().expect("dlg").fade_in_fullscreen);
     }
 
     #[test]

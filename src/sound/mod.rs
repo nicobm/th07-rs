@@ -136,6 +136,8 @@ pub fn normalize_bgm_name(path: &str) -> Option<String> {
 /// Number of preloaded-audio slots (`SoundPlayer::bgmFileNames[16]`).
 pub const AUDIO_SLOT_COUNT: usize = 16;
 
+pub const SFX_QUEUE_CAPACITY: usize = 5;
+
 pub struct SoundPlayer {
     pub tracks: Vec<ThBgmFormat>,
     pub current_track: Option<String>,
@@ -143,6 +145,8 @@ pub struct SoundPlayer {
     pub audio_slots: [Option<String>; AUDIO_SLOT_COUNT],
     pub bgm_enabled: bool,
     pub sfx_enabled: bool,
+    /// `SoundPlayer::soundQueue[5]`: one deduplicated batch of SFX per frame.
+    sfx_queue: std::cell::RefCell<[Option<usize>; SFX_QUEUE_CAPACITY]>,
 }
 
 impl Default for SoundPlayer {
@@ -160,6 +164,7 @@ impl SoundPlayer {
             audio_slots: std::array::from_fn(|_| None),
             bgm_enabled: true,
             sfx_enabled: true,
+            sfx_queue: std::cell::RefCell::new([None; SFX_QUEUE_CAPACITY]),
         }
     }
 
@@ -281,8 +286,36 @@ impl SoundPlayer {
         self.current_track = None;
     }
 
+    /// `SoundPlayer::PlaySoundByIdx` (`SoundPlayer.cpp:602-627`): queues one
+    /// copy of an SFX index per frame, dropping duplicates and any request
+    /// once the five-entry queue is full. `process_sfx_queue` plays the batch.
     pub fn play_sfx(&self, idx: usize) {
-        if self.sfx_enabled {
+        if !self.sfx_enabled || idx >= SOUND_BUFFER_IDX_VOL.len() {
+            return;
+        }
+        let mut queue = self.sfx_queue.borrow_mut();
+        let mut free = None;
+        for (i, slot) in queue.iter().enumerate() {
+            if *slot == Some(idx) {
+                return;
+            }
+            if slot.is_none() && free.is_none() {
+                free = Some(i);
+            }
+        }
+        if let Some(i) = free {
+            queue[i] = Some(idx);
+        }
+    }
+
+    /// `SoundPlayer::ProcessQueues` SFX tail (`SoundPlayer.cpp:906-923`):
+    /// starts every queued sound once and clears the queue.
+    pub fn process_sfx_queue(&self) {
+        let batch = self.sfx_queue.replace([None; SFX_QUEUE_CAPACITY]);
+        if !self.sfx_enabled {
+            return;
+        }
+        for idx in batch.into_iter().flatten() {
             let volume_mb = SOUND_BUFFER_IDX_VOL.get(idx).map_or(0, |&(_, vol, _)| vol);
             crate::audio::output::play_sfx(idx, volume_mb);
         }
@@ -308,6 +341,28 @@ mod tests {
         assert_eq!(sfx_filename(sfx::BORDER_BREAK), Some("se_bonus.wav"));
         assert_eq!(sfx_filename(sfx::PAUSED), Some("se_pause.wav"));
         assert_eq!(sfx_filename(38), None);
+    }
+
+    #[test]
+    fn sfx_queue_deduplicates_and_caps_at_five_per_frame() {
+        let snd = SoundPlayer::new();
+        snd.play_sfx(1);
+        snd.play_sfx(1); // duplicate ignored
+        snd.play_sfx(2);
+        snd.play_sfx(3);
+        snd.play_sfx(4);
+        snd.play_sfx(5);
+        snd.play_sfx(6); // sixth distinct sound dropped
+        let queued = *snd.sfx_queue.borrow();
+        assert_eq!(
+            queued,
+            [Some(1), Some(2), Some(3), Some(4), Some(5)]
+        );
+        snd.process_sfx_queue();
+        assert_eq!(*snd.sfx_queue.borrow(), [None; SFX_QUEUE_CAPACITY]);
+        // Next frame accepts the same index again.
+        snd.play_sfx(1);
+        assert_eq!(snd.sfx_queue.borrow()[0], Some(1));
     }
 
     #[test]

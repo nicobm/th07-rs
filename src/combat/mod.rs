@@ -3307,15 +3307,15 @@ impl CombatWorld {
     }
 
     /// Advances active screen pulses and shakes (`ScreenEffect::OnUpdate*`).
-    fn update_screen_effects(&mut self) {
+    fn update_screen_effects(&mut self, stage_frame: i32) {
         let rng = &mut self.rng;
         self.screen_pulses
-            .retain_mut(|p| p.update(false, 2, rng));
+            .retain_mut(|p| p.update(false, stage_frame, rng));
 
         self.shake_offset = [0.0, 0.0];
         let shake_out = &mut self.shake_offset;
         self.screen_shakes.retain_mut(|s| {
-            let alive = s.update(false, 2, rng);
+            let alive = s.update(false, stage_frame, rng);
             if alive {
                 *shake_out = s.shake_offset;
             }
@@ -6115,8 +6115,6 @@ impl CombatWorld {
         let mut out = EclStepOutputs::default();
         let anm_guard = global_anm().lock().ok();
         let mgr = anm_guard.as_deref();
-        self.apply_player_events(player, state, mgr);
-
 
         // Exact port of `EnemyManager.cpp:625-633`: periodic rank increase
         // while no dialogue script is active.
@@ -6545,7 +6543,7 @@ impl CombatWorld {
                 self.apply_ex_ins(uid, index, &args, difficulty, player.x, player.y, mgr);
             }
         }
-        self.update_screen_effects();
+        self.update_screen_effects(state.stage_frame);
 
         if let Some(begin) = out.spellcard_begin.take() {
             self.pending_spellcard_begin = Some(begin);
@@ -7036,6 +7034,337 @@ impl CombatWorld {
             player.try_activate_border_with_mgr(state, msg_wait, mgr);
         }
 
+        self.apply_player_events(player, state, mgr);
+
+        // `ItemManager::OnUpdate` (`ItemManager.cpp:104-486`).
+        let header = player.sht_header.as_ref();
+        let poc_local_y = header.map_or(128.0, |h| h.poc_y);
+        let poc_y = PLAYFIELD_Y + poc_local_y;
+        let collect_speed = header.map_or(8.0, |h| h.item_collect_speed);
+        let item_collect_radius = header.map_or(20.0, |h| h.item_collect_radius);
+        // `ItemManager.cpp:152,159`: border auto-collect is keyed off
+        // `g_Player.borderState == BORDER_ACTIVE`, not the raw border timer.
+        let border_active = player.border_state == BorderState::Active;
+        let player_local_y = player.y - PLAYFIELD_Y;
+        let at_poc = (state.power >= 128
+            || matches!(
+                state.difficulty,
+                crate::game::Difficulty::Extra | crate::game::Difficulty::Phantasm
+            ))
+            && player_local_y < poc_local_y;
+        let player_spawning =
+            player.player_state == crate::player::PlayerState::Spawning;
+        let item_framerate_mul = self.effective_framerate_multiplier;
+        let spellcard_active_items = self.spellcard_active();
+
+        let mut pool = std::mem::take(&mut self.items);
+        let mut item_acquired = false;
+        let mut remove_all_bullets_now = false;
+        let mut border_activated = false;
+        let mut pending_item_effects: Vec<[f32; 3]> = Vec::new();
+        let mut idx = 0usize;
+        while idx < pool.len() {
+            if !pool[idx].active {
+                idx += 1;
+                continue;
+            }
+            let mut item = pool[idx].clone();
+            if !item.sprite_started {
+                if let Some(m) = mgr {
+                    item.sprite.tick(m);
+                }
+                // `ItemManager::SpawnItem` (`ItemManager.cpp:90-93`):
+                // execute the spawn script, then reset sprite color to white.
+                item.sprite.color = 0xffff_ffff;
+                item.sprite.z_write_disable = true;
+                item.sprite_started = true;
+            }
+            let mut check_collision = false;
+
+            if item.state == ItemState::MoveRandom {
+                if item.timer < 60 {
+                    let t = item.timer as f32 / 60.0;
+                    item.x = item.target_x * t + item.vx * (1.0 - t);
+                    item.y = item.target_y * t + item.vy * (1.0 - t);
+                    check_collision = true;
+                } else if item.timer == 60 {
+                    item.vx = 0.0;
+                    item.vy = 0.0;
+                    item.state = ItemState::Default;
+                }
+            }
+            if !check_collision {
+                if item.state == ItemState::AutoCollect || at_poc || border_active {
+                    if !player_spawning {
+                        let angle = (player.y - item.y).atan2(player.x - item.x);
+                        item.vx = angle.cos() * collect_speed;
+                        item.vy = angle.sin() * collect_speed;
+                        item.state = ItemState::AutoCollect;
+                        if border_active {
+                            item.auto_collect = true;
+                        }
+                    } else {
+                        item.vy = -0.5;
+                        item.state = ItemState::Default;
+                    }
+                } else {
+                    item.vx = 0.0;
+                    if item.vy < -2.2 {
+                        item.vy = -2.2;
+                    }
+                }
+                item.x += item.vx * item_framerate_mul;
+                item.y += item.vy * item_framerate_mul;
+                if item.y >= PLAYFIELD_Y + PLAYFIELD_H + 16.0 {
+                    state.decrease_subrank(3);
+                    pool[idx].active = false;
+                    idx += 1;
+                    continue;
+                }
+                if item.vy < 3.0 {
+                    item.vy += 0.03 * item_framerate_mul;
+                } else {
+                    item.vy = 3.0;
+                }
+            }
+
+            // `Player::CalcItemBoxCollision`: only alive/invulnerable/border
+            // states collect; the grab box is ±12 px and the item box is
+            // ±itemCollectRadius / 2.
+            let collided = player.calc_item_box_collision(
+                [item.x, item.y],
+                [item_collect_radius, item_collect_radius],
+            ) == 1;
+            if collided {
+                state.replay_event_flags |= crate::replay::replay_event::ITEM_COLLECTED;
+                let item_below_poc = item.y < poc_y;
+                let kind = item.kind;
+                let in_bomb = player.is_bombing;
+                let bomb_in_use = player.is_bomb_in_use();
+                match kind {
+                    ItemKind::Power => {
+                        if state.power >= 128 {
+                            state.power_item_count_for_score += 1;
+                            state.power_item_count_for_score =
+                                state.power_item_count_for_score.min(30);
+                            let score = item_manager::full_power_bonus(
+                                state.power_item_count_for_score as usize,
+                            );
+                            state.add_score(score as u64);
+                            let color = if score >= 12_800 {
+                                0xffff_ff00
+                            } else {
+                                0xffff_ffff
+                            };
+                            self.push_popup1(item.x, item.y, score, color);
+                        } else {
+                            let prev_tier = item_manager::power_tier(state.power);
+                            state.power_item_count_for_score = 0;
+                            state.power = (state.power + 1).min(128);
+                            if state.power >= 128 {
+                                state.power = 128;
+                                if !spellcard_active_items {
+                                    remove_all_bullets_now = true;
+                                }
+                                state.pending_status_popup = Some((0, 1));
+                                pending_item_effects.extend(despawn_pool_items(&mut pool, idx, mgr));
+                            }
+                            state.add_score(10);
+                            if item_manager::power_tier(state.power) != prev_tier {
+                                self.push_popup1(item.x, item.y, -1, 0xffff_c0a0);
+                                if let Ok(snd) = global_sound().lock() {
+                                    snd.play_sfx(sfx::POWERUP);
+                                }
+                            } else {
+                                self.push_popup1(item.x, item.y, 10, 0xffff_ffff);
+                            }
+                        }
+                        state.increase_subrank(1);
+                    }
+                    ItemKind::Point => {
+                        // `ItemManager.cpp:276-283`: subrank uses the fixed
+                        // 128px playfield line, not the shot's POC y.
+                        let subrank_gain = if item.y < PLAYFIELD_Y + 128.0 {
+                            10
+                        } else {
+                            3
+                        };
+                        state.increase_subrank(subrank_gain);
+                        let pts = item_manager::point_item_score(
+                            item.y,
+                            poc_y,
+                            item.auto_collect,
+                            state.cherry,
+                            0,
+                        );
+                        let color = if item_below_poc || item.auto_collect {
+                            0xffff_ff00
+                        } else {
+                            0xffff_ffff
+                        };
+                        self.push_popup1(item.x, item.y, pts, color);
+                        if state.collect_point_item_with_score(pts as u64)
+                            && let Ok(snd) = global_sound().lock() {
+                                snd.play_sfx(sfx::EXTEND);
+                            }
+                    }
+                    ItemKind::BigPower => {
+                        if state.power >= 128 {
+                            // ZUN reads the uninitialised `itemScore` local
+                            // here; gameplay-wise the only stable value seen
+                            // on this path is the standard 10-point popup.
+                            self.push_popup1(item.x, item.y, 10, 0xffff_ffff);
+                        } else {
+                            let prev_tier = item_manager::power_tier(state.power);
+                            state.power = (state.power + 8).min(128);
+                            if state.power >= 128 {
+                                state.power = 128;
+                                if !spellcard_active_items {
+                                    remove_all_bullets_now = true;
+                                }
+                                state.pending_status_popup = Some((0, 1));
+                                pending_item_effects.extend(despawn_pool_items(&mut pool, idx, mgr));
+                            }
+                            state.add_score(10);
+                            if item_manager::power_tier(state.power) != prev_tier {
+                                self.push_popup1(item.x, item.y, -1, 0xffff_c0a0);
+                                if let Ok(snd) = global_sound().lock() {
+                                    snd.play_sfx(sfx::POWERUP);
+                                }
+                            } else {
+                                self.push_popup1(item.x, item.y, 10, 0xffff_ffff);
+                            }
+                        }
+                    }
+                    ItemKind::Bomb => {
+                        if state.bombs < 8 {
+                            state.bombs += 1;
+                        }
+                        state.increase_subrank(5);
+                    }
+                    ItemKind::Life => {
+                        if state.extend_from_points()
+                            && let Ok(snd) = global_sound().lock() {
+                                snd.play_sfx(sfx::EXTEND);
+                            }
+                    }
+                    ItemKind::FullPower => {
+                        if state.power < 128 {
+                            remove_all_bullets_now = true;
+                            state.pending_status_popup = Some((0, 1));
+                            if let Ok(snd) = global_sound().lock() {
+                                snd.play_sfx(sfx::POWERUP);
+                            }
+                            self.push_popup1(item.x, item.y, -1, 0xffff_c0a0);
+                            pending_item_effects.extend(despawn_pool_items(&mut pool, idx, mgr));
+                        }
+                        state.power = 128;
+                        state.add_score(1_000);
+                        self.push_popup1(item.x, item.y, 1_000, 0xffff_ffff);
+                    }
+                    ItemKind::PointBullet => {
+                        let score = if in_bomb {
+                            100
+                        } else {
+                            ((state.graze / 40) * 10 + 300).max(10)
+                        };
+                        self.push_popup2(item.x, item.y, score, 0xffff_ffff);
+                        state.add_score(score as u64);
+                        if !bomb_in_use {
+                            if state.add_cherry_plus(20) {
+                                border_activated = true;
+                            }
+                        } else if idx.is_multiple_of(2) {
+                            if state.add_cherry_plus(10) {
+                                border_activated = true;
+                            }
+                        } else {
+                            state.add_cherry(10);
+                        }
+                    }
+                    ItemKind::CherrySmall => {
+                        if state.add_cherry_plus(30) {
+                            border_activated = true;
+                        }
+                        state.add_cherry(70);
+                    }
+                    ItemKind::Cherry => {
+                        let at_max = state.cherry >= state.cherry_max;
+                        if at_max {
+                            let pts = item_manager::cherry_item_score(
+                                item.y,
+                                poc_y,
+                                item.auto_collect,
+                            );
+                            let color = if item_below_poc || item.auto_collect {
+                                0xffff_ff00
+                            } else {
+                                0xffff_ffff
+                            };
+                            self.push_popup1(item.x, item.y, pts, color);
+                            state.add_score(pts as u64);
+                        }
+                        let bonus = 1_000 + state.spell_cards_captured * 100;
+                        if !at_max {
+                            self.push_popup1(item.x, item.y, bonus, 0xffff_4040);
+                        }
+                        if state.add_cherry_plus(bonus) {
+                            border_activated = true;
+                        }
+                    }
+                    ItemKind::Star => {
+                        let at_max = state.cherry >= state.cherry_max;
+                        let score = ((state.graze / 40) * 10 + 300).max(10);
+                        if at_max {
+                            self.push_popup1(item.x, item.y, score, 0xffff_ffff);
+                        }
+                        state.add_score(score as u64);
+                        if !at_max {
+                            self.push_popup1(item.x, item.y, 100, 0xffff_4040);
+                        }
+                        if state.add_cherry_plus(100) {
+                            border_activated = true;
+                        }
+                    }
+                }
+                pool[idx].active = false;
+                item_acquired = true;
+                item.active = false;
+                idx += 1;
+                continue;
+            }
+            item.timer += 1;
+            // `ItemManager.cpp:468-471`: `if (item->sprite.currentInstruction)
+            // ExecuteScript(&item->sprite);`
+            if !item.sprite.finished
+                && let Some(m) = mgr
+            {
+                item.sprite.tick(m);
+            }
+            pool[idx] = item;
+            idx += 1;
+        }
+        pool.retain(|i| i.active);
+        self.items = pool;
+
+        if item_acquired
+            && let Ok(snd) = global_sound().lock() {
+                snd.play_sfx(sfx::ITEM_GET);
+            }
+        if border_activated {
+            player.try_activate_border_with_mgr(state, msg_wait, mgr);
+        }
+        if remove_all_bullets_now {
+            self.cancel_all_bullets(state);
+        }
+        if !pending_item_effects.is_empty()
+            && let Ok(mut fx) = crate::effect::global_effects().lock() {
+                for pos in pending_item_effects {
+                    fx.spawn_effect(0, pos, 1, 0xffff_ffff, &shot_ctx, mgr);
+                }
+            }
+
+
         // Update bullets, lasers, graze, and player hit detection
         let bullet_framerate_mul = self.effective_framerate_multiplier;
         {
@@ -7391,334 +7720,6 @@ impl CombatWorld {
         }
         self.apply_player_events(player, state, mgr);
 
-        // `ItemManager::OnUpdate` (`ItemManager.cpp:104-486`).
-        let header = player.sht_header.as_ref();
-        let poc_local_y = header.map_or(128.0, |h| h.poc_y);
-        let poc_y = PLAYFIELD_Y + poc_local_y;
-        let collect_speed = header.map_or(8.0, |h| h.item_collect_speed);
-        let item_collect_radius = header.map_or(20.0, |h| h.item_collect_radius);
-        // `ItemManager.cpp:152,159`: border auto-collect is keyed off
-        // `g_Player.borderState == BORDER_ACTIVE`, not the raw border timer.
-        let border_active = player.border_state == BorderState::Active;
-        let player_local_y = player.y - PLAYFIELD_Y;
-        let at_poc = (state.power >= 128
-            || matches!(
-                state.difficulty,
-                crate::game::Difficulty::Extra | crate::game::Difficulty::Phantasm
-            ))
-            && player_local_y < poc_local_y;
-        let player_spawning =
-            player.player_state == crate::player::PlayerState::Spawning;
-        let item_framerate_mul = self.effective_framerate_multiplier;
-        let spellcard_active_items = self.spellcard_active();
-
-        let mut pool = std::mem::take(&mut self.items);
-        let mut item_acquired = false;
-        let mut remove_all_bullets_now = false;
-        let mut border_activated = false;
-        let mut pending_item_effects: Vec<[f32; 3]> = Vec::new();
-        let mut idx = 0usize;
-        while idx < pool.len() {
-            if !pool[idx].active {
-                idx += 1;
-                continue;
-            }
-            let mut item = pool[idx].clone();
-            if !item.sprite_started {
-                if let Some(m) = mgr {
-                    item.sprite.tick(m);
-                }
-                // `ItemManager::SpawnItem` (`ItemManager.cpp:90-93`):
-                // execute the spawn script, then reset sprite color to white.
-                item.sprite.color = 0xffff_ffff;
-                item.sprite.z_write_disable = true;
-                item.sprite_started = true;
-            }
-            let mut check_collision = false;
-
-            if item.state == ItemState::MoveRandom {
-                if item.timer < 60 {
-                    let t = item.timer as f32 / 60.0;
-                    item.x = item.target_x * t + item.vx * (1.0 - t);
-                    item.y = item.target_y * t + item.vy * (1.0 - t);
-                    check_collision = true;
-                } else if item.timer == 60 {
-                    item.vx = 0.0;
-                    item.vy = 0.0;
-                    item.state = ItemState::Default;
-                }
-            }
-            if !check_collision {
-                if item.state == ItemState::AutoCollect || at_poc || border_active {
-                    if !player_spawning {
-                        let angle = (player.y - item.y).atan2(player.x - item.x);
-                        item.vx = angle.cos() * collect_speed;
-                        item.vy = angle.sin() * collect_speed;
-                        item.state = ItemState::AutoCollect;
-                        if border_active {
-                            item.auto_collect = true;
-                        }
-                    } else {
-                        item.vy = -0.5;
-                        item.state = ItemState::Default;
-                    }
-                } else {
-                    item.vx = 0.0;
-                    if item.vy < -2.2 {
-                        item.vy = -2.2;
-                    }
-                }
-                item.x += item.vx * item_framerate_mul;
-                item.y += item.vy * item_framerate_mul;
-                if item.y >= PLAYFIELD_Y + PLAYFIELD_H + 16.0 {
-                    state.decrease_subrank(3);
-                    pool[idx].active = false;
-                    idx += 1;
-                    continue;
-                }
-                if item.vy < 3.0 {
-                    item.vy += 0.03 * item_framerate_mul;
-                } else {
-                    item.vy = 3.0;
-                }
-            }
-
-            // `Player::CalcItemBoxCollision`: only alive/invulnerable/border
-            // states collect; the grab box is ±12 px and the item box is
-            // ±itemCollectRadius / 2.
-            let collided = player.calc_item_box_collision(
-                [item.x, item.y],
-                [item_collect_radius, item_collect_radius],
-            ) == 1;
-            if collided {
-                state.replay_event_flags |= crate::replay::replay_event::ITEM_COLLECTED;
-                let item_below_poc = item.y < poc_y;
-                let kind = item.kind;
-                let in_bomb = player.is_bombing;
-                let bomb_in_use = player.is_bomb_in_use();
-                match kind {
-                    ItemKind::Power => {
-                        if state.power >= 128 {
-                            state.power_item_count_for_score += 1;
-                            state.power_item_count_for_score =
-                                state.power_item_count_for_score.min(30);
-                            let score = item_manager::full_power_bonus(
-                                state.power_item_count_for_score as usize,
-                            );
-                            state.add_score(score as u64);
-                            let color = if score >= 12_800 {
-                                0xffff_ff00
-                            } else {
-                                0xffff_ffff
-                            };
-                            self.push_popup1(item.x, item.y, score, color);
-                        } else {
-                            let prev_tier = item_manager::power_tier(state.power);
-                            state.power_item_count_for_score = 0;
-                            state.power = (state.power + 1).min(128);
-                            if state.power >= 128 {
-                                state.power = 128;
-                                if !spellcard_active_items {
-                                    remove_all_bullets_now = true;
-                                }
-                                state.pending_status_popup = Some((0, 1));
-                                pending_item_effects.extend(despawn_pool_items(&mut pool, idx, mgr));
-                            }
-                            state.add_score(10);
-                            if item_manager::power_tier(state.power) != prev_tier {
-                                self.push_popup1(item.x, item.y, -1, 0xffff_c0a0);
-                                if let Ok(snd) = global_sound().lock() {
-                                    snd.play_sfx(sfx::POWERUP);
-                                }
-                            } else {
-                                self.push_popup1(item.x, item.y, 10, 0xffff_ffff);
-                            }
-                        }
-                        state.increase_subrank(1);
-                    }
-                    ItemKind::Point => {
-                        // `ItemManager.cpp:276-283`: subrank uses the fixed
-                        // 128px playfield line, not the shot's POC y.
-                        let subrank_gain = if item.y < PLAYFIELD_Y + 128.0 {
-                            10
-                        } else {
-                            3
-                        };
-                        state.increase_subrank(subrank_gain);
-                        let pts = item_manager::point_item_score(
-                            item.y,
-                            poc_y,
-                            item.auto_collect,
-                            state.cherry,
-                            0,
-                        );
-                        let color = if item_below_poc || item.auto_collect {
-                            0xffff_ff00
-                        } else {
-                            0xffff_ffff
-                        };
-                        self.push_popup1(item.x, item.y, pts, color);
-                        if state.collect_point_item_with_score(pts as u64)
-                            && let Ok(snd) = global_sound().lock() {
-                                snd.play_sfx(sfx::EXTEND);
-                            }
-                    }
-                    ItemKind::BigPower => {
-                        if state.power >= 128 {
-                            // ZUN reads the uninitialised `itemScore` local
-                            // here; gameplay-wise the only stable value seen
-                            // on this path is the standard 10-point popup.
-                            self.push_popup1(item.x, item.y, 10, 0xffff_ffff);
-                        } else {
-                            let prev_tier = item_manager::power_tier(state.power);
-                            state.power = (state.power + 8).min(128);
-                            if state.power >= 128 {
-                                state.power = 128;
-                                if !spellcard_active_items {
-                                    remove_all_bullets_now = true;
-                                }
-                                state.pending_status_popup = Some((0, 1));
-                                pending_item_effects.extend(despawn_pool_items(&mut pool, idx, mgr));
-                            }
-                            state.add_score(10);
-                            if item_manager::power_tier(state.power) != prev_tier {
-                                self.push_popup1(item.x, item.y, -1, 0xffff_c0a0);
-                                if let Ok(snd) = global_sound().lock() {
-                                    snd.play_sfx(sfx::POWERUP);
-                                }
-                            } else {
-                                self.push_popup1(item.x, item.y, 10, 0xffff_ffff);
-                            }
-                        }
-                    }
-                    ItemKind::Bomb => {
-                        if state.bombs < 8 {
-                            state.bombs += 1;
-                        }
-                        state.increase_subrank(5);
-                    }
-                    ItemKind::Life => {
-                        if state.extend_from_points()
-                            && let Ok(snd) = global_sound().lock() {
-                                snd.play_sfx(sfx::EXTEND);
-                            }
-                    }
-                    ItemKind::FullPower => {
-                        if state.power < 128 {
-                            remove_all_bullets_now = true;
-                            state.pending_status_popup = Some((0, 1));
-                            if let Ok(snd) = global_sound().lock() {
-                                snd.play_sfx(sfx::POWERUP);
-                            }
-                            self.push_popup1(item.x, item.y, -1, 0xffff_c0a0);
-                            pending_item_effects.extend(despawn_pool_items(&mut pool, idx, mgr));
-                        }
-                        state.power = 128;
-                        state.add_score(1_000);
-                        self.push_popup1(item.x, item.y, 1_000, 0xffff_ffff);
-                    }
-                    ItemKind::PointBullet => {
-                        let score = if in_bomb {
-                            100
-                        } else {
-                            ((state.graze / 40) * 10 + 300).max(10)
-                        };
-                        self.push_popup2(item.x, item.y, score, 0xffff_ffff);
-                        state.add_score(score as u64);
-                        if !bomb_in_use {
-                            if state.add_cherry_plus(20) {
-                                border_activated = true;
-                            }
-                        } else if idx.is_multiple_of(2) {
-                            if state.add_cherry_plus(10) {
-                                border_activated = true;
-                            }
-                        } else {
-                            state.add_cherry(10);
-                        }
-                    }
-                    ItemKind::CherrySmall => {
-                        if state.add_cherry_plus(30) {
-                            border_activated = true;
-                        }
-                        state.add_cherry(70);
-                    }
-                    ItemKind::Cherry => {
-                        let at_max = state.cherry >= state.cherry_max;
-                        if at_max {
-                            let pts = item_manager::cherry_item_score(
-                                item.y,
-                                poc_y,
-                                item.auto_collect,
-                            );
-                            let color = if item_below_poc || item.auto_collect {
-                                0xffff_ff00
-                            } else {
-                                0xffff_ffff
-                            };
-                            self.push_popup1(item.x, item.y, pts, color);
-                            state.add_score(pts as u64);
-                        }
-                        let bonus = 1_000 + state.spell_cards_captured * 100;
-                        if !at_max {
-                            self.push_popup1(item.x, item.y, bonus, 0xffff_4040);
-                        }
-                        if state.add_cherry_plus(bonus) {
-                            border_activated = true;
-                        }
-                    }
-                    ItemKind::Star => {
-                        let at_max = state.cherry >= state.cherry_max;
-                        let score = ((state.graze / 40) * 10 + 300).max(10);
-                        if at_max {
-                            self.push_popup1(item.x, item.y, score, 0xffff_ffff);
-                        }
-                        state.add_score(score as u64);
-                        if !at_max {
-                            self.push_popup1(item.x, item.y, 100, 0xffff_4040);
-                        }
-                        if state.add_cherry_plus(100) {
-                            border_activated = true;
-                        }
-                    }
-                }
-                pool[idx].active = false;
-                item_acquired = true;
-                item.active = false;
-                idx += 1;
-                continue;
-            }
-            item.timer += 1;
-            // `ItemManager.cpp:468-471`: `if (item->sprite.currentInstruction)
-            // ExecuteScript(&item->sprite);`
-            if !item.sprite.finished
-                && let Some(m) = mgr
-            {
-                item.sprite.tick(m);
-            }
-            pool[idx] = item;
-            idx += 1;
-        }
-        pool.retain(|i| i.active);
-        self.items = pool;
-
-        if item_acquired
-            && let Ok(snd) = global_sound().lock() {
-                snd.play_sfx(sfx::ITEM_GET);
-            }
-        if border_activated {
-            player.try_activate_border_with_mgr(state, msg_wait, mgr);
-        }
-        if remove_all_bullets_now {
-            self.cancel_all_bullets(state);
-        }
-        if !pending_item_effects.is_empty()
-            && let Ok(mut fx) = crate::effect::global_effects().lock() {
-                for pos in pending_item_effects {
-                    fx.spawn_effect(0, pos, 1, 0xffff_ffff, &shot_ctx, mgr);
-                }
-            }
-
         if !self.stage_cleared && !msg_wait && self.pending_msg.is_none() {
             let timeline_done = self.ecl.as_ref().is_some_and(|ecl| {
                 !ecl.timelines.is_empty()
@@ -8003,7 +8004,6 @@ impl CombatWorld {
             }
         }
 
-        let (shx, shy) = (self.shake_offset[0], self.shake_offset[1]);
         for b in &self.bullets {
             match b.spawn_state {
                 BulletSpawnState::Normal => {
@@ -8024,8 +8024,8 @@ impl CombatWorld {
                             "etama.anm",
                             b.anm_entry,
                             b.sprite_id,
-                            b.x + shx,
-                            b.y + shy,
+                            b.x,
+                            b.y,
                             scale[0],
                             scale[1],
                             rot,
@@ -8048,8 +8048,8 @@ impl CombatWorld {
                     let _ = anm_guard.as_ref().is_some_and(|anm| {
                         anm.draw_vm_screen_transformed(
                             vm,
-                            b.x + shx,
-                            b.y + shy,
+                            b.x,
+                            b.y,
                             vm.rotation[2],
                             vm.scale,
                             color,
@@ -10401,6 +10401,34 @@ mod tests {
             .push(Item::new(ItemKind::Point, player.x + 23.0, player.y));
         world.update(&mut player, &mut state, false, false);
         assert_eq!(world.items.len(), 1, "just outside the grab box is not collected");
+    }
+
+    #[test]
+    fn items_update_before_bullets_so_pickups_survive_same_frame_death() {
+        let mut world = world_with_sub(vec![]);
+        let mut player = Player::new(ShotType::ReimuA);
+        player.player_state = PlayerState::Alive;
+        player.invuln_timer = 0;
+        player.x = PLAYFIELD_X + 192.0;
+        player.y = PLAYFIELD_Y + 300.0;
+        world
+            .items
+            .push(Item::new(ItemKind::CherrySmall, player.x, player.y));
+        world.bullets.push(make_test_bullet(
+            0,
+            0,
+            player.x,
+            player.y,
+            0.0,
+            0.0,
+        ));
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(player.player_state, PlayerState::Dead);
+        assert!(
+            state.cherry > 0,
+            "item collision runs before lethal bullets in the same frame"
+        );
     }
 
     #[test]

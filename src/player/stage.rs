@@ -87,10 +87,12 @@ pub struct Stage {
     pub scroll: f32,
 }
 
-/// `g_Stage.scriptWaitTime` (`ECL_SET_SCRIPT_WAIT_TIME`, opcode 125). The
-/// combat VM arms it and the stage script synchronizes to the opcode-31 marker
-/// with the matching value on the next `Stage::OnUpdate`.
-static STAGE_SCRIPT_WAIT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+// `g_Stage.scriptWaitTime` (`ECL_SET_SCRIPT_WAIT_TIME`, opcode 125). The
+// combat VM arms it and the stage script synchronizes to the opcode-31 marker
+// with the matching value on the next `Stage::OnUpdate`.
+thread_local! {
+    static STAGE_SCRIPT_WAIT: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
+}
 
 /// `g_Stage.color2` / `g_Stage.isDarkening` (`Stage.hpp:216-217`). The
 /// original `g_Stage` is global; keeping this small state global lets
@@ -425,17 +427,17 @@ pub fn global_camera_full() -> ([f32; 3], [f32; 3], [f32; 3], f32) {
 
 /// `ECL_SET_SCRIPT_WAIT_TIME` (125): assigns `g_Stage.scriptWaitTime`.
 pub fn set_stage_script_wait(value: i32) {
-    STAGE_SCRIPT_WAIT.store(value, std::sync::atomic::Ordering::Relaxed);
+    STAGE_SCRIPT_WAIT.with(|slot| slot.set(value));
 }
 
 /// Reads `g_Stage.scriptWaitTime` without consuming it.
 fn peek_stage_script_wait() -> i32 {
-    STAGE_SCRIPT_WAIT.load(std::sync::atomic::Ordering::Relaxed)
+    STAGE_SCRIPT_WAIT.with(std::cell::Cell::get)
 }
 
 /// Consumes `g_Stage.scriptWaitTime`, returning its previous value.
 fn take_stage_script_wait() -> i32 {
-    STAGE_SCRIPT_WAIT.swap(0, std::sync::atomic::Ordering::Relaxed)
+    STAGE_SCRIPT_WAIT.with(|slot| slot.replace(0))
 }
 
 impl Stage {
@@ -1127,8 +1129,11 @@ impl Stage {
 
                     // `Stage.cpp:1014-1025`: the VM position is overwritten
                     // every frame from `offset + quad.pos + instance.pos - stage.pos`.
-                    let qx = vm.offset[0] + q.pos[0] + inst.pos[0] - self.stage_pos[0];
-                    let qy = vm.offset[1] + q.pos[1] + inst.pos[1] - self.stage_pos[1];
+                    let [screen_ox, screen_oy] = anm.offset();
+                    let qx = vm.offset[0] + q.pos[0] + inst.pos[0] - self.stage_pos[0]
+                        + screen_ox;
+                    let qy = vm.offset[1] + q.pos[1] + inst.pos[1] - self.stage_pos[1]
+                        + screen_oy;
                     let qz = vm.offset[2] + q.pos[2] + inst.pos[2] - self.stage_pos[2];
                     let scale_x = if q.size[0] != 0.0 {
                         q.size[0] / sp.width.max(1.0)
@@ -1145,7 +1150,10 @@ impl Stage {
                     // camera-facing billboards projected to screen space with
                     // manual fog/alpha fading (drawn with fog disabled).
                     if vm.auto_rotate == 2 {
-                        let center = [qx, qy, qz];
+                        // `DrawFacingCamera` calls `DrawInner`, which adds the
+                        // AnmManager offset after projection; do not add it to
+                        // the projected world coordinate.
+                        let center = [qx - screen_ox, qy - screen_oy, qz];
                         let Some((sx, sy, depth)) = project(center) else {
                             continue;
                         };
