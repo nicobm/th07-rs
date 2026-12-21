@@ -11,6 +11,7 @@ pub mod score_file;
 use crate::anm::{draw_solid_rect, global_anm, AnmVm};
 use crate::core::button;
 use crate::game::{Difficulty, ShotType, MUSIC_ROOM_TRACKS};
+use crate::replay::Th07Config;
 use crate::sound::{global_sound, sfx};
 use crate::ui::ascii_manager::{draw_text_centered, draw_text_shadow};
 pub use ending::EndingScreen;
@@ -28,6 +29,7 @@ pub enum MenuPage {
     Result,
     MusicRoom,
     Options,
+    KeyConfig,
 }
 
 #[derive(Clone, Debug)]
@@ -75,6 +77,40 @@ pub struct MainMenu {
     /// Next `data/demo/demorpy{0,1,2}.rpy` index (`GameManager::demoIdx`
     /// starts at 2 and increments before loading, `GameManager.hpp:27`).
     demo_idx: u8,
+    /// Pending primary-key action while waiting for the next key press in
+    /// Options -> Key Config.
+    key_capture_action: Option<usize>,
+}
+
+/// Key Config row order (`g_KeyConfigStrings`, `MainMenu.cpp:93-108`) mapped
+/// to the platform primary-key action indices
+/// (`DEFAULT_PRIMARY_KEYS`: shoot, bomb, focus, menu, up, down, left, right, skip).
+const KEY_CONFIG_ACTION_ROWS: [usize; 9] = [0, 1, 2, 8, 3, 4, 5, 6, 7];
+const KEY_CONFIG_LABELS: [&str; 12] = [
+    "Shoot",
+    "Bomb",
+    "Focus",
+    "Skip",
+    "Menu",
+    "Up",
+    "Down",
+    "Left",
+    "Right",
+    "Shot Slow",
+    "Reset Defaults",
+    "Exit",
+];
+
+fn primary_key_label(action: usize) -> String {
+    #[cfg(feature = "vulkan")]
+    {
+        crate::platform::primary_key_label(action)
+    }
+    #[cfg(not(feature = "vulkan"))]
+    {
+        let _ = action;
+        "N/A".to_owned()
+    }
 }
 
 /// Exact `g_MainMenuStrings[8]` order (`MainMenu.cpp:131-140`).
@@ -117,7 +153,12 @@ impl MainMenu {
             anm_loaded: false,
             demo_frames_count: 0,
             demo_idx: 2,
+            key_capture_action: None,
         }
+    }
+
+    fn key_capture_active(&self) -> bool {
+        self.key_capture_action.is_some()
     }
 
     pub fn enter(&mut self) {
@@ -207,6 +248,7 @@ impl MainMenu {
         prev_input: u16,
         scores: &ScoreData,
         default_difficulty: Difficulty,
+        config: &mut Th07Config,
     ) -> MenuAction {
         self.frame += 1;
         self.default_difficulty = default_difficulty;
@@ -538,48 +580,168 @@ impl MainMenu {
                 self.sync_music_comment_textures();
             }
             MenuPage::Options => {
+                const OPTION_COUNT: usize = 9;
+                let mut changed = false;
                 if up {
-                    self.cursor = (self.cursor + 3) % 4;
+                    self.cursor = (self.cursor + OPTION_COUNT - 1) % OPTION_COUNT;
                     self.play_sfx(sfx::MOVE_MENU);
                 } else if down {
-                    self.cursor = (self.cursor + 1) % 4;
+                    self.cursor = (self.cursor + 1) % OPTION_COUNT;
                     self.play_sfx(sfx::MOVE_MENU);
-                } else if confirm {
-                    self.play_sfx(sfx::SELECT);
+                } else if left || right {
+                    let step_right = right;
                     match self.cursor {
                         0 => {
-                            #[cfg(feature = "vulkan")]
-                            crate::platform::set_fullscreen(!crate::platform::is_fullscreen());
-                            return MenuAction::SaveConfig;
+                            let v = config.life_count.min(4);
+                            config.life_count = if step_right {
+                                if v >= 4 { 0 } else { v + 1 }
+                            } else if v == 0 {
+                                4
+                            } else {
+                                v - 1
+                            };
+                            changed = true;
                         }
                         1 => {
-                            if let Ok(mut snd) = global_sound().lock() {
-                                snd.bgm_enabled = !snd.bgm_enabled;
-                                if !snd.bgm_enabled {
-                                    snd.stop_bgm();
-                                } else {
-                                    snd.play_bgm_by_name("th07_01.wav");
-                                }
-                            }
-                            return MenuAction::SaveConfig;
+                            config.color_mode_16bit =
+                                1 - config.color_mode_16bit.min(1);
+                            changed = true;
                         }
                         2 => {
-                            if let Ok(mut snd) = global_sound().lock() {
-                                snd.sfx_enabled = !snd.sfx_enabled;
-                            }
-                            return MenuAction::SaveConfig;
+                            let mode = config.music_mode.min(2);
+                            config.music_mode = if step_right {
+                                if mode >= 2 { 0 } else { mode + 1 }
+                            } else if mode == 0 {
+                                2
+                            } else {
+                                mode - 1
+                            };
+                            Self::apply_music_mode(config);
+                            changed = true;
                         }
-                        _ => {
+                        3 => {
+                            config.play_sounds = 1 - config.play_sounds.min(1);
+                            if let Ok(mut snd) = global_sound().lock() {
+                                snd.sfx_enabled = config.play_sounds != 0;
+                            }
+                            changed = true;
+                        }
+                        4 => {
+                            Self::toggle_windowed(config);
+                            changed = true;
+                        }
+                        5 => {
+                            config.slow_mode = 1 - config.slow_mode.min(1);
+                            changed = true;
+                        }
+                        _ => {}
+                    }
+                    if changed {
+                        self.play_sfx(sfx::MOVE_MENU);
+                    }
+                } else if confirm {
+                    match self.cursor {
+                        6 => {
+                            config.life_count = 2;
+                            config.bomb_count = 3;
+                            config.music_mode = 1;
+                            config.play_sounds = 1;
+                            config.slow_mode = 0;
+                            Self::apply_music_mode(config);
+                            if let Ok(mut snd) = global_sound().lock() {
+                                snd.sfx_enabled = true;
+                            }
+                            self.play_sfx(sfx::SELECT);
+                            changed = true;
+                        }
+                        7 => {
+                            self.play_sfx(sfx::SELECT);
+                            self.page = MenuPage::KeyConfig;
+                            self.cursor = 0;
+                            self.key_capture_action = None;
+                        }
+                        8 => {
+                            self.play_sfx(sfx::BACK);
                             self.page = MenuPage::Title;
                             self.demo_frames_count = 0;
                             self.cursor = 6;
+                            return MenuAction::SaveConfig;
                         }
+                        _ => {}
                     }
                 } else if cancel {
+                    if self.cursor == 8 {
+                        self.play_sfx(sfx::BACK);
+                        self.page = MenuPage::Title;
+                        self.demo_frames_count = 0;
+                        self.cursor = 6;
+                        return MenuAction::SaveConfig;
+                    }
+                    self.cursor = 8;
                     self.play_sfx(sfx::BACK);
-                    self.page = MenuPage::Title;
-                    self.demo_frames_count = 0;
-                    self.cursor = 6;
+                }
+                if changed {
+                    return MenuAction::SaveConfig;
+                }
+            }
+            MenuPage::KeyConfig => {
+                const KEY_CONFIG_COUNT: usize = 12;
+                let mut changed = false;
+                let capturing = self.key_capture_active();
+                if capturing {
+                    #[cfg(feature = "vulkan")]
+                    if let Some(code) = crate::platform::poll_captured_key()
+                        && let Some(action) = self.key_capture_action.take()
+                    {
+                        crate::platform::set_primary_key(action, code);
+                        self.play_sfx(sfx::SELECT);
+                    }
+                } else if up {
+                    self.cursor =
+                        (self.cursor + KEY_CONFIG_COUNT - 1) % KEY_CONFIG_COUNT;
+                    self.play_sfx(sfx::MOVE_MENU);
+                } else if down {
+                    self.cursor = (self.cursor + 1) % KEY_CONFIG_COUNT;
+                    self.play_sfx(sfx::MOVE_MENU);
+                } else if left || right {
+                    if self.cursor == 9 {
+                        config.shot_slow = 1 - config.shot_slow.min(1);
+                        self.play_sfx(sfx::MOVE_MENU);
+                        changed = true;
+                    }
+                } else if confirm {
+                    match self.cursor {
+                        0..=8 => {
+                            #[cfg(feature = "vulkan")]
+                            {
+                                let action = KEY_CONFIG_ACTION_ROWS[self.cursor];
+                                self.key_capture_action = Some(action);
+                                crate::platform::begin_key_capture();
+                            }
+                            #[cfg(not(feature = "vulkan"))]
+                            {
+                                let _ = self.cursor;
+                            }
+                        }
+                        10 => {
+                            #[cfg(feature = "vulkan")]
+                            crate::platform::reset_default_keys();
+                            config.shot_slow = 1;
+                            self.play_sfx(sfx::SELECT);
+                            changed = true;
+                        }
+                        11 => {
+                            self.exit_key_config();
+                            return MenuAction::SaveConfig;
+                        }
+                        _ => {}
+                    }
+                } else if cancel {
+                    self.exit_key_config();
+                    return MenuAction::SaveConfig;
+                }
+                if changed {
+                    return MenuAction::SaveConfig;
                 }
             }
         }
@@ -598,6 +760,47 @@ impl MainMenu {
         if let Ok(snd) = global_sound().lock() {
             snd.play_sfx(idx);
         }
+    }
+
+    /// Applies the `musicMode` / `playSounds` fields from `config` to the live
+    /// sound player, restarting the title BGM when music is enabled
+    /// (`MainMenu::OnUpdateOptionsMenu` `musicMode` handlers).
+    fn apply_music_mode(config: &Th07Config) {
+        if let Ok(mut snd) = global_sound().lock() {
+            snd.bgm_enabled = config.music_mode != 0;
+            snd.sfx_enabled = config.play_sounds != 0;
+            if snd.bgm_enabled {
+                snd.play_bgm_by_name("th07_01.wav");
+            } else {
+                snd.stop_bgm();
+            }
+        }
+    }
+
+    /// Toggles the Linux window between fullscreen and windowed mode and keeps
+    /// `cfg.windowed` in sync (`Options` Window Mode row).
+    fn toggle_windowed(config: &mut Th07Config) {
+        #[cfg(feature = "vulkan")]
+        {
+            let next_fullscreen = !crate::platform::is_fullscreen();
+            crate::platform::set_fullscreen(next_fullscreen);
+            config.windowed = u8::from(!crate::platform::is_fullscreen());
+        }
+        #[cfg(not(feature = "vulkan"))]
+        {
+            config.windowed = 1 - config.windowed.min(1);
+        }
+    }
+
+    /// Returns from Options -> Key Config to the Options menu, canceling any
+    /// in-progress key capture (`MainMenu::OnUpdateKeyConfig` Exit row).
+    fn exit_key_config(&mut self) {
+        #[cfg(feature = "vulkan")]
+        crate::platform::cancel_key_capture();
+        self.key_capture_action = None;
+        self.play_sfx(sfx::BACK);
+        self.page = MenuPage::Options;
+        self.cursor = 7;
     }
 
     fn sync_music_comment_textures(&mut self) {
@@ -628,7 +831,7 @@ impl MainMenu {
         }
     }
 
-    pub fn draw(&self, scores: &ScoreData) {
+    pub fn draw(&self, scores: &ScoreData, config: &Th07Config) {
         draw_solid_rect(0.0, 0.0, 640.0, 480.0, 0xff1c_0e28, false);
         let use_select_bg = self.page != MenuPage::Title;
         let mut drew_logo = false;
@@ -1041,26 +1244,92 @@ impl MainMenu {
                 draw_text_centered("J/Z: PLAY TRACK    K/X/ESC: RETURN", 320.0, 428.0, 1.2, 0xffcc_bbdd);
             }
             MenuPage::Options => {
-                draw_text_centered("OPTIONS", 320.0, 64.0, 2.4, 0xffff_ccff);
+                draw_text_centered("OPTIONS", 320.0, 52.0, 2.3, 0xffff_ccff);
                 #[cfg(feature = "vulkan")]
                 let fs = crate::platform::is_fullscreen();
                 #[cfg(not(feature = "vulkan"))]
-                let fs = false;
-                let (bgm, sfx_on) = global_sound()
-                    .lock()
-                    .map(|s| (s.bgm_enabled, s.sfx_enabled))
-                    .unwrap_or((true, true));
+                let fs = config.windowed == 0;
+                let bgm = match config.music_mode.min(2) {
+                    0 => "OFF",
+                    1 => "WAV",
+                    _ => "MIDI",
+                };
                 let rows = [
-                    format!("Fullscreen: {}", if fs { "ON" } else { "OFF" }),
-                    format!("BGM Audio:  {}", if bgm { "ON" } else { "OFF" }),
-                    format!("SFX Audio:  {}", if sfx_on { "ON" } else { "OFF" }),
+                    format!("Initial Lives: {}", config.life_count.min(4)),
+                    format!(
+                        "Color Mode:    {}",
+                        if config.color_mode_16bit != 0 {
+                            "16-bit"
+                        } else {
+                            "32-bit"
+                        }
+                    ),
+                    format!("BGM:           {bgm}"),
+                    format!(
+                        "SFX:           {}",
+                        if config.play_sounds != 0 { "ON" } else { "OFF" }
+                    ),
+                    format!(
+                        "Window:        {}",
+                        if fs { "Fullscreen" } else { "Windowed" }
+                    ),
+                    format!(
+                        "Slow Mode:     {}",
+                        if config.slow_mode != 0 { "ON" } else { "OFF" }
+                    ),
+                    "Reset Settings".to_owned(),
+                    "Key Config".to_owned(),
                     "Return to Title".to_owned(),
                 ];
                 for (i, label) in rows.iter().enumerate() {
-                    let y = 152.0 + i as f32 * 44.0;
+                    let y = 108.0 + i as f32 * 30.0;
                     let col = if i == self.cursor { 0xffff_ee66 } else { 0xffdd_ccee };
-                    draw_text_centered(label, 320.0, y, 2.0, col);
+                    let text = if i == self.cursor {
+                        format!("> {label} <")
+                    } else {
+                        label.clone()
+                    };
+                    draw_text_centered(&text, 320.0, y, 1.65, col);
                 }
+                draw_text_centered(
+                    "LEFT/RIGHT: CHANGE    J/Z: SELECT    K/X/ESC: BACK",
+                    320.0,
+                    446.0,
+                    1.05,
+                    0xffcc_bbdd,
+                );
+            }
+            MenuPage::KeyConfig => {
+                draw_text_centered("KEY CONFIG", 320.0, 50.0, 2.3, 0xffff_ccff);
+                for row in 0..KEY_CONFIG_LABELS.len() {
+                    let label = if row < 9 {
+                        let action = KEY_CONFIG_ACTION_ROWS[row];
+                        let binding = if self.key_capture_action == Some(action) {
+                            "PRESS KEY...".to_owned()
+                        } else {
+                            primary_key_label(action)
+                        };
+                        format!("{:<10} {}", KEY_CONFIG_LABELS[row], binding)
+                    } else if row == 9 {
+                        format!(
+                            "{:<10} {}",
+                            KEY_CONFIG_LABELS[row],
+                            if config.shot_slow != 0 { "ON" } else { "OFF" }
+                        )
+                    } else {
+                        KEY_CONFIG_LABELS[row].to_owned()
+                    };
+                    let y = 78.0 + row as f32 * 27.0;
+                    let col = if row == self.cursor { 0xffff_ee66 } else { 0xffdd_ccee };
+                    draw_text_centered(&label, 320.0, y, 1.45, col);
+                }
+                draw_text_centered(
+                    "UP/DOWN: SELECT    J/Z: REBIND/SELECT    K/X/ESC: BACK",
+                    320.0,
+                    450.0,
+                    1.05,
+                    0xffcc_bbdd,
+                );
             }
         }
     }
@@ -1074,20 +1343,21 @@ mod tests {
     fn extra_mode_selects_phantasm_only_when_unlocked() {
         let mut menu = MainMenu::new();
         let mut scores = ScoreData::default();
+        let mut cfg = Th07Config::default();
         scores.clear_data[0].difficulty_cleared_with_retries[1] = 99;
         scores.recompute_unlocks();
         assert!(scores.extra_unlocked);
         assert!(!scores.phantasm_unlocked);
         menu.cursor = 1;
         assert!(matches!(
-            menu.update(button::TH_BUTTON_SHOOT, 0, &scores, Difficulty::Normal),
+            menu.update(button::TH_BUTTON_SHOOT, 0, &scores, Difficulty::Normal, &mut cfg),
             MenuAction::None
         ));
         assert_eq!(menu.page, MenuPage::DifficultySelect);
         assert!(menu.extra_mode);
         assert_eq!(menu.cursor, 0);
         // Only Extra is selectable while Phantasm is locked.
-        menu.update(button::TH_BUTTON_DOWN, 0, &scores, Difficulty::Normal);
+        menu.update(button::TH_BUTTON_DOWN, 0, &scores, Difficulty::Normal, &mut cfg);
         assert_eq!(menu.cursor, 0);
 
         // Unlock Phantasm: Extra Start now offers Phantasm and starts stage 8.
@@ -1095,12 +1365,18 @@ mod tests {
         scores.recompute_unlocks();
         assert!(scores.phantasm_unlocked);
         menu.cursor = 0;
-        menu.update(button::TH_BUTTON_DOWN, 0, &scores, Difficulty::Normal);
+        menu.update(button::TH_BUTTON_DOWN, 0, &scores, Difficulty::Normal, &mut cfg);
         assert_eq!(menu.cursor, 1);
-        menu.update(button::TH_BUTTON_SHOOT, 0, &scores, Difficulty::Normal);
+        menu.update(button::TH_BUTTON_SHOOT, 0, &scores, Difficulty::Normal, &mut cfg);
         assert_eq!(menu.selected_difficulty, Difficulty::Phantasm);
         assert_eq!(menu.page, MenuPage::ShotSelect);
-        let action = menu.update(button::TH_BUTTON_SHOOT, 0, &scores, Difficulty::Normal);
+        let action = menu.update(
+            button::TH_BUTTON_SHOOT,
+            0,
+            &scores,
+            Difficulty::Normal,
+            &mut cfg,
+        );
         assert!(matches!(
             action,
             MenuAction::StartGame {
@@ -1116,13 +1392,58 @@ mod tests {
     fn practice_stage_select_clamps_to_clrd_clear_count() {
         let mut menu = MainMenu::new();
         let mut scores = ScoreData::default();
+        let mut cfg = Th07Config::default();
         menu.selected_shot = ShotType::ReimuA;
         menu.page = MenuPage::PracticeStageSelect;
         menu.cursor = 0;
         scores.clear_data[0].difficulty_cleared_without_retries[Difficulty::Normal as usize] = 2;
-        menu.update(button::TH_BUTTON_DOWN, 0, &scores, Difficulty::Normal);
+        menu.update(button::TH_BUTTON_DOWN, 0, &scores, Difficulty::Normal, &mut cfg);
         assert_eq!(menu.cursor, 1);
-        menu.update(button::TH_BUTTON_DOWN, 0, &scores, Difficulty::Normal);
+        menu.update(button::TH_BUTTON_DOWN, 0, &scores, Difficulty::Normal, &mut cfg);
         assert_eq!(menu.cursor, 0, "only the first two stages are selectable");
+    }
+
+    #[test]
+    fn options_cycle_and_reset_match_cpp_cfg_fields() {
+        let mut menu = MainMenu::new();
+        let scores = ScoreData::default();
+        let mut cfg = Th07Config::default();
+        menu.page = MenuPage::Options;
+        menu.cursor = 0;
+
+        // Left/right wrap lifeCount in 0..=4 and request a config save.
+        assert!(matches!(
+            menu.update(button::TH_BUTTON_RIGHT, 0, &scores, Difficulty::Normal, &mut cfg),
+            MenuAction::SaveConfig
+        ));
+        assert_eq!(cfg.life_count, 3);
+        menu.update(button::TH_BUTTON_LEFT, 0, &scores, Difficulty::Normal, &mut cfg);
+        assert_eq!(cfg.life_count, 2);
+
+        // Music mode cycles OFF(0) <-> WAV(1) <-> MIDI(2).
+        menu.cursor = 2;
+        menu.update(button::TH_BUTTON_RIGHT, 0, &scores, Difficulty::Normal, &mut cfg);
+        assert_eq!(cfg.music_mode, 2);
+        menu.update(button::TH_BUTTON_RIGHT, 0, &scores, Difficulty::Normal, &mut cfg);
+        assert_eq!(cfg.music_mode, 0);
+        menu.update(button::TH_BUTTON_LEFT, 0, &scores, Difficulty::Normal, &mut cfg);
+        assert_eq!(cfg.music_mode, 2);
+
+        // Slow mode toggles and Reset restores the official defaults.
+        menu.cursor = 5;
+        menu.update(button::TH_BUTTON_RIGHT, 0, &scores, Difficulty::Normal, &mut cfg);
+        assert_eq!(cfg.slow_mode, 1);
+        cfg.life_count = 4;
+        cfg.play_sounds = 0;
+        menu.cursor = 6;
+        assert!(matches!(
+            menu.update(button::TH_BUTTON_SHOOT, 0, &scores, Difficulty::Normal, &mut cfg),
+            MenuAction::SaveConfig
+        ));
+        assert_eq!(cfg.life_count, 2);
+        assert_eq!(cfg.bomb_count, 3);
+        assert_eq!(cfg.music_mode, 1);
+        assert_eq!(cfg.play_sounds, 1);
+        assert_eq!(cfg.slow_mode, 0);
     }
 }

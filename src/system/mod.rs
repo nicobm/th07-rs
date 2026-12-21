@@ -69,6 +69,10 @@ pub struct Supervisor {
     pub demo_frames: i32,
     pub demo_index: u8,
     pub demo_fade: Option<ScreenEffect>,
+    /// `g_GameManager.bulletLagTime` / `slowModeSlowActive`
+    /// (`GameManager.cpp:294-307`).
+    pub bullet_lag_time: i32,
+    pub slow_mode_slow_active: bool,
 }
 
 impl Default for Supervisor {
@@ -107,7 +111,18 @@ impl Supervisor {
             demo_frames: 0,
             demo_index: 0,
             demo_fade: None,
+            bullet_lag_time: 0,
+            slow_mode_slow_active: false,
         }
+    }
+
+    /// `GameManager::OnUpdate` slow-mode bullet-count cadence
+    /// (`GameManager.cpp:297-305`).
+    #[must_use]
+    const fn slow_mode_lag(bullet_count: usize, lag_time: i32) -> bool {
+        (bullet_count >= 320 && lag_time % 3 == 0)
+            || (bullet_count < 320 && bullet_count >= 224 && lag_time % 4 == 0)
+            || (bullet_count < 224 && bullet_count >= 128 && lag_time % 5 == 0)
     }
 
     /// Demo playback limits from `GameManager::OnUpdate`
@@ -153,6 +168,7 @@ impl Supervisor {
         self.demo_mode = false;
         self.demo_frames = 0;
         self.demo_fade = None;
+        self.slow_mode_slow_active = false;
         self.menu.enter();
         self.state = SupervisorState::MainMenu;
     }
@@ -216,7 +232,11 @@ impl Supervisor {
 
     fn save_config(&mut self) {
         if let Ok(snd) = global_sound().lock() {
-            self.config.music_mode = u8::from(snd.bgm_enabled);
+            if !snd.bgm_enabled {
+                self.config.music_mode = 0;
+            } else if self.config.music_mode == 0 {
+                self.config.music_mode = 1;
+            }
             self.config.play_sounds = u8::from(snd.sfx_enabled);
         }
         #[cfg(feature = "vulkan")]
@@ -269,6 +289,7 @@ impl Supervisor {
         self.demo_mode = false;
         self.demo_frames = 0;
         self.demo_fade = None;
+        self.slow_mode_slow_active = false;
         let mut game = GameState::new(difficulty, shot_type, stage_num, practice);
         Self::apply_saved_high_score(&mut game, &self.scores, difficulty, shot_type, stage_num, practice);
         game.lives = i32::from(Self::effective_life_count(
@@ -473,6 +494,7 @@ impl Supervisor {
                     self.prev_input,
                     &self.scores,
                     default_difficulty,
+                    &mut self.config,
                 ) {
                     MenuAction::None => {}
                     MenuAction::StartGame {
@@ -554,6 +576,7 @@ impl Supervisor {
                     }
                 }
                 if !self.demo_mode
+                    && !self.slow_mode_slow_active
                     && (pressed(button::TH_BUTTON_MENU) || pressed(button::TH_BUTTON_ENTER))
                 {
                     self.state = SupervisorState::Paused;
@@ -579,6 +602,22 @@ impl Supervisor {
                     self.game.update_gui_score();
                     if let Ok(anm) = crate::anm::global_anm().lock() {
                         self.gui.tick_ascii_vms(&anm);
+                    }
+                    if self.config.slow_mode != 0 {
+                        self.slow_mode_slow_active = false;
+                        self.bullet_lag_time += 1;
+                        let bullet_count = self
+                            .combat
+                            .as_ref()
+                            .map_or(0, |c| c.bullets.iter().filter(|b| b.active).count());
+                        if Self::slow_mode_lag(bullet_count, self.bullet_lag_time) {
+                            self.slow_mode_slow_active = true;
+                            self.prev_input = input;
+                            return;
+                        }
+                        if bullet_count < 128 {
+                            self.bullet_lag_time = 0;
+                        }
                     }
                     let game_input = if self.replay.is_playing() {
                         match self.replay.next_playback_input() {
@@ -985,7 +1024,7 @@ impl Supervisor {
         }
         match self.state {
             SupervisorState::MainMenu => {
-                self.menu.draw(&self.scores);
+                self.menu.draw(&self.scores, &self.config);
             }
             SupervisorState::Ending => {
                 self.ending.draw(&self.game);
@@ -1208,6 +1247,17 @@ pub fn run_game_loop() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slow_mode_lag_cadence_matches_game_manager_cpp() {
+        assert!(Supervisor::slow_mode_lag(320, 3));
+        assert!(!Supervisor::slow_mode_lag(320, 4));
+        assert!(Supervisor::slow_mode_lag(224, 4));
+        assert!(!Supervisor::slow_mode_lag(224, 5));
+        assert!(Supervisor::slow_mode_lag(128, 5));
+        assert!(!Supervisor::slow_mode_lag(128, 6));
+        assert!(!Supervisor::slow_mode_lag(127, 5));
+    }
 
     #[test]
     fn demo_frame_limits_match_game_manager_cpp() {
