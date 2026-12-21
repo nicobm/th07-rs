@@ -77,6 +77,9 @@ pub struct Supervisor {
     /// starts as the stage midboss and switches to the stage boss on
     /// `MsgRead(msgIdx % 10 == 0)`).
     pub boss_name: &'static str,
+    /// `g_GameManager.catkAgain` snapshot taken at run start; Slow Mode
+    /// restores it instead of committing spellcard stats from that run.
+    run_start_spellcards: Vec<crate::screens::score_file::SpellcardStat>,
 }
 
 impl Default for Supervisor {
@@ -118,6 +121,7 @@ impl Supervisor {
             bullet_lag_time: 0,
             slow_mode_slow_active: false,
             boss_name: CombatWorld::stage_midboss_name(1),
+            run_start_spellcards: Vec::new(),
         }
     }
 
@@ -300,6 +304,17 @@ impl Supervisor {
         }
     }
 
+    /// `Supervisor.cpp:272-288` + `GameManager::AddedCallback`: pause-menu
+    /// restart starts a fresh run at stage 1 for normal difficulties, but
+    /// keeps the current stage for practice and Extra/Phantasm.
+    fn pause_restart_stage(difficulty: Difficulty, stage: i32, practice: bool) -> i32 {
+        if !practice && !matches!(difficulty, Difficulty::Extra | Difficulty::Phantasm) {
+            1
+        } else {
+            stage
+        }
+    }
+
     fn start_stage(&mut self, difficulty: Difficulty, shot_type: ShotType, stage_num: i32, practice: bool) {
         self.demo_mode = false;
         self.demo_frames = 0;
@@ -313,6 +328,7 @@ impl Supervisor {
             practice,
         ));
         self.game = game;
+        self.run_start_spellcards.clone_from(&self.scores.spellcards);
         self.player = Player::new(shot_type);
         self.stage = Some(Stage::load(stage_num));
         self.boss_name = CombatWorld::stage_midboss_name(stage_num);
@@ -889,7 +905,7 @@ impl Supervisor {
                         .as_ref()
                         .and_then(|c| c.active_boss())
                         .map(|b| b.hp as f32 / b.max_hp.max(1) as f32);
-                    let life_count = self.config.life_count;
+                    let life_count = self.current_life_count();
                     let is_replay = self.replay.is_playing();
                     if let Some(secs) = spellcard_seconds {
                         self.gui.set_spellcard_seconds_remaining(secs);
@@ -963,7 +979,8 @@ impl Supervisor {
                             let stage_zero = (st.max(1) - 1) as usize;
                             self.scores.increment_practice_play_count(s, stage_zero, d);
                         }
-                        self.start_stage(d, s, st, p);
+                        let restart_stage = Self::pause_restart_stage(d, st, p);
+                        self.start_stage(d, s, restart_stage, p);
                     }
                 }
             }
@@ -1005,6 +1022,14 @@ impl Supervisor {
                 }
             }
             SupervisorState::Result => {
+                if self.config.slow_mode != 0
+                    && self.result_screen.state
+                        == crate::screens::result_screen::RESULT_STATE_ENTER_NAME
+                {
+                    self.scores
+                        .spellcards
+                        .clone_from(&self.run_start_spellcards);
+                }
                 let action = self.result_screen.update(
                     input,
                     self.prev_input,
@@ -1151,7 +1176,7 @@ impl Supervisor {
                     Some(self.gui.spellcard_seconds_remaining),
                     self.player.x,
                     self.player.border_state,
-                    self.config.life_count,
+                    self.current_life_count(),
                     self.replay.is_playing(),
                     spellcard_stats,
                     msg_active,
@@ -1297,6 +1322,30 @@ mod tests {
         assert!(Supervisor::slow_mode_lag(128, 5));
         assert!(!Supervisor::slow_mode_lag(128, 6));
         assert!(!Supervisor::slow_mode_lag(127, 5));
+    }
+
+    #[test]
+    fn pause_restart_stage_matches_supervisor_cpp() {
+        assert_eq!(
+            Supervisor::pause_restart_stage(Difficulty::Normal, 4, false),
+            1
+        );
+        assert_eq!(
+            Supervisor::pause_restart_stage(Difficulty::Hard, 6, false),
+            1
+        );
+        assert_eq!(
+            Supervisor::pause_restart_stage(Difficulty::Normal, 4, true),
+            4
+        );
+        assert_eq!(
+            Supervisor::pause_restart_stage(Difficulty::Extra, 7, false),
+            7
+        );
+        assert_eq!(
+            Supervisor::pause_restart_stage(Difficulty::Phantasm, 8, false),
+            8
+        );
     }
 
     #[test]

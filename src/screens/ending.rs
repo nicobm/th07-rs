@@ -314,7 +314,7 @@ impl EndingScreen {
                     0xffaa_eeff,
                 );
                 draw_text_centered(
-                    &format!("FINAL SCORE: {:09}", game.score),
+                    &format!("FINAL SCORE: {:09}", game.score / 10),
                     320.0,
                     258.0,
                     1.8,

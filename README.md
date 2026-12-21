@@ -267,7 +267,7 @@ Safety and code-quality guarantees enforced across the crate (`Cargo.toml`, `src
 cargo clippy --all-targets -- -D warnings
 cargo clippy --no-default-features --all-targets -- -D warnings
 cargo audit
-cargo test                 # 310 unit tests + 5 byte-exact tests
+cargo test                 # 319 unit tests + 5 byte-exact tests
 cargo build --examples     # helper utilities in tools/
 ```
 

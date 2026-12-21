@@ -282,7 +282,7 @@ impl MainMenu {
                             self.extra_mode = false;
                             self.page = MenuPage::DifficultySelect;
                             let d = default_difficulty as usize;
-                            self.cursor = if d >= 4 { 1 } else { d };
+                            self.cursor = if d >= 4 { 2 } else { d };
                         }
                         1 => {
                             if scores.extra_unlocked {
@@ -303,7 +303,7 @@ impl MainMenu {
                             self.extra_mode = false;
                             self.page = MenuPage::DifficultySelect;
                             let d = default_difficulty as usize;
-                            self.cursor = if d >= 4 { 1 } else { d };
+                            self.cursor = if d >= 4 { 2 } else { d };
                         }
                         3 => {
                             self.scan_replays();
@@ -364,6 +364,13 @@ impl MainMenu {
                     self.cursor = (self.cursor + 1) % option_count;
                     self.play_sfx(sfx::MOVE_MENU);
                 } else if cancel {
+                    let default_idx = if self.extra_mode {
+                        self.cursor.min(1) + 4
+                    } else {
+                        self.cursor.min(3)
+                    };
+                    config.default_difficulty = default_idx as u8;
+                    self.default_difficulty = Difficulty::ALL[default_idx];
                     self.play_sfx(sfx::BACK);
                     self.page = MenuPage::Title;
                     self.demo_frames_count = 0;
@@ -380,6 +387,8 @@ impl MainMenu {
                     } else {
                         Difficulty::ALL[self.cursor.min(3)]
                     };
+                    config.default_difficulty = self.selected_difficulty as u8;
+                    self.default_difficulty = self.selected_difficulty;
                     self.extra_mode = false;
                     self.page = MenuPage::ShotSelect;
                     self.cursor = 0;
@@ -486,7 +495,7 @@ impl MainMenu {
                 }
             }
             MenuPage::PracticeStageSelect => {
-                let diff_idx = (default_difficulty as usize).min(3);
+                let diff_idx = (self.selected_difficulty as usize).min(3);
                 let cleared = scores
                     .clear_data
                     .get(self.selected_shot as usize)
@@ -1088,7 +1097,7 @@ impl MainMenu {
                 }
             }
             MenuPage::PracticeStageSelect => {
-                let diff_idx = (self.default_difficulty as usize).min(3);
+                let diff_idx = (self.selected_difficulty as usize).min(3);
                 let cleared = scores
                     .clear_data
                     .get(self.selected_shot as usize)
@@ -1107,7 +1116,7 @@ impl MainMenu {
                     let score = ScoreData::practice_index(
                         self.selected_shot,
                         i,
-                        self.default_difficulty,
+                        self.selected_difficulty,
                     )
                     .and_then(|idx| scores.practice_scores.get(idx))
                     .copied()
@@ -1188,7 +1197,7 @@ impl MainMenu {
                         "{:2}. {:8} {:09}  ST{}  {}",
                         i + 1,
                         hs.name,
-                        hs.score,
+                        hs.score / 10,
                         hs.stage,
                         shot
                     );
@@ -1338,6 +1347,37 @@ impl MainMenu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn difficulty_select_persists_default_and_practice_uses_selected_difficulty() {
+        let mut menu = MainMenu::new();
+        let scores = ScoreData::default();
+        let mut cfg = Th07Config {
+            default_difficulty: Difficulty::Normal as u8,
+            ..Th07Config::default()
+        };
+        menu.enter();
+        menu.cursor = 0;
+        menu.update(button::TH_BUTTON_SHOOT, 0, &scores, Difficulty::Normal, &mut cfg);
+        assert_eq!(menu.page, MenuPage::DifficultySelect);
+        menu.cursor = 2; // Hard
+        menu.update(button::TH_BUTTON_SHOOT, 0, &scores, Difficulty::Normal, &mut cfg);
+        assert_eq!(cfg.default_difficulty, Difficulty::Hard as u8);
+        assert_eq!(menu.selected_difficulty, Difficulty::Hard);
+        // Practice stage list uses selected difficulty after the menu update.
+        menu.page = MenuPage::PracticeStageSelect;
+        menu.practice_mode = true;
+        menu.selected_shot = ShotType::ReimuA;
+        menu.update(0, 0, &scores, Difficulty::Hard, &mut cfg);
+        assert_eq!(menu.default_difficulty, Difficulty::Hard);
+
+        // Opening difficulty select with default Extra/Phantasm clamps to Hard (2).
+        cfg.default_difficulty = Difficulty::Phantasm as u8;
+        menu.page = MenuPage::Title;
+        menu.cursor = 0;
+        menu.update(button::TH_BUTTON_SHOOT, 0, &scores, Difficulty::Phantasm, &mut cfg);
+        assert_eq!(menu.cursor, 2);
+    }
 
     #[test]
     fn extra_mode_selects_phantasm_only_when_unlocked() {

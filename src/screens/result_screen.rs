@@ -148,11 +148,9 @@ impl ResultScreen {
     ) {
         if practice {
             let stage_zero = (game.stage.max(1) - 1) as usize;
-            scores.increment_practice_play_count(
-                game.shot_type,
-                stage_zero,
-                game.difficulty,
-            );
+            // `ResultScreen::AddedCallback` only updates the best score here;
+            // Pscr.playCount is incremented once by `GameManager::ParseScores`
+            // when the practice run starts (`GameManager.cpp:456-467`).
             scores.record_practice_score(
                 game.shot_type,
                 stage_zero,
@@ -505,6 +503,7 @@ impl ResultScreen {
         self.replay_name = self.cur_name;
         let name = name_from_bytes(&self.cur_name);
         scores.set_player_name(&name);
+        scores.rename_player_score(&name);
     }
 
     fn scan_replay_slots(&mut self) {
@@ -652,7 +651,12 @@ impl ResultScreen {
                 }
             }
             RESULT_STATE_ENTER_NAME => {
-                if self.frame_timer == 0 && !self.score_entry_inserted {
+                // `ResultScreen::HandleResultKeyboard` (`ResultScreen.cpp:1138-1144`):
+                // Slow Mode skips score entry/name input entirely.
+                if slow_mode {
+                    self.state = RESULT_STATE_FINAL_STATS_SHOW;
+                    self.frame_timer = 0;
+                } else if self.frame_timer == 0 && !self.score_entry_inserted {
                     self.score_entry_inserted = true;
                     self.char_used = game.shot_type as i32;
                     self.diff_played = game.difficulty as i32;
@@ -683,8 +687,7 @@ impl ResultScreen {
                         self.selected_char = 0;
                         self.replay_name = [b' '; 8];
                     }
-                }
-                if self.frame_timer >= 30
+                } else if self.frame_timer >= 30
                     && self.handle_alphabet_input(input, prev_input, AlphabetTarget::ResultName)
                 {
                     self.finish_name_entry(scores);
@@ -915,7 +918,7 @@ impl ResultScreen {
                 "{:2} {} {:9} {}  {:5}  {}",
                 i + 1,
                 display_name,
-                entry.score,
+                entry.score / 10,
                 stage_label,
                 entry.date,
                 entry.num_retries
@@ -984,7 +987,7 @@ impl ResultScreen {
         };
         let slow_percent = 100.0 - self.slow_rate_percent;
         let lines = [
-            format!("Score        {:9}", game.score),
+            format!("Score        {:9}", game.score / 10),
             format!("Difficulty   {}", DIFFICULTY_NAME_TABLE[game.difficulty as usize]),
             format!("Clear         {:5.2}%", clear_percent * 100.0),
             format!("Retries      {:9}", game.num_retries),
@@ -1430,6 +1433,11 @@ mod tests {
         assert_eq!(rs.frame_timer, 1);
         assert_eq!(scores.player_name, "A");
         assert!(scores.has_player_name);
+        assert_eq!(
+            scores.top_for(Difficulty::Normal, ShotType::ReimuA)[0].name,
+            "A       ",
+            "entered name is applied to the inserted high-score entry"
+        );
         assert_eq!(&rs.replay_name, b"A       ");
 
         for _ in 0..89 {
@@ -1550,12 +1558,51 @@ mod tests {
         let mut rs = ResultScreen::new();
         let practice = GameState::new(Difficulty::Normal, ShotType::ReimuA, 1, true);
         let mut practice_scores = scores.clone();
-        rs.begin_from_game(true, &practice, &mut practice_scores);
         let pidx = ScoreData::practice_index(ShotType::ReimuA, 0, Difficulty::Normal)
             .expect("practice index");
-        assert_eq!(practice_scores.practice_scores[pidx].play_count, 1);
+        practice_scores.increment_practice_play_count(
+            ShotType::ReimuA,
+            0,
+            Difficulty::Normal,
+        );
+        rs.begin_from_game(true, &practice, &mut practice_scores);
+        assert_eq!(
+            practice_scores.practice_scores[pidx].play_count, 1,
+            "result screen must not add a second practice play count"
+        );
         assert_eq!(rs.state, RESULT_STATE_REPLAY_SAVE_PROMPT);
         assert_eq!(rs.replay_name, rs.cur_name);
+    }
+
+    #[test]
+    fn slow_mode_skips_result_name_entry_and_score_insertion() {
+        let mut rs = ResultScreen::new();
+        let mut scores = ScoreData::default();
+        let mut game = GameState::new(Difficulty::Normal, ShotType::ReimuA, 1, false);
+        game.score = 50_000_000;
+        rs.begin_from_game(false, &game, &mut scores);
+        assert_eq!(rs.state, RESULT_STATE_ENTER_NAME);
+        assert_eq!(
+            no_input_slow(&mut rs, &mut game, &mut scores),
+            ResultScreenAction::None
+        );
+        assert_eq!(rs.state, RESULT_STATE_FINAL_STATS_SHOW);
+        assert_eq!(rs.frame_timer, 1);
+        assert!(
+            !scores
+                .top_for(Difficulty::Normal, ShotType::ReimuA)
+                .iter()
+                .any(|e| e.is_player_score),
+            "Slow Mode must not insert the run's score"
+        );
+    }
+
+    fn no_input_slow(
+        rs: &mut ResultScreen,
+        game: &mut GameState,
+        scores: &mut ScoreData,
+    ) -> ResultScreenAction {
+        rs.update(0, 0, game, scores, true)
     }
 
     #[test]

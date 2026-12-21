@@ -178,19 +178,24 @@ pub struct ScoreData {
 impl Default for ScoreData {
     fn default() -> Self {
         let mut high_scores = Vec::new();
+        // `ResultScreen::AddedCallback` (`ResultScreen.cpp:2520-2542`):
+        // ten placeholder entries per difficulty/shot table, scores
+        // 100000, 90000, ... 10000 in displayed units (stored 10x here).
         for diff in 0..6u8 {
-            for rank in 0..5u64 {
-                high_scores.push(HighScoreEntry {
-                    score: (5 - rank) * 200_000,
-                    shot_type: (rank % 6) as u8,
-                    difficulty: diff,
-                    stage: if diff >= 4 { 7 } else { (6 - rank.min(5)) as u8 },
-                    name: "ZUN".to_owned(),
-                    date: "03/08/17".to_owned(),
-                    slow_rate_percent: 0.0,
-                    num_retries: 0,
-                    is_player_score: false,
-                });
+            for shot in 0..6u8 {
+                for rank in 0..10u64 {
+                    high_scores.push(HighScoreEntry {
+                        score: (100_000 - rank * 10_000) * 10,
+                        shot_type: shot,
+                        difficulty: diff,
+                        stage: 1,
+                        name: "--------".to_owned(),
+                        date: "--/--".to_owned(),
+                        slow_rate_percent: 0.0,
+                        num_retries: 0,
+                        is_player_score: false,
+                    });
+                }
             }
         }
         let mut spellcards = Vec::with_capacity(SPELLCARD_COUNT);
@@ -642,6 +647,21 @@ impl ScoreData {
     pub fn set_player_name(&mut self, name: &str) {
         self.player_name = name.chars().take(8).collect();
         self.has_player_name = true;
+    }
+
+    /// Applies the name typed during ResultScreen alphabet entry to the
+    /// current run's inserted HSCR entry. In the original `curScore.name` is
+    /// edited in place because the linked list stores a pointer to it.
+    pub fn rename_player_score(&mut self, name: &str) {
+        let mut stored: String = name.chars().take(8).collect();
+        while stored.chars().count() < 8 {
+            stored.push(' ');
+        }
+        for entry in &mut self.high_scores {
+            if entry.is_player_score {
+                entry.name.clone_from(&stored);
+            }
+        }
     }
 
     /// Recomputes Extra/Phantasm flags from `Clrd` and `Catk`
