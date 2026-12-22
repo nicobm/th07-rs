@@ -6,11 +6,10 @@ use crate::spriteengine::{draw_solid_rect, global_anm, AnmVm};
 use crate::core::button;
 use crate::gamemanager::{Difficulty, ShotType, MUSIC_ROOM_TRACKS};
 use crate::replay::Th07Config;
+use crate::musicscreen::TrackComment;
 use crate::resultscreen::ScoreData;
 use crate::sound::{global_sound, sfx};
 use crate::ascii::{draw_text_centered, draw_text_shadow};
-pub use crate::musicscreen::TrackComment;
-pub use crate::resultscreen::{ResultScreen, ResultScreenAction};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuPage {

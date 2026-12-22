@@ -2,19 +2,9 @@
 //! complete `.ecl` timeline & subroutine VM (jumps, conditionals, math/RNG,
 //! call stack, callbacks, spellcards, lasers), real `stg{N}enm.anm`
 //! enemy/boss sprites, `etama.anm` bullet/item sprites, grazing, and
-//! Supernatural Border / bomb bullet cancellation. Legacy `crate::combat`
-//! paths re-export this module.
+//! Supernatural Border / bomb bullet cancellation.
 
-pub mod bullet_manager {
-    pub use crate::bullet::*;
-}
-pub mod ecl_parser {
-    pub use crate::enemyscript::*;
-}
-pub mod item_manager {
-    pub use crate::item::*;
-}
-
+use crate::enemyscript::EclFile;
 use crate::spriteengine::{global_anm, AnmManager, AnmVm};
 use crate::core::Rng;
 use crate::gamemanager::{GameState, Item, ItemKind, ItemState};
@@ -22,7 +12,6 @@ use crate::player::{BorderState, Player};
 use crate::sound::{global_sound, sfx};
 use crate::ascii::PopupRequest;
 use crate::gui::{PLAYFIELD_H, PLAYFIELD_W, PLAYFIELD_X, PLAYFIELD_Y};
-pub use ecl_parser::EclFile;
 
 /// `MAX_BULLETS` from `BulletManager.cpp`: the original stops spawning once
 /// its bullet array is full. The port keeps the same ceiling so a runaway
@@ -2399,7 +2388,7 @@ impl CombatWorld {
     /// `GET_FLOAT_VALUE`: decodes an ECL float-variable id (stored as a f32
     /// numeric value in the instruction stream, e.g. `10005.0f`) or accepts a
     /// plain integer id from synthetic tests.
-    fn float_var_id_at(ins: &ecl_parser::EclInstr, idx: usize) -> i32 {
+    fn float_var_id_at(ins: &crate::enemyscript::EclInstr, idx: usize) -> i32 {
         let raw_i = ins.arg_i32(idx);
         if (10000..=10100).contains(&raw_i) {
             raw_i
@@ -2412,7 +2401,7 @@ impl CombatWorld {
     #[allow(clippy::too_many_arguments)]
     fn masked_int(
         e: &Enemy,
-        ins: &ecl_parser::EclInstr,
+        ins: &crate::enemyscript::EclInstr,
         idx: usize,
         bit: usize,
         state: &GameState,
@@ -2433,7 +2422,7 @@ impl CombatWorld {
     #[allow(clippy::too_many_arguments)]
     fn masked_float(
         e: &Enemy,
-        ins: &ecl_parser::EclInstr,
+        ins: &crate::enemyscript::EclInstr,
         idx: usize,
         bit: usize,
         state: &GameState,
@@ -2490,8 +2479,8 @@ impl CombatWorld {
         let height = mgr
             .and_then(|m| m.get_entry_sprite("etama.anm", anm_entry, sprite_id))
             .map_or_else(|| bullet_type_layout(type_idx).2, |sp| sp.height.max(sp.width));
-        let bullet_type = bullet_manager::BulletTypeId::from_u8(type_idx.clamp(0, 10) as u8);
-        bullet_manager::bullet_hitbox_and_collision(bullet_type, height).0
+        let bullet_type = crate::bullet::BulletTypeId::from_u8(type_idx.clamp(0, 10) as u8);
+        crate::bullet::bullet_hitbox_and_collision(bullet_type, height).0
     }
 
     /// Evaluates a bullet-pattern instruction (`SpawnBulletPattern` argument
@@ -2500,7 +2489,7 @@ impl CombatWorld {
     #[allow(clippy::too_many_arguments)]
     fn spawn_bullet_pattern(
         e: &mut Enemy,
-        ins: &ecl_parser::EclInstr,
+        ins: &crate::enemyscript::EclInstr,
         mgr: Option<&AnmManager>,
         player_x: f32,
         player_y: f32,
@@ -3028,7 +3017,7 @@ impl CombatWorld {
         if height <= 16.0 {
             BULLET_SPRITE_OFFSET_16PX[props.sprite_offset.rem_euclid(16) as usize]
         } else if height <= 32.0 {
-            bullet_manager::BULLET_SPRITE_OFFSET_32PX
+            crate::bullet::BULLET_SPRITE_OFFSET_32PX
                 [props.sprite_offset.rem_euclid(8) as usize]
         } else {
             props.sprite_offset
@@ -3399,7 +3388,7 @@ impl CombatWorld {
         }
     }
 
-    fn jump_by_offset(e: &mut Enemy, instrs: &[ecl_parser::EclInstr], cur_off: usize, rel: i32, new_time: i32) {
+    fn jump_by_offset(e: &mut Enemy, instrs: &[crate::enemyscript::EclInstr], cur_off: usize, rel: i32, new_time: i32) {
         let target = (cur_off as isize + rel as isize).max(0) as usize;
         if let Some(idx) = instrs.iter().position(|i| i.byte_offset >= target) {
             e.pc = idx;
@@ -7272,10 +7261,10 @@ impl CombatWorld {
                     // enemy spawns an item from `g_ItemDropTable`.
                     if i32::from(self.random_item_spawn_idx) % 3 == 0 {
                         pending_death_effects.push((e.death_anm[1] + 4, pos, 6));
-                        let table_len = item_manager::ITEM_DROP_TABLE.len();
+                        let table_len = crate::item::ITEM_DROP_TABLE.len();
                         let idx = usize::from(self.random_item_table_idx) % table_len;
                         let kind =
-                            ItemKind::from_id(i32::from(item_manager::ITEM_DROP_TABLE[idx]));
+                            ItemKind::from_id(i32::from(crate::item::ITEM_DROP_TABLE[idx]));
                         let item = Self::make_item(
                             kind,
                             e.x,
@@ -7480,7 +7469,7 @@ impl CombatWorld {
                             state.power_item_count_for_score += 1;
                             state.power_item_count_for_score =
                                 state.power_item_count_for_score.min(30);
-                            let score = item_manager::full_power_bonus(
+                            let score = crate::item::full_power_bonus(
                                 state.power_item_count_for_score as usize,
                             );
                             state.add_score(score as u64);
@@ -7491,7 +7480,7 @@ impl CombatWorld {
                             };
                             self.push_popup1(item.x, item.y, score, color);
                         } else {
-                            let prev_tier = item_manager::power_tier(state.power);
+                            let prev_tier = crate::item::power_tier(state.power);
                             state.power_item_count_for_score = 0;
                             state.power = (state.power + 1).min(128);
                             if state.power >= 128 {
@@ -7503,7 +7492,7 @@ impl CombatWorld {
                                 pending_item_effects.extend(despawn_pool_items(&mut pool, idx, mgr));
                             }
                             state.add_score(10);
-                            if item_manager::power_tier(state.power) != prev_tier {
+                            if crate::item::power_tier(state.power) != prev_tier {
                                 self.push_popup1(item.x, item.y, -1, 0xffff_c0a0);
                                 if let Ok(snd) = global_sound().lock() {
                                     snd.play_sfx(sfx::POWERUP);
@@ -7523,7 +7512,7 @@ impl CombatWorld {
                             3
                         };
                         state.increase_subrank(subrank_gain);
-                        let pts = item_manager::point_item_score(
+                        let pts = crate::item::point_item_score(
                             item.y,
                             poc_y,
                             item.auto_collect,
@@ -7548,7 +7537,7 @@ impl CombatWorld {
                             // on this path is the standard 10-point popup.
                             self.push_popup1(item.x, item.y, 10, 0xffff_ffff);
                         } else {
-                            let prev_tier = item_manager::power_tier(state.power);
+                            let prev_tier = crate::item::power_tier(state.power);
                             state.power = (state.power + 8).min(128);
                             if state.power >= 128 {
                                 state.power = 128;
@@ -7559,7 +7548,7 @@ impl CombatWorld {
                                 pending_item_effects.extend(despawn_pool_items(&mut pool, idx, mgr));
                             }
                             state.add_score(10);
-                            if item_manager::power_tier(state.power) != prev_tier {
+                            if crate::item::power_tier(state.power) != prev_tier {
                                 self.push_popup1(item.x, item.y, -1, 0xffff_c0a0);
                                 if let Ok(snd) = global_sound().lock() {
                                     snd.play_sfx(sfx::POWERUP);
@@ -7624,7 +7613,7 @@ impl CombatWorld {
                     ItemKind::Cherry => {
                         let at_max = state.cherry >= state.cherry_max;
                         if at_max {
-                            let pts = item_manager::cherry_item_score(
+                            let pts = crate::item::cherry_item_score(
                                 item.y,
                                 poc_y,
                                 item.auto_collect,
