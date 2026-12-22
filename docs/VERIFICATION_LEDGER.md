@@ -191,7 +191,7 @@ Guardrails passing: 3 / 3 (100.00%).
 | TextHelper DIB/texture pipeline | ui | `test:src/ui/text_helper.rs::render_text_to_texture_pipeline_clips_to_dest_rect_and_honors_x_pos` | covered | 2x supersampled glyph rasterization, alpha inversion, surface copy and destination-rect clipping |
 | ANM bytecode VM | anm | `test:src/anm/mod.rs::anm_jump_uses_the_byte_offset_and_time` | covered | ANM instruction offsets, jump targets and script timing |
 | SHT shot-data parsing | player | `test:src/player/sht_parser.rs::parses_synthetic_sht_header_and_levels` | covered | SHT header, shot levels and bullet entries |
-| STD stage-script execution | stage | `test:src/player/stage.rs::jump_uses_instruction_index_and_time` | covered | STD script instruction indexing and jump timing |
+| STD stage-script execution | stage | `test:src/stage.rs::jump_uses_instruction_index_and_time` | covered | STD script instruction indexing and jump timing |
 | Shift-JIS/CP932 decoder | text | `test:src/compat/shift_jis.rs::decodes_fullwidth_music_note_and_kanji` | covered | CP932 fullwidth/kanji and music-note decoding |
 | score.dat TH7K container | score | `test:src/screens/score_file.rs::score_dat_th7k_roundtrip` | covered | TH7K high-score container serialization and parse round-trip |
 | score.dat checksum and CLRD/PSCR | score | `test:src/screens/score_file.rs::decode_official_score_dat_computes_rotl3_checksum` | covered | ROTL3 official score.dat checksum, CLRD/PSCR state and unlock flags |
@@ -216,7 +216,7 @@ Guardrails passing: 3 / 3 (100.00%).
 | anm_vm | headless | `test:src/anm/mod.rs::anm_jump_uses_the_byte_offset_and_time` | covered | ANM bytecode interpreter execution and timing |
 | ecl_vm | headless | `test:src/combat/mod.rs::move_pos_time_reaches_the_target_with_easing` | covered | ECL interpolation and movement instruction execution |
 | player_collision | headless | `test:src/player/mod.rs::player_collision_boxes_match_sht_header_and_cpp_rules` | covered | Player hitbox, graze and item collection checks |
-| stage_script | headless | `test:src/player/stage.rs::jump_uses_instruction_index_and_time` | covered | STD stage-script VM and camera jump timing |
+| stage_script | headless | `test:src/stage.rs::jump_uses_instruction_index_and_time` | covered | STD stage-script VM and camera jump timing |
 | music_room_parser | headless | `test:src/musicscreen.rs::parses_multiple_tracks_and_comment_lines` | covered | Music room track/comment parser |
 | ending_fades | headless | `test:src/ending.rs::fade_overlay_matches_ending_cpp_bounds` | covered | Ending fade timing and overlay bounds |
 | result_name_entry | headless | `test:src/screens/result_screen.rs::result_screen_name_entry_and_replay_save_flow_match_result_screen_cpp` | covered | Result-screen name entry and replay-save state flow |

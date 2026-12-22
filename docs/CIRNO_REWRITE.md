@@ -43,7 +43,7 @@ clean-room matching decompilation
 | `src/bomb.cpp` | `src/player/bomb_data.rs` | pending |
 | `src/screeneffect.cpp`, `src/screeneffect.h` | `src/screeneffect.rs` | ported types 0-4 order/callbacks; `effect` shim kept |
 | `src/effect.cpp`, `src/effect.h` | `src/effect.rs` | moved to top-level and aligned SpawnEffect/SpawnEffectWithVelocity/SpawnReservedEffect/OnUpdate/OnDraw/Added/Deleted names; tests retained |
-| `src/stage.cpp`, `src/stage.h` | `src/player/stage.rs`, `src/player/std_parser.rs` | pending |
+| `src/stage.cpp`, `src/stage.h` | `src/stage.rs`, `src/stage/std_parser.rs` | moved to top-level; HermiteInterpolate named/aligned, stage VM/camera/fog/draw tests retained; legacy `player::stage`/`player::std_parser` re-export shims |
 | `src/gamemanager.cpp`, `src/gamemanager.h` | `src/game/mod.rs`, `src/system/mod.rs`, `src/replay/controller.rs` | pending |
 | `src/replay.cpp`, `src/replay.h`, `src/replay_globals.cpp` | `src/replay/file_format.rs`, `src/replay/controller.rs` | pending |
 | `src/gui.cpp`, `src/gui.h` | `src/ui/mod.rs`, `src/ui/dialogue.rs`, `src/ui/msg_parser.rs` | pending |

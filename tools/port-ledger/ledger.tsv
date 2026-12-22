@@ -21,7 +21,7 @@ ReplayManager	src/replay/controller.rs;src/replay/file_format.rs	verified	Replay
 ResultScreen	src/screens/result_screen.rs;src/screens/score_file.rs	verified	Result screen input/drawing, score.dat encryption/checksum and high-score persistence
 ScreenEffect	src/screeneffect.rs;src/effect.rs	verified	Fade, pulse, fullscreen/playfield colors and screen-shake effects
 SoundPlayer	src/sound/mod.rs;src/sound/bgm.rs;src/audio/output.rs	verified	Sound effect queue, BGM track lookup/preload and playback control over oxisound-pulse
-Stage	src/player/stage.rs;src/player/std_parser.rs	verified	Stage std/background script VM, camera/fog interpolation, object update and 3D stage drawing
+Stage	src/stage.rs;src/stage/std_parser.rs	verified	Stage std/background script VM, camera/fog interpolation, object update and 3D stage drawing
 Supervisor	src/system/mod.rs	verified	Supervisor state machine, timing/config/audio orchestration, FPS counter and main loop
 TextHelper	src/ui/text_helper.rs;src/ui/dialogue.rs;src/ui/ascii_manager.rs	verified	Win32 GDI TextOut is replaced by a pure-Rust ab_glyph rasterizer writing into TextHelper DIB buffers; format table, fallback allocation, pixel formats, alpha inversion, scratch surface copy and the 2x supersampled RenderTextToTextureBold pipeline are implemented and tested
 DSound	src/audio/output.rs;src/sound/bgm.rs	verified	DirectSound manager/buffer/streaming WAV classes replaced by pure-Rust oxisound-pulse mixer and WAV/PCM decoders; WAV parsing, streaming loop/restart, fade-out, SFX voice pool and millibel gain verified by Rust tests

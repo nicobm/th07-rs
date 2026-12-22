@@ -4,9 +4,9 @@
 pub mod bomb_data;
 pub mod shots;
 pub mod sht_parser;
-pub mod stage;
-pub mod std_parser;
 
+pub use crate::stage;
+pub use crate::stage::std_parser;
 pub use bomb_data::{ActiveBombState, BombSpec};
 pub use sht_parser::{ShtFile, ShtHeader};
 pub use shots::{

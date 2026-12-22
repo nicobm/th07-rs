@@ -122,7 +122,7 @@ aggregated by module using the same rules), adjust
 | `EnemyManager` | `src/combat/mod.rs` | verified | 26 | 18,880 | Enemy pool, synchronous SpawnEnemy/SpawnEnemyEx, despawn, ECL timeline, callbacks, collision and boss drawing |
 | `BulletManager` | `src/combat/bullet_manager.rs`<br>`src/combat/mod.rs` | verified | 37 | 18,544 | Bullet pools, enemy bullet commands/shooters, lasers, spawn/cancel/update/draw |
 | `AsciiManager` | `src/ui/ascii_manager.rs`<br>`src/ui/pause_menu.rs`<br>`src/ui/retry_menu.rs` | verified | 24 | 14,960 | ASCII glyph/text queues, popups, pause and retry menus (PauseMenu/RetryMenu live in AsciiManager.cpp) |
-| `Stage` | `src/player/stage.rs`<br>`src/player/std_parser.rs` | verified | 16 | 13,168 | Stage std/background script VM, camera/fog interpolation, object update and 3D stage drawing |
+| `Stage` | `src/stage.rs`<br>`src/stage/std_parser.rs` | verified | 16 | 13,168 | Stage std/background script VM, camera/fog interpolation, object update and 3D stage drawing |
 | `EffectManager` | `src/effect.rs` | verified | 35 | 12,144 | Effect pool, weather/particle init and update physics, effect drawing |
 | `Supervisor` | `src/system/mod.rs` | verified | 32 | 11,737 | Supervisor state machine, timing/config/audio orchestration, FPS counter and main loop |
 | `GameManager` | `src/game/mod.rs`<br>`src/system/mod.rs`<br>`src/screens/score_file.rs` | verified | 35 | 10,121 | Stage/game session state, score/cherry/rank rules, integrity checks and run progression |

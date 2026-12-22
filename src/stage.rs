@@ -1,27 +1,30 @@
-//! Touhou 07 3D `.std` stage background renderer, translated from
-//! `some100/th07/src/th07/Stage.cpp`.
+//! Touhou 07 3D `.std` stage background renderer, ported from
+//! `Cirno-Labs/th07/src/stage.cpp` / `stage.h`.
 //!
 //! Parses `stage{N}.std` + `stg{N}bg.anm`, runs the `.std` camera/fog script,
 //! ticks each quad's `AnmVm`, projects world-space quads through a left-handed
 //! D3D perspective camera, and submits them with linear distance fog.
+
+pub mod std_parser;
 
 use crate::anm::{draw_quad_3d, draw_solid_rect, global_anm, AnmManager, AnmVm};
 use crate::compat::{
     d3dx_matrix_look_at_lh, d3dx_matrix_multiply, d3dx_matrix_perspective_fov_lh,
     d3dx_vec3_cross, d3dx_vec3_normalize, D3DXVECTOR3,
 };
-use crate::player::std_parser::StdFile;
 use crate::sound::global_sound;
+use crate::stage::std_parser::StdFile;
 use crate::ui::{PLAYFIELD_H, PLAYFIELD_W, PLAYFIELD_X, PLAYFIELD_Y};
 
-/// `Stage.cpp::InterpCubic(p0, p1, p2, p3, t)`: cubic Hermite curve from
-/// `p0` to `p1` with `p2` / `p3` as the start / end tangents.
-fn interp_cubic(p0: f32, p1: f32, p2: f32, p3: f32, t: f32) -> f32 {
-    let v0 = (t - 1.0) * (t - 1.0) * (2.0 * t + 1.0);
-    let v2 = t * t * (3.0 - 2.0 * t);
-    let v1 = (1.0 - t) * (1.0 - t) * t;
-    let v3 = (t - 1.0) * t * t;
-    v0 * p0 + v2 * p1 + v1 * p2 + v3 * p3
+/// `HermiteInterpolate(p0, p1, m0, m1, t)` (`stage.cpp`): cubic Hermite
+/// curve from `p0` to `p1` with `m0` / `m1` as the start / end tangents.
+#[must_use]
+pub fn hermite_interpolate(p0: f32, p1: f32, m0: f32, m1: f32, t: f32) -> f32 {
+    let f00 = (t - 1.0) * (t - 1.0) * (2.0 * t + 1.0);
+    let f01 = t * t * (3.0 - 2.0 * t);
+    let f10 = (1.0 - t) * (1.0 - t) * t;
+    let f11 = (t - 1.0) * t * t;
+    f00 * p0 + f01 * p1 + f10 * m0 + f11 * m1
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -811,7 +814,7 @@ impl Stage {
         t: f32,
     ) {
         for i in 0..3 {
-            out[i] = interp_cubic(start[i], end[i], tan_start[i], tan_end[i], t);
+            out[i] = hermite_interpolate(start[i], end[i], tan_start[i], tan_end[i], t);
         }
     }
 
@@ -1498,11 +1501,11 @@ mod tests {
     }
 
     #[test]
-    fn interp_cubic_matches_the_decompiled_coefficients() {
+    fn hermite_interpolate_matches_the_decompiled_coefficients() {
         // t=0 -> p0, t=1 -> p1; at t=0.5 the weights are 0.5 / 0.5 / 0.125 / -0.125.
-        assert!((interp_cubic(1.0, 5.0, 9.0, 13.0, 0.0) - 1.0).abs() < 1e-5);
-        assert!((interp_cubic(1.0, 5.0, 9.0, 13.0, 1.0) - 5.0).abs() < 1e-5);
-        let mid = interp_cubic(1.0, 5.0, 9.0, 13.0, 0.5);
+        assert!((hermite_interpolate(1.0, 5.0, 9.0, 13.0, 0.0) - 1.0).abs() < 1e-5);
+        assert!((hermite_interpolate(1.0, 5.0, 9.0, 13.0, 1.0) - 5.0).abs() < 1e-5);
+        let mid = hermite_interpolate(1.0, 5.0, 9.0, 13.0, 0.5);
         let expected = 0.5 * (1.0 + 5.0) + 0.125 * (9.0 - 13.0);
         assert!((mid - expected).abs() < 1e-5, "mid was {mid}");
     }
@@ -1548,14 +1551,14 @@ mod tests {
 
         stage.update(); // executes the setup and evaluates t = 0.5
         assert_eq!(stage.cam_ease[0], 7, "bezier mode arms the cubic channel");
-        let expected_x = interp_cubic(0.0, 10.0, 0.0, 10.0, 0.5);
+        let expected_x = hermite_interpolate(0.0, 10.0, 0.0, 10.0, 0.5);
         assert!(
             (stage.cam.pos[0] - expected_x).abs() < 1e-4,
             "x was {} (expected {expected_x})",
             stage.cam.pos[0]
         );
         // The asymmetric start tangent bends y away from the straight 0 line.
-        let expected_y = interp_cubic(0.0, 0.0, 30.0, 0.0, 0.5);
+        let expected_y = hermite_interpolate(0.0, 0.0, 30.0, 0.0, 0.5);
         assert!(
             (stage.cam.pos[1] - expected_y).abs() < 1e-4,
             "y was {} (expected {expected_y})",
