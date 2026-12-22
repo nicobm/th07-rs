@@ -12,22 +12,6 @@ use crate::ending::{
 use crate::sound::global_sound;
 use crate::ui::ascii_manager::draw_text_centered;
 
-const STAFF_CREDITS: &[&str] = &[
-    "TOUHOU YOUYOUMU",
-    "~ PERFECT CHERRY BLOSSOM ~",
-    "",
-    "ORIGINAL GAME & MUSIC",
-    "TEAM SHANGHAI ALICE (ZUN)",
-    "",
-    "MATCHING DECOMPILATIONS",
-    "SOME100/TH07 & CIRNO-LABS/TH07",
-    "",
-    "100% PURE-RUST PORT",
-    "TH07-RS (WAYLAND / VULKAN / OXISOUND)",
-    "",
-    "THANK YOU FOR PLAYING!",
-];
-
 pub struct EndingScreen {
     pub frame: i32,
     pub phase: u8, // 0 = epilogue (.end script), 1 = staff roll
@@ -352,43 +336,27 @@ impl EndingScreen {
             }
         } else {
             let scroll_y = 460.0 - self.frame as f32 * 0.75;
-            let has_staff_anm = global_anm()
-                .lock()
-                .ok()
-                .is_some_and(|anm| anm.get_entry_sprite("staff01.anm", 0, 0).is_some());
-            if has_staff_anm {
-                if let Ok(anm) = global_anm().lock() {
-                    let mut y = scroll_y;
-                    for sp_id in 0..15i32 {
-                        let h = if sp_id == 7 { 48.0 } else { 32.0 };
-                        if y > -h && y < 480.0 + h {
-                            let _ = anm.draw_entry_sprite(
-                                "staff01.anm",
-                                0,
-                                sp_id,
-                                320.0,
-                                y,
-                                1.0,
-                                1.0,
-                                0.0,
-                                0xffff_ffff,
-                                false,
-                            );
-                        }
-                        y += h + 12.0;
+            if let Ok(anm) = global_anm().lock()
+                && anm.get_entry_sprite("staff01.anm", 0, 0).is_some()
+            {
+                let mut y = scroll_y;
+                for sp_id in 0..15i32 {
+                    let h = if sp_id == 7 { 48.0 } else { 32.0 };
+                    if y > -h && y < 480.0 + h {
+                        let _ = anm.draw_entry_sprite(
+                            "staff01.anm",
+                            0,
+                            sp_id,
+                            320.0,
+                            y,
+                            1.0,
+                            1.0,
+                            0.0,
+                            0xffff_ffff,
+                            false,
+                        );
                     }
-                }
-            } else {
-                for (i, line) in STAFF_CREDITS.iter().enumerate() {
-                    let y = scroll_y + i as f32 * 30.0;
-                    if y > -20.0 && y < 500.0 {
-                        let col = if i < 2 || i + 1 == STAFF_CREDITS.len() {
-                            0xffff_ccff
-                        } else {
-                            0xffee_ddff
-                        };
-                        draw_text_centered(line, 320.0, y, 1.5, col);
-                    }
+                    y += h + 12.0;
                 }
             }
         }
