@@ -44,7 +44,7 @@ clean-room matching decompilation
 | `src/screeneffect.cpp`, `src/screeneffect.h` | `src/screeneffect.rs` | ported types 0-4 order/callbacks; `effect` shim kept |
 | `src/effect.cpp`, `src/effect.h` | `src/effect.rs` | moved to top-level and aligned SpawnEffect/SpawnEffectWithVelocity/SpawnReservedEffect/OnUpdate/OnDraw/Added/Deleted names; tests retained |
 | `src/stage.cpp`, `src/stage.h` | `src/stage.rs`, `src/stage/std_parser.rs` | moved to top-level; HermiteInterpolate named/aligned, stage VM/camera/fog/draw tests retained; legacy `player::stage`/`player::std_parser` re-export shims |
-| `src/gamemanager.cpp`, `src/gamemanager.h` | `src/gamemanager.rs`, `src/system/mod.rs`, `src/replay/controller.rs` | moved to top-level; IsInPlayArea/ChecksumBytes/IncrementStatCounter/AddSubRank/SubSubRank aligned, legacy `crate::game` shim kept |
+| `src/gamemanager.cpp`, `src/gamemanager.h` | `src/gamemanager.rs`, `src/app.rs`, `src/replay/controller.rs` | moved to top-level; IsInPlayArea/ChecksumBytes/IncrementStatCounter/AddSubRank/SubSubRank aligned, legacy `crate::game` shim kept |
 | `src/replay.cpp`, `src/replay.h`, `src/replay_globals.cpp` | `src/replay.rs`, `src/replay/file_format.rs`, `src/replay/controller.rs` | moved to top-level replay module; format/controller tests retained |
 | `src/gui.cpp`, `src/gui.h` | `src/gui.rs`, `src/gui/dialogue.rs`, `src/gui/msg_parser.rs` | moved to top-level gui module; HUD/dialogue MSG tests retained; legacy `crate::ui` shim kept |
 | `src/ascii.cpp`, `src/ascii.h` | `src/ascii.rs`, `src/ascii/pause_menu.rs`, `src/ascii/retry_menu.rs` | moved to top-level ascii module; text/popup/PauseMenu/RetryMenu behavior retained; legacy `ui::ascii_manager`/`pause_menu`/`retry_menu` shims kept |
@@ -53,7 +53,7 @@ clean-room matching decompilation
 | `src/mainmenu.cpp`, `src/mainmenu.h` | `src/mainmenu.rs`, `src/mainmenu/score_file.rs`, `src/mainmenu/ending.rs` | moved menus/screens to top-level mainmenu module; legacy `crate::screens` shim kept |
 | `src/ending.cpp`, `src/ending.h` | `src/ending.rs`, `src/screens/ending.rs` | `.end` parser, exact `data/end*.end` tables, fade curves and `@F`->`@R` fallthrough aligned; legacy `screens::end_script` shim kept; UI screen reuses them |
 | `src/sound.cpp`, `src/sound.h`, `src/dsutil.cpp`, `src/dsutil.h`, `src/midi.cpp`, `src/midi.h` | `src/sound.rs`, `src/sound/bgm.rs`, `src/midi.rs`, `src/audio/*` | sound and midi moved to top-level with `BgmFormat`/`FindTrackIndex`/`QueueSound`/`PlayQueuedSounds`, `MidiShortMsg`/`MidiChunk`/`SwapBytes16`/`ReadVarLen`/`MidiPlayer`; DSound/MIDI backends reused, remaining helpers pending |
-| `src/app.h`, `src/input_globals.cpp`, `src/renderer_globals.cpp`, `src/debugprint.cpp`, `src/common.h` | `src/system/mod.rs`, `src/platform/mod.rs`, `src/core/*` | pending |
+| `src/app.h`, `src/unsorted437903.cpp` (`App`), `src/input_globals.cpp`, `src/renderer_globals.cpp`, `src/debugprint.cpp`, `src/common.h` | `src/app.rs`, `src/app/controller.rs`, `src/platform/mod.rs`, `src/core/*` | app/supervisor moved to top-level; platform backends reused, legacy `crate::system` shim kept |
 
 ## Cutover checklist
 

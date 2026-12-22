@@ -8,6 +8,7 @@
 #![deny(clippy::unwrap_used, clippy::panic)]
 
 pub mod anm;
+pub mod app;
 pub mod archive;
 pub mod ascii;
 pub mod assets;
