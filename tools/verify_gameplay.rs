@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const CASE_TITLE_VULKAN: &str = "title_vulkan";
+const CASE_MENU_OPEN: &str = "menu_open";
 const CASE_STAGE1_VULKAN: &str = "stage1_vulkan";
 const CASE_GL_ZINK_FALLBACK: &str = "gl_zink_fallback";
 
@@ -79,16 +80,24 @@ fn main() {
 
     let tmp = std::env::temp_dir();
     let title_png = tmp.join("th07_verify_title.png");
+    let menu_png = tmp.join("th07_verify_menu.png");
     let stage1_png = tmp.join("th07_verify_stage1.png");
     let gl_png = tmp.join("th07_verify_gl.png");
 
-    println!("[1/3] {CASE_TITLE_VULKAN}: Capturing Title Screen (Vulkan)...");
+    println!("[1/4] {CASE_TITLE_VULKAN}: Capturing Title Screen (Vulkan)...");
     let (tw, th, t_colors) = run_capture(&bin, &assets_dir, &title_png, 25, 35, "", None)
         .expect("title screen capture failed");
     println!("  OK: {tw}x{th}, {t_colors} quantized colors ({})", title_png.display());
     assert!(t_colors > 40, "title screen looks blank ({t_colors} colors)");
 
-    println!("[2/3] {CASE_STAGE1_VULKAN}: Capturing Stage 1 Gameplay (3D STD + ECL + ANM sprites)...");
+    println!("[2/4] {CASE_MENU_OPEN}: Capturing Difficulty Select menu after scripted confirm...");
+    let (mw, mh, m_colors) =
+        run_capture(&bin, &assets_dir, &menu_png, 45, 55, "20-23:z", None)
+            .expect("menu open capture failed");
+    println!("  OK: {mw}x{mh}, {m_colors} quantized colors ({})", menu_png.display());
+    assert!(m_colors > 40, "menu screen looks blank ({m_colors} colors)");
+
+    println!("[3/4] {CASE_STAGE1_VULKAN}: Capturing Stage 1 Gameplay (3D STD + ECL + ANM sprites)...");
     let script = "20-23:z,40-43:z,60-63:z,90-240:z,150-240:shift";
     let (sw, sh, s_colors) =
         run_capture(&bin, &assets_dir, &stage1_png, 220, 235, script, None)
@@ -96,7 +105,7 @@ fn main() {
     println!("  OK: {sw}x{sh}, {s_colors} quantized colors ({})", stage1_png.display());
     assert!(s_colors > 40, "stage 1 frame looks blank ({s_colors} colors)");
 
-    println!("[3/3] {CASE_GL_ZINK_FALLBACK}: Capturing Title Screen via OpenGL / Mesa Zink fallback...");
+    println!("[4/4] {CASE_GL_ZINK_FALLBACK}: Capturing Title Screen via OpenGL / Mesa Zink fallback...");
     let (gw, gh, g_colors) =
         run_capture(&bin, &assets_dir, &gl_png, 25, 35, "", Some("gl"))
             .expect("OpenGL fallback capture failed");

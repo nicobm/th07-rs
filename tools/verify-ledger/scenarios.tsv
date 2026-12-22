@@ -18,7 +18,7 @@ service_loop_replay	headless	test:src/system/mod.rs::supervisor_records_and_repl
 title_vulkan	live-assets	example:tools/verify_gameplay.rs::title_vulkan	Boot title frame on Vulkan with real assets
 stage1_vulkan	live-assets	example:tools/verify_gameplay.rs::stage1_vulkan	Stage 1 gameplay frame differs from title and is non-blank
 gl_zink_fallback	live-assets	example:tools/verify_gameplay.rs::gl_zink_fallback	Title renders through OpenGL/Mesa Zink fallback
-menu_open	live-assets	-	Opening the title submenu and difficulty/shot selection with scripted input not scripted yet
+menu_open	live-assets	example:tools/verify_gameplay.rs::menu_open	Difficulty Select menu opened with scripted confirm input renders non-blank
 stage1_boss_and_spellcard	live-assets	-	Full stage 1 boss fight and spellcard flow not scripted yet
 pause_and_retry	live-assets	-	Pause menu and retry flow not scripted yet
 options_and_key_config	live-assets	-	Options menu, configuration save and key remap flow not scripted yet

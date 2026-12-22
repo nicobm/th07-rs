@@ -432,3 +432,141 @@ impl AnmFile {
         Ok(Self { entries })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flate2::Compression;
+    use flate2::write::ZlibEncoder;
+    use std::io::Write;
+
+    fn thtx(format: i16, width: u16, height: u16, pixels: &[u8]) -> Vec<u8> {
+        let mut raw = Vec::with_capacity(16 + pixels.len());
+        raw.extend_from_slice(b"THTX");
+        raw.extend_from_slice(&0u16.to_le_bytes());
+        raw.extend_from_slice(&format.to_le_bytes());
+        raw.extend_from_slice(&width.to_le_bytes());
+        raw.extend_from_slice(&height.to_le_bytes());
+        raw.extend_from_slice(&(pixels.len() as u32).to_le_bytes());
+        raw.extend_from_slice(pixels);
+        raw
+    }
+
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc = 0xffff_ffffu32;
+        for &byte in data {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 {
+                    (crc >> 1) ^ 0xedb8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    }
+
+    fn png_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(12 + data.len());
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        out.extend_from_slice(kind);
+        out.extend_from_slice(data);
+        let mut crc_input = Vec::with_capacity(4 + data.len());
+        crc_input.extend_from_slice(kind);
+        crc_input.extend_from_slice(data);
+        out.extend_from_slice(&crc32(&crc_input).to_be_bytes());
+        out
+    }
+
+    #[test]
+    fn decode_thtx_formats_match_d3d_pixel_layouts() {
+        // Format 1: A8R8G8B8 stored as little-endian BGRA.
+        let bgra = thtx(1, 1, 1, &[0x11, 0x22, 0x33, 0x44]);
+        let img = decode_thtx(&bgra).expect("decode A8R8G8B8");
+        assert_eq!((img.width, img.height), (1, 1));
+        assert_eq!(img.rgba, vec![0x33, 0x22, 0x11, 0x44]);
+
+        // Format 2: A1R5G5B5 pure red with alpha bit.
+        let raw = 0xfc00u16.to_le_bytes();
+        let a1r5g5b5 = thtx(2, 1, 1, &raw);
+        let img = decode_thtx(&a1r5g5b5).expect("decode A1R5G5B5");
+        assert_eq!(img.rgba, vec![255, 0, 0, 255]);
+
+        // Format 3: R5G6B5 pure green.
+        let raw = 0x07e0u16.to_le_bytes();
+        let r5g6b5 = thtx(3, 1, 1, &raw);
+        let img = decode_thtx(&r5g6b5).expect("decode R5G6B5");
+        assert_eq!(img.rgba, vec![0, 255, 0, 255]);
+
+        // Format 4: R8G8B8 stored as BGR.
+        let r8g8b8 = thtx(4, 1, 1, &[0x33, 0x22, 0x11]);
+        let img = decode_thtx(&r8g8b8).expect("decode R8G8B8");
+        assert_eq!(img.rgba, vec![0x11, 0x22, 0x33, 255]);
+
+        // Format 5: A4R4G4B4.
+        let raw = 0xff81u16.to_le_bytes();
+        let a4r4g4b4 = thtx(5, 1, 1, &raw);
+        let img = decode_thtx(&a4r4g4b4).expect("decode A4R4G4B4");
+        assert_eq!(img.rgba, vec![255, 136, 17, 255]);
+
+        // Format 7: Gray8.
+        let gray8 = thtx(7, 1, 1, &[0x7f]);
+        let img = decode_thtx(&gray8).expect("decode Gray8");
+        assert_eq!(img.rgba, vec![0x7f, 0x7f, 0x7f, 255]);
+
+        assert!(decode_thtx(&[0u8; 8]).is_err());
+        assert!(decode_thtx(&thtx(9, 1, 1, &[0, 0, 0, 0])).is_err());
+    }
+
+    // Synthetic 1x1 red baseline JPEG generated for this test (286 bytes).
+    const TINY_JPEG: &[u8] = &[
+        0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00,
+        0x01, 0x00, 0x01, 0x00, 0x00, 0xff, 0xdb, 0x00, 0x43, 0x00, 0x03, 0x02, 0x02, 0x03, 0x02,
+        0x02, 0x03, 0x03, 0x03, 0x03, 0x04, 0x03, 0x03, 0x04, 0x05, 0x08, 0x05, 0x05, 0x04, 0x04,
+        0x05, 0x0a, 0x07, 0x07, 0x06, 0x08, 0x0c, 0x0a, 0x0c, 0x0c, 0x0b, 0x0a, 0x0b, 0x0b, 0x0d,
+        0x0e, 0x12, 0x10, 0x0d, 0x0e, 0x11, 0x0e, 0x0b, 0x0b, 0x10, 0x16, 0x10, 0x11, 0x13, 0x14,
+        0x15, 0x15, 0x15, 0x0c, 0x0f, 0x17, 0x18, 0x16, 0x14, 0x18, 0x12, 0x14, 0x15, 0x14, 0xff,
+        0xdb, 0x00, 0x43, 0x01, 0x03, 0x04, 0x04, 0x05, 0x04, 0x05, 0x09, 0x05, 0x05, 0x09, 0x14,
+        0x0d, 0x0b, 0x0d, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14,
+        0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14,
+        0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14,
+        0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x01,
+        0x00, 0x01, 0x03, 0x01, 0x11, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01, 0xff, 0xc4, 0x00,
+        0x14, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x08, 0xff, 0xc4, 0x00, 0x14, 0x10, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xc4, 0x00, 0x15,
+        0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x07, 0x09, 0xff, 0xc4, 0x00, 0x14, 0x11, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xda, 0x00, 0x0c,
+        0x03, 0x01, 0x00, 0x02, 0x11, 0x03, 0x11, 0x00, 0x3f, 0x00, 0x3a, 0x03, 0x15, 0x4d, 0xff,
+        0xd9,
+    ];
+
+    #[test]
+    fn decode_png_and_jpeg_images_to_rgba8888() {
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(&[0, 255, 0, 0, 128]).expect("zlib scanline");
+        let idat = encoder.finish().expect("finish zlib");
+        let mut ihdr = Vec::new();
+        ihdr.extend_from_slice(&1u32.to_be_bytes());
+        ihdr.extend_from_slice(&1u32.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+        let mut png = Vec::new();
+        png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+        png.extend_from_slice(&png_chunk(b"IHDR", &ihdr));
+        png.extend_from_slice(&png_chunk(b"IDAT", &idat));
+        png.extend_from_slice(&png_chunk(b"IEND", &[]));
+        let img = decode_image_bytes(&png).expect("decode synthetic PNG");
+        assert_eq!((img.width, img.height), (1, 1));
+        assert_eq!(img.rgba, vec![255, 0, 0, 128]);
+
+        let img = decode_image_bytes(TINY_JPEG).expect("decode synthetic JPEG");
+        assert_eq!((img.width, img.height), (1, 1));
+        assert_eq!(img.rgba.len(), 4);
+        assert!(img.rgba[0] > 200 && img.rgba[1] < 40 && img.rgba[2] < 40);
+        assert_eq!(img.rgba[3], 255);
+
+        assert!(decode_image_bytes(b"not an image").is_err());
+    }
+}

@@ -19,4 +19,5 @@ Ending .end script parser	ending	test:src/screens/end_script.rs::parses_core_end
 Ending fade curve	ending	test:src/screens/end_script.rs::fade_overlay_matches_ending_cpp_bounds	Fade-out/in black/white curve and completion bounds
 ZUN trig helper	math	test:src/core/zun_math.rs::sincosmul_uses_cos_x_and_sin_y	Inline sincosf/trig helper semantics
 RNG seed sequence	rng	test:src/core/rng.rs::known_seed_sequence	Deterministic TH07 RNG sequence for a known seed
-THTX/PNG/JPEG texture decoding	anm	-	Texture decoders exist in anm/parser.rs but have no dedicated unit test yet
+THTX embedded texture formats	anm	test:src/anm/parser.rs::decode_thtx_formats_match_d3d_pixel_layouts	A8R8G8B8/A1R5G5B5/R5G6B5/R8G8B8/A4R4G4B4/Gray8 THTX pixel conversion
+PNG/JPEG external image decoding	anm	test:src/anm/parser.rs::decode_png_and_jpeg_images_to_rgba8888	Synthetic PNG RGBA and baseline JPEG RGB decode to RGBA8888

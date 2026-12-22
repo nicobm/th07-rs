@@ -125,13 +125,13 @@ them.
 
 | Metric | Covered | Required | Coverage |
 | :--- | ---: | ---: | ---: |
-| Golden format / pipeline checks | 20 | 21 | 95.24% |
+| Golden format / pipeline checks | 22 | 22 | 100.00% |
 | Headless scenarios | 16 | 16 | 100.00% |
-| Live-asset scenarios | 3 | 14 | 21.43% |
-| All required scenarios | 19 | 30 | 63.33% |
+| Live-asset scenarios | 4 | 14 | 28.57% |
+| All required scenarios | 20 | 30 | 66.67% |
 | Engineering guardrails | 3 | 3 | 100.00% |
 
-Detected Rust `#[test]` functions: 370.
+Detected Rust `#[test]` functions: 372.
 
 ### Engineering guardrails
 
@@ -167,7 +167,8 @@ Guardrails passing: 3 / 3 (100.00%).
 | Ending fade curve | ending | `test:src/screens/end_script.rs::fade_overlay_matches_ending_cpp_bounds` | covered | Fade-out/in black/white curve and completion bounds |
 | ZUN trig helper | math | `test:src/core/zun_math.rs::sincosmul_uses_cos_x_and_sin_y` | covered | Inline sincosf/trig helper semantics |
 | RNG seed sequence | rng | `test:src/core/rng.rs::known_seed_sequence` | covered | Deterministic TH07 RNG sequence for a known seed |
-| THTX/PNG/JPEG texture decoding | anm | — | uncovered | Texture decoders exist in anm/parser.rs but have no dedicated unit test yet |
+| THTX embedded texture formats | anm | `test:src/anm/parser.rs::decode_thtx_formats_match_d3d_pixel_layouts` | covered | A8R8G8B8/A1R5G5B5/R5G6B5/R8G8B8/A4R4G4B4/Gray8 THTX pixel conversion |
+| PNG/JPEG external image decoding | anm | `test:src/anm/parser.rs::decode_png_and_jpeg_images_to_rgba8888` | covered | Synthetic PNG RGBA and baseline JPEG RGB decode to RGBA8888 |
 
 ### Required scenario coverage
 
@@ -192,7 +193,7 @@ Guardrails passing: 3 / 3 (100.00%).
 | title_vulkan | live-assets | `example:tools/verify_gameplay.rs::title_vulkan` | covered | Boot title frame on Vulkan with real assets |
 | stage1_vulkan | live-assets | `example:tools/verify_gameplay.rs::stage1_vulkan` | covered | Stage 1 gameplay frame differs from title and is non-blank |
 | gl_zink_fallback | live-assets | `example:tools/verify_gameplay.rs::gl_zink_fallback` | covered | Title renders through OpenGL/Mesa Zink fallback |
-| menu_open | live-assets | — | uncovered | Opening the title submenu and difficulty/shot selection with scripted input not scripted yet |
+| menu_open | live-assets | `example:tools/verify_gameplay.rs::menu_open` | covered | Difficulty Select menu opened with scripted confirm input renders non-blank |
 | stage1_boss_and_spellcard | live-assets | — | uncovered | Full stage 1 boss fight and spellcard flow not scripted yet |
 | pause_and_retry | live-assets | — | uncovered | Pause menu and retry flow not scripted yet |
 | options_and_key_config | live-assets | — | uncovered | Options menu, configuration save and key remap flow not scripted yet |
