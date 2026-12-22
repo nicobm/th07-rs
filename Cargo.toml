@@ -24,6 +24,10 @@ path = "tools/check_anm.rs"
 name = "verify_gameplay"
 path = "tools/verify_gameplay.rs"
 
+[[bin]]
+name = "port-ledger"
+path = "tools/bin/port-ledger.rs"
+
 [[test]]
 name = "byte_exact"
 path = "tools/byte_exact.rs"

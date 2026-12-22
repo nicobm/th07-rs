@@ -43,6 +43,24 @@ No game data is included. Supply your own Japanese v1.00b copy:
 - Pure-Rust `oxisound-pulse` audio streaming 20 PCM tracks from `Thbgm.dat`.
 - `ab_glyph`, `flate2` pure-Rust backend, `png`, `jpeg-decoder`; no SDL or X11.
 
+## Translation Ledger
+
+The generated coverage and verification ledger is documented in
+[docs/TRANSLATION_LEDGER.md](docs/TRANSLATION_LEDGER.md). Percentages are
+computed by `cargo run --release --bin port-ledger` from the C++ function
+inventory snapshot and the Rust module ledger.
+
+<!-- PORT-LEDGER:START -->
+| Measure | Functions | Authored C++ bytes |
+| :--- | ---: | ---: |
+| C++ reference authored functions exact | 694 / 694 (100.00%) | 389,120 / 389,120 (100.00%) |
+| Rust implementation present (verified + ported + partial) | 694 / 694 (100.00%) | 389,120 / 389,120 (100.00%) |
+| Rust verified by module tests | 604 / 694 (87.03%) | 363,886 / 389,120 (93.52%) |
+| Rust ported (not unit-verified per module) | 48 / 694 (6.92%) | 16,112 / 389,120 (4.14%) |
+| Rust partial / approximate | 42 / 694 (6.05%) | 9,122 / 389,120 (2.34%) |
+| Excluded (debug-only C++ code) | 0 / 694 (0.00%) | 0 / 389,120 (0.00%) |
+<!-- PORT-LEDGER:END -->
+
 ## Thanks
 
 - [some100/th07](https://github.com/some100/th07) for the matching C++ decompilation.

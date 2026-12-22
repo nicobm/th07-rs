@@ -1,0 +1,73 @@
+# Agent instructions
+
+## Source of truth
+
+- C++ reference: `some100/th07` (`https://github.com/some100/th07`), the matching
+  C++ decompilation of Touhou 07 v1.00b. Full inventory CSV: `resources/csv/funcs.csv`.
+- This repository is a pure-Rust port of Touhou 07 (`東方妖々夢　～ Perfect Cherry Blossom.`).
+  Preserve `#![forbid(unsafe_code)]`, `#![deny(clippy::unwrap_used, clippy::panic)]`,
+  and the existing Wayland/Vulkan/GL + pure-Rust audio architecture.
+- Compare behavior directly against the C++ reference. Do not invent or “improve”
+  game behavior. Match existing architecture, naming and local style.
+- Add or update tests for pure logic, formats, replay, ECL, RNG, collisions and edge cases.
+- Avoid long visual-debug loops: locate concrete differences with the C++ source, logs
+  and unit tests first. Use screenshots only to verify rendering/UI when necessary.
+
+## Workflow
+
+- Read this file and inspect neighboring code before editing.
+- Make focused changes consistent with the local style and naming.
+- Run before committing:
+
+```bash
+cargo test
+cargo clippy --all-targets -- -D warnings
+cargo build --release
+cargo run --release --bin port-ledger -- --check
+```
+
+- If the C++ checkout is available, also validate the aggregated snapshot:
+
+```bash
+cargo run --release --bin port-ledger -- --reference /path/to/some100/th07 --check
+```
+
+- Commit in English with a summary and technical description. Do not push.
+
+## Translation ledger
+
+Ledger files:
+
+- `tools/port-ledger/ledger.tsv`: C++ module -> Rust target(s), status, notes.
+- `tools/port-ledger/cxx-authored.csv`: aggregated C++ game-function/byte-span snapshot.
+- `tools/bin/port-ledger.rs`: Rust generator and validator.
+- `docs/TRANSLATION_LEDGER.md`: methodology, TH07 reference-data limitations, generated table.
+- `README.md`: generated Translation Ledger summary section.
+
+Status values:
+
+- `verified`: implementation exists and at least one mapped Rust target contains tests
+  (`#[test]` or `#[cfg(test)]`).
+- `ported`: implementation exists and is wired, without meeting the `verified` rule.
+- `partial`: implementation exists with a known approximation or gap; explain it in notes.
+- `excluded`: debug/non-runtime C++ code intentionally omitted; target is `-`.
+
+Whenever a translation, refactor, test or parity change happens:
+
+1. Update the matching row(s) in `tools/port-ledger/ledger.tsv`.
+2. If C++ coverage changed, refresh `tools/port-ledger/cxx-authored.csv` from the
+   reference checkout (`resources/csv/funcs.csv`, `type == function`) using the same
+   module mapping rules as `tools/bin/port-ledger.rs`.
+3. Regenerate docs with `cargo run --release --bin port-ledger -- --write`.
+4. Verify with `cargo run --release --bin port-ledger -- --check` (and
+   `--reference /path/to/some100/th07` when available).
+5. Never hand-edit generated marker blocks:
+   `<!-- PORT-LEDGER:START -->` / `<!-- PORT-LEDGER:END -->` and
+   `<!-- TRANSLATION-LEDGER:START -->` / `<!-- TRANSLATION-LEDGER:END -->`.
+6. Do not inflate statuses. Coverage percentages measure translated C++ code, not proof
+   of full behavioral correctness.
+
+Note: unlike TH10, `some100/th07` does not publish `config/functions.csv`,
+`config/function-origins.csv` or `config/matches.csv`. The snapshot rows are derived from
+`resources/csv/funcs.csv` with owner-based modules and address-span byte approximations;
+see `docs/TRANSLATION_LEDGER.md` for the exact methodology and limitations.
