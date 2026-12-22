@@ -541,7 +541,25 @@ impl MidiOutput {
         result
     }
 
-    pub fn load_tracks(&mut self) {
+    /// `MidiPlayer::Load` (`midi.h`) alias.
+    pub fn load(&mut self, path: &str) -> ZunResult {
+        self.load_file(path)
+    }
+
+    /// `MidiPlayer::UnloadFile` (`midi.h`).
+    pub fn unload_file(&mut self, slot: i32) {
+        if let Ok(idx) = usize::try_from(slot) {
+            self.release_file_data(idx);
+        }
+    }
+
+    /// `MidiPlayer::FreeTracks` (`midi.h`).
+    pub fn free_tracks(&mut self) {
+        self.clear_tracks();
+    }
+
+    /// `MidiPlayer::Rewind` (`midi.h`): reset cursors and saved loop state.
+    pub fn rewind(&mut self) {
         self.fade_out_volume_multiplier = 1.0;
         self.fade_out_state = 0;
         self.fade_out_flag = false;
@@ -554,6 +572,35 @@ impl MidiOutput {
             track.track_length_other =
                 Self::skip_variable_length(&track.track_data, &mut track.cur_track_data_cursor);
         }
+    }
+
+    /// `MidiPlayer::FadeOut` (`midi.h`).
+    pub fn fade_out(&mut self, duration_ms: i32) -> ZunResult {
+        self.set_fade_out(duration_ms)
+    }
+
+    /// `MidiPlayer::Stop` (`midi.h`).
+    pub fn stop(&mut self) -> ZunResult {
+        self.stop_playback()
+    }
+
+    /// `MidiPlayer::SendVolume` (`midi.h`).
+    pub fn send_volume(&mut self, offset: i32) {
+        self.fade_out_set_volume(offset);
+    }
+
+    /// `MidiPlayer::Restart` (`midi.h`): stop, parse `slot` and play.
+    pub fn restart(&mut self, slot: i32) -> ZunResult {
+        let _ = self.stop_playback();
+        let parsed = self.parse_file(slot);
+        if parsed != ZunResult::ZunSuccess {
+            return parsed;
+        }
+        self.play()
+    }
+
+    pub fn load_tracks(&mut self) {
+        self.rewind();
     }
 
     pub fn play(&mut self) -> ZunResult {

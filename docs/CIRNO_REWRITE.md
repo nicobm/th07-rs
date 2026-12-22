@@ -9,7 +9,8 @@ clean-room matching decompilation
 
 - Sole C++ reference: `Cirno-Labs/th07` (GPL-3.0-only). Do not use other
   Touhou decompilations or ports as reference while rewriting.
-- Repository license: GPL-3.0-only, matching the reference.
+- Repository license: GPL-3.0-only (standard GPLv3 text in `LICENSE`, matching
+  Cirno-Labs/th07), copyright © 2026 Nicolás (nicobm) and th07-rs contributors.
 - Preserve the pure-Rust architecture: `#![forbid(unsafe_code)]`,
   `#![deny(clippy::unwrap_used, clippy::panic)]`, Wayland + Vulkan/GL,
   pure-Rust audio, and no non-Rust tooling.
