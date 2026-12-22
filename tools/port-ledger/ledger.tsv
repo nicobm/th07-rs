@@ -2,16 +2,16 @@ cxx_module	rust_targets	status	notes
 AnmManager	src/spriteengine.rs;src/spriteengine/parser.rs	verified	ANM VM execution, script opcodes, sprites/textures, 2D/3D transforms, rendering and VM group helpers
 AsciiManager	src/ascii.rs;src/ascii/pause_menu.rs;src/ascii/retry_menu.rs	verified	ASCII glyph/text queues, popups, pause and retry menus (PauseMenu/RetryMenu live in AsciiManager.cpp)
 BombData	src/bomb.rs	verified	Supernatural Border bomb calculations and draws for all six shot types
-BulletManager	src/bullet.rs;src/combat/mod.rs	verified	Bullet pools, enemy bullet commands/shooters, lasers, spawn/cancel/update/draw
-EclManager	src/enemyscript.rs;src/combat/mod.rs	verified	ECL VM: variables, interpolation, spellcard start/end, synchronous spawn cores and RunEcl instruction dispatch
+BulletManager	src/bullet.rs;src/enemy.rs	verified	Bullet pools, enemy bullet commands/shooters, lasers, spawn/cancel/update/draw
+EclManager	src/enemyscript.rs;src/enemy.rs	verified	ECL VM: variables, interpolation, spellcard start/end, synchronous spawn cores and RunEcl instruction dispatch
 EffectManager	src/effect.rs	verified	Effect pool, weather/particle init and update physics, effect drawing
 Ending	src/ending.rs;src/mainmenu/ending.rs	verified	Ending script parsing, epilogue/staff-roll screen and fade helpers
-EnemyEclInstr	src/combat/mod.rs	verified	24-entry EX instruction table (Alice, Youmu, Yuyuko, Prismriver and generic behaviors)
-EnemyManager	src/combat/mod.rs	verified	Enemy pool, synchronous SpawnEnemy/SpawnEnemyEx, despawn, ECL timeline, callbacks, collision and boss drawing
+EnemyEclInstr	src/enemy.rs	verified	24-entry EX instruction table (Alice, Youmu, Yuyuko, Prismriver and generic behaviors)
+EnemyManager	src/enemy.rs	verified	Enemy pool, synchronous SpawnEnemy/SpawnEnemyEx, despawn, ECL timeline, callbacks, collision and boss drawing
 GameManager	src/gamemanager.rs;src/app.rs;src/mainmenu/score_file.rs	verified	Stage/game session state, score/cherry/rank rules, integrity checks and run progression
 Global	src/core/global.rs;src/chain.rs;src/timer.rs;src/unsorted.rs;src/core/zun_math.rs;src/debugprint.rs;src/core/memory.rs;src/app/controller.rs;src/assets/mod.rs	verified	Chain, timer, controller/file-system globals, error log, RNG, math helpers and no-op debug print
 Gui	src/gui.rs;src/gui/dialogue.rs;src/gui/msg_parser.rs	verified	HUD, spellcard/boss gauges, dialogue VM (MSG) and dialogue rendering
-ItemManager	src/item.rs;src/gamemanager.rs;src/combat/mod.rs	verified	Item spawn, gravity, collection, cancel and draw
+ItemManager	src/item.rs;src/gamemanager.rs;src/enemy.rs	verified	Item spawn, gravity, collection, cancel and draw
 Main	src/bin/th07.rs;src/version.rs;build.rs;src/platform/mod.rs	verified	Win32 entry point, game window procedure and D3D8 presentation replaced by Wayland/winit + wgpu Vulkan/GL facade; CLI (including --version/-V/version with SemVer label and embedded git commit plus --help), input/key binding, window defaults, render-state defaults, vertex layout, ARGB decode, backend order and CSD font handling verified by Rust tests
 MainMenu	src/mainmenu.rs	verified	Title menu, difficulty/shot/practice/replay select, options and key config screens
 MidiOutput	src/midi.rs;src/audio/output.rs;src/sound.rs	verified	SMF parsing, per-track sequencing, running status, tempo/loops, fade-out and channel state verified by tests; Windows MIDI device replaced by pure-Rust software synth backend

@@ -1,11 +1,19 @@
-//! Touhou 07 combat engine: complete `.ecl` timeline & subroutine VM (jumps,
-//! conditionals, math/RNG, call stack, callbacks, spellcards, lasers), real
-//! `stg{N}enm.anm` enemy/boss sprites, real `etama.anm` bullet/item sprites,
-//! grazing, and Supernatural Border / bomb bullet cancellation.
+//! `Cirno-Labs/th07/src/enemy.cpp` / `enemy.h` plus the shared combat engine:
+//! complete `.ecl` timeline & subroutine VM (jumps, conditionals, math/RNG,
+//! call stack, callbacks, spellcards, lasers), real `stg{N}enm.anm`
+//! enemy/boss sprites, `etama.anm` bullet/item sprites, grazing, and
+//! Supernatural Border / bomb bullet cancellation. Legacy `crate::combat`
+//! paths re-export this module.
 
-pub mod bullet_manager;
-pub mod ecl_parser;
-pub mod item_manager;
+pub mod bullet_manager {
+    pub use crate::bullet::*;
+}
+pub mod ecl_parser {
+    pub use crate::enemyscript::*;
+}
+pub mod item_manager {
+    pub use crate::item::*;
+}
 
 use crate::anm::{global_anm, AnmManager, AnmVm};
 use crate::core::Rng;

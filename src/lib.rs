@@ -21,6 +21,7 @@ pub mod compat;
 pub mod core;
 pub mod debugprint;
 pub mod effect;
+pub mod enemy;
 pub mod ending;
 pub mod enemyscript;
 pub mod file;
