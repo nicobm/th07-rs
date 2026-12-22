@@ -239,6 +239,90 @@ pub fn draw_ascii_string(
     }
 }
 
+/// `AsciiText::strings[0x100]` queue capacity (`ascii.h`).
+pub const ASCII_STRING_CAPACITY: usize = 0x100;
+/// `struct AsciiString` (`ascii.h`): text queued by `AsciiText::AddString`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AsciiString {
+    pub text: String,
+    pub pos: [f32; 3],
+    pub color: u32,
+    pub scale_y: f32,
+    pub scale_x: f32,
+    /// Drawn with the second glyph set, in white.
+    pub highlight: i32,
+    /// Drawn inside the play area's viewport.
+    pub in_arena: i32,
+}
+
+/// Safe state mirroring `AsciiText`'s queued-string portion (`ascii.h`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AsciiText {
+    pub strings: Vec<AsciiString>,
+    pub color: u32,
+    pub scale_y: f32,
+    pub scale_x: f32,
+    pub in_arena: i32,
+    pub highlight: i32,
+    pub glyph_width: i32,
+}
+
+impl Default for AsciiText {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AsciiText {
+    /// `AsciiText::Initialize`: white, unit scale, glyph width 14.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            strings: Vec::new(),
+            color: 0xffff_ffff,
+            scale_y: 1.0,
+            scale_x: 1.0,
+            in_arena: 0,
+            highlight: 0,
+            glyph_width: 14,
+        }
+    }
+
+    /// `AsciiText::AddString` (`ascii.cpp`): copies the current style into
+    /// the next slot, up to `0x100` queued strings; highlight is only kept
+    /// when `g_App.HasFlag0Or8()`.
+    pub fn add_string(&mut self, pos: [f32; 3], text: &str, has_flag_0_or_8: bool) {
+        if self.strings.len() >= ASCII_STRING_CAPACITY {
+            return;
+        }
+        self.strings.push(AsciiString {
+            text: text.to_owned(),
+            pos,
+            color: self.color,
+            scale_y: self.scale_y,
+            scale_x: self.scale_x,
+            highlight: if has_flag_0_or_8 { self.highlight } else { 0 },
+            in_arena: self.in_arena,
+        });
+    }
+
+    /// `AsciiText::AddFormat` (`ascii.cpp`): formats and queues the string.
+    pub fn add_format(&mut self, pos: [f32; 3], text: &str, has_flag_0_or_8: bool) {
+        self.add_string(pos, text, has_flag_0_or_8);
+    }
+
+    pub fn set_color(&mut self, color: u32) {
+        self.color = color;
+    }
+
+    pub fn set_highlight(&mut self, highlight: i32) {
+        self.highlight = highlight;
+    }
+}
+
+/// `AsciiPopup` (`ascii.h`) alias for the popup state.
+pub type AsciiPopup = ScorePopup;
+
 /// Maximum number of floating score popups (`AsciiManager.cpp::MAX_POPUP1 + MAX_POPUP2`).
 pub const MAX_SCORE_POPUPS: usize = MAX_POPUP1 + MAX_POPUP2;
 
@@ -504,7 +588,10 @@ impl PopupManager {
 
 #[cfg(test)]
 mod tests {
-    use super::{PopupManager, ScorePopup, MAX_POPUP1, MAX_POPUP2, MAX_SCORE_POPUPS};
+    use super::{
+        AsciiText, PopupManager, ScorePopup, ASCII_STRING_CAPACITY, MAX_POPUP1, MAX_POPUP2,
+        MAX_SCORE_POPUPS,
+    };
 
     #[test]
     fn popup_lifecycle_and_digit_sprite_fade_frames() {
@@ -572,5 +659,30 @@ mod tests {
         assert_eq!(p.alpha_for_player(32.0, 0.0), 80); // 1024 -> 80
         assert_eq!(p.alpha_for_player(0.0, 40.0), 104); // (1600-1024)*128/3072+80
         assert_eq!(p.alpha_for_player(64.0 + 1.0, 0.0), 208); // > 4096
+    }
+
+    #[test]
+    fn ascii_text_add_string_copies_style_and_caps_queue() {
+        let mut text = AsciiText::new();
+        assert_eq!(text.glyph_width, 14);
+        text.set_color(0xff11_2233);
+        text.scale_x = 2.0;
+        text.scale_y = 0.5;
+        text.in_arena = 1;
+        text.set_highlight(1);
+        text.add_string([10.0, 20.0, 0.0], "hello", false);
+        assert_eq!(text.strings.len(), 1);
+        assert_eq!(text.strings[0].text, "hello");
+        assert_eq!(text.strings[0].color, 0xff11_2233);
+        assert_eq!(text.strings[0].scale_x, 2.0);
+        assert_eq!(text.strings[0].scale_y, 0.5);
+        assert_eq!(text.strings[0].in_arena, 1);
+        assert_eq!(text.strings[0].highlight, 0, "HasFlag0Or8 false clears highlight");
+        text.add_string([0.0; 3], "hi", true);
+        assert_eq!(text.strings[1].highlight, 1);
+        for i in 0..ASCII_STRING_CAPACITY {
+            text.add_format([i as f32, 0.0, 0.0], "x", true);
+        }
+        assert_eq!(text.strings.len(), ASCII_STRING_CAPACITY);
     }
 }
