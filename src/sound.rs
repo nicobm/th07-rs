@@ -1,6 +1,6 @@
-//! Touhou 07 sound & BGM playback backed by pure-Rust `oxisound-pulse`,
-//! reading `thbgm.fmt` + `Thbgm.dat` for lossless looping music and `se_*.wav`
-//! from `Th07.dat` for sound effects.
+//! `Cirno-Labs/th07/src/sound.cpp` / `sound.h`: sound effects and wave music,
+//! backed by pure-Rust `oxisound-pulse`, reading `thbgm.fmt` + `Thbgm.dat`
+//! for lossless looping music and `se_*.wav` from `Th07.dat` for effects.
 
 pub mod bgm;
 
@@ -10,6 +10,8 @@ use std::time::Instant;
 use crate::core::midi::MidiOutput;
 
 pub use bgm::{ThBgmFormat, THBGM_FMT_RECORD_SIZE};
+/// `BgmFormat` (`sound.h`): one `thbgm.fmt` record.
+pub type BgmFormat = bgm::ThBgmFormat;
 
 /// Canonical TH07 sound effect indices (`SoundIdx` in `SoundPlayer.hpp`).
 pub mod sfx {
@@ -375,6 +377,29 @@ impl SoundPlayer {
         self.current_track = None;
     }
 
+    /// `SoundPlayer::FindTrackIndex`: matches the path's basename against
+    /// `bgmFormat[].name`, falling back to entry 0.
+    #[must_use]
+    pub fn find_track_index(&self, path: &str) -> usize {
+        let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+        self.tracks
+            .iter()
+            .position(|track| track.name == name)
+            .unwrap_or(0)
+    }
+
+    /// `SoundPlayer::QueueSound`: queues `idx` for the next frame.
+    pub fn queue_sound(&self, idx: usize, _unused: i32) {
+        self.play_sfx(idx);
+    }
+
+    /// `SoundPlayer::PlayQueuedSounds`: flushes the sound-effect queue and
+    /// returns the first command type (0 when no SoundCommand is pending).
+    pub fn play_queued_sounds(&self) -> i32 {
+        self.process_sfx_queue();
+        0
+    }
+
     /// `SoundPlayer::PlaySoundByIdx` (`SoundPlayer.cpp:602-627`): queues one
     /// copy of an SFX index per frame, dropping duplicates and any request
     /// once the five-entry queue is full. `process_sfx_queue` plays the batch.
@@ -484,5 +509,46 @@ mod tests {
         assert!(!snd.bgm_enabled);
         snd.set_music_mode(1);
         assert_eq!(snd.normalize_for_test("bgm/th07_01.mid").as_deref(), Some("th07_01.wav"));
+    }
+
+    #[test]
+    fn find_track_index_and_queue_aliases_match_sound_cpp() {
+        let mut snd = SoundPlayer::new();
+        snd.tracks = vec![
+            ThBgmFormat {
+                name: "th07_01.wav".to_owned(),
+                start_offset: 0,
+                preload_alloc_size: 0,
+                intro_length: 0,
+                total_length: 0,
+                format_tag: 1,
+                channels: 2,
+                sample_rate: 44_100,
+                avg_bytes_per_sec: 0,
+                block_align: 4,
+                bits_per_sample: 16,
+            },
+            ThBgmFormat {
+                name: "th07_02.wav".to_owned(),
+                start_offset: 0,
+                preload_alloc_size: 0,
+                intro_length: 0,
+                total_length: 0,
+                format_tag: 1,
+                channels: 2,
+                sample_rate: 44_100,
+                avg_bytes_per_sec: 0,
+                block_align: 4,
+                bits_per_sample: 16,
+            },
+        ];
+        assert_eq!(snd.find_track_index("bgm/th07_02.wav"), 1);
+        assert_eq!(snd.find_track_index("bgm/th07_02.mid"), 0);
+        assert_eq!(snd.find_track_index("th07_01.wav"), 0);
+        assert_eq!(snd.find_track_index("bgm/missing.wav"), 0);
+        snd.queue_sound(1, 0);
+        assert_eq!(snd.sfx_queue.borrow()[0], Some(1));
+        assert_eq!(snd.play_queued_sounds(), 0);
+        assert_eq!(*snd.sfx_queue.borrow(), [None; SFX_QUEUE_CAPACITY]);
     }
 }

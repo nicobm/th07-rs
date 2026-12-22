@@ -1,4 +1,5 @@
-//! Touhou 07 replay system (`T7RP` format + recording/playback).
+//! `Cirno-Labs/th07/src/replay.cpp` replay system (`T7RP` format + recording/playback).
+//! Submodules split out the on-disk format and live controller.
 
 pub mod controller;
 pub mod file_format;

@@ -39,19 +39,19 @@ clean-room matching decompilation
 | `src/enemy.cpp`, `src/enemy.h`, `src/enemyscript.cpp`, `src/enemyscript.h` | `src/combat/mod.rs`, `src/combat/ecl_parser.rs` | pending |
 | `src/bullet.cpp`, `src/bullet.h` | `src/combat/bullet_manager.rs`, `src/player/shots.rs` | pending |
 | `src/item.cpp`, `src/item.h` | `src/item.rs`, `src/combat/mod.rs`, `src/game/mod.rs` | item tables, ring spawn, collect/convert/recycle and PoC rules aligned; legacy `combat::item_manager` shim kept |
-| `src/player.cpp`, `src/player.h` | `src/player/mod.rs`, `src/player/shots.rs`, `src/player/sht_parser.rs` | pending |
+| `src/player.cpp`, `src/player.h` | `src/player.rs`, `src/player/shots.rs`, `src/player/sht_parser.rs` | moved to top-level player module; movement/shots/bombs/collision tests retained |
 | `src/bomb.cpp` | `src/player/bomb_data.rs` | pending |
 | `src/screeneffect.cpp`, `src/screeneffect.h` | `src/screeneffect.rs` | ported types 0-4 order/callbacks; `effect` shim kept |
 | `src/effect.cpp`, `src/effect.h` | `src/effect.rs` | moved to top-level and aligned SpawnEffect/SpawnEffectWithVelocity/SpawnReservedEffect/OnUpdate/OnDraw/Added/Deleted names; tests retained |
 | `src/stage.cpp`, `src/stage.h` | `src/stage.rs`, `src/stage/std_parser.rs` | moved to top-level; HermiteInterpolate named/aligned, stage VM/camera/fog/draw tests retained; legacy `player::stage`/`player::std_parser` re-export shims |
 | `src/gamemanager.cpp`, `src/gamemanager.h` | `src/game/mod.rs`, `src/system/mod.rs`, `src/replay/controller.rs` | pending |
-| `src/replay.cpp`, `src/replay.h`, `src/replay_globals.cpp` | `src/replay/file_format.rs`, `src/replay/controller.rs` | pending |
+| `src/replay.cpp`, `src/replay.h`, `src/replay_globals.cpp` | `src/replay.rs`, `src/replay/file_format.rs`, `src/replay/controller.rs` | moved to top-level replay module; format/controller tests retained |
 | `src/gui.cpp`, `src/gui.h` | `src/ui/mod.rs`, `src/ui/dialogue.rs`, `src/ui/msg_parser.rs` | pending |
 | `src/ascii.cpp`, `src/ascii.h` | `src/ui/ascii_manager.rs`, `src/ui/pause_menu.rs`, `src/ui/retry_menu.rs` | pending |
 | `src/musicscreen.cpp`, `src/musicscreen.h` | `src/musicscreen.rs` | parser, Added/Deleted callbacks, UpdateIntro/UpdateList and OnUpdate state aligned; legacy `screens::music_room` shim kept |
 | `src/mainmenu.cpp`, `src/mainmenu.h`, `src/resultscreen.cpp`, `src/resultscreen.h` | `src/screens/*` | pending |
 | `src/ending.cpp`, `src/ending.h` | `src/ending.rs`, `src/screens/ending.rs` | `.end` parser, exact `data/end*.end` tables, fade curves and `@F`->`@R` fallthrough aligned; legacy `screens::end_script` shim kept; UI screen reuses them |
-| `src/sound.cpp`, `src/sound.h`, `src/dsutil.cpp`, `src/dsutil.h`, `src/midi.cpp`, `src/midi.h` | `src/sound/*`, `src/audio/*`, `src/core/midi.rs` | pending |
+| `src/sound.cpp`, `src/sound.h`, `src/dsutil.cpp`, `src/dsutil.h`, `src/midi.cpp`, `src/midi.h` | `src/sound.rs`, `src/sound/bgm.rs`, `src/audio/*`, `src/core/midi.rs` | sound moved to top-level with `BgmFormat`/`FindTrackIndex`/`QueueSound`/`PlayQueuedSounds` names; DSound/MIDI backends reused, remaining helpers pending |
 | `src/app.h`, `src/input_globals.cpp`, `src/renderer_globals.cpp`, `src/debugprint.cpp`, `src/common.h` | `src/system/mod.rs`, `src/platform/mod.rs`, `src/core/*` | pending |
 
 ## Cutover checklist

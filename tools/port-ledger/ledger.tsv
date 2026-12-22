@@ -14,13 +14,13 @@ Gui	src/ui/mod.rs;src/ui/dialogue.rs;src/ui/msg_parser.rs	verified	HUD, spellcar
 ItemManager	src/item.rs;src/game/mod.rs;src/combat/mod.rs	verified	Item spawn, gravity, collection, cancel and draw
 Main	src/bin/th07.rs;src/version.rs;build.rs;src/platform/mod.rs	verified	Win32 entry point, game window procedure and D3D8 presentation replaced by Wayland/winit + wgpu Vulkan/GL facade; CLI (including --version/-V/version with SemVer label and embedded git commit plus --help), input/key binding, window defaults, render-state defaults, vertex layout, ARGB decode, backend order and CSD font handling verified by Rust tests
 MainMenu	src/screens/mod.rs	verified	Title menu, difficulty/shot/practice/replay select, options and key config screens
-MidiOutput	src/core/midi.rs;src/audio/output.rs;src/sound/mod.rs	verified	SMF parsing, per-track sequencing, running status, tempo/loops, fade-out and channel state verified by tests; Windows MIDI device replaced by pure-Rust software synth backend
+MidiOutput	src/core/midi.rs;src/audio/output.rs;src/sound.rs	verified	SMF parsing, per-track sequencing, running status, tempo/loops, fade-out and channel state verified by tests; Windows MIDI device replaced by pure-Rust software synth backend
 MusicRoom	src/musicscreen.rs;src/screens/mod.rs	verified	Music Room track title/comment parsing, CJK title/comment textures and menu interaction
-Player	src/player/mod.rs;src/player/shots.rs;src/player/sht_parser.rs	verified	Player movement, options, shooting/ShtData, collisions, death/respawn, bombs and Border state
+Player	src/player.rs;src/player/shots.rs;src/player/sht_parser.rs	verified	Player movement, options, shooting/ShtData, collisions, death/respawn, bombs and Border state
 ReplayManager	src/replay/controller.rs;src/replay/file_format.rs	verified	Replay recording/playback control, RNG sync and T7RP save/validation
 ResultScreen	src/screens/result_screen.rs;src/screens/score_file.rs	verified	Result screen input/drawing, score.dat encryption/checksum and high-score persistence
 ScreenEffect	src/screeneffect.rs;src/effect.rs	verified	Fade, pulse, fullscreen/playfield colors and screen-shake effects
-SoundPlayer	src/sound/mod.rs;src/sound/bgm.rs;src/audio/output.rs	verified	Sound effect queue, BGM track lookup/preload and playback control over oxisound-pulse
+SoundPlayer	src/sound.rs;src/sound/bgm.rs;src/audio/output.rs	verified	Sound effect queue, BGM track lookup/preload and playback control over oxisound-pulse
 Stage	src/stage.rs;src/stage/std_parser.rs	verified	Stage std/background script VM, camera/fog interpolation, object update and 3D stage drawing
 Supervisor	src/system/mod.rs	verified	Supervisor state machine, timing/config/audio orchestration, FPS counter and main loop
 TextHelper	src/ui/text_helper.rs;src/ui/dialogue.rs;src/ui/ascii_manager.rs	verified	Win32 GDI TextOut is replaced by a pure-Rust ab_glyph rasterizer writing into TextHelper DIB buffers; format table, fallback allocation, pixel formats, alpha inversion, scratch surface copy and the 2x supersampled RenderTextToTextureBold pipeline are implemented and tested

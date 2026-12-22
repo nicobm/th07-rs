@@ -163,7 +163,7 @@ them.
 | All required scenarios | 36 | 36 | 100.00% |
 | Engineering guardrails | 3 | 3 | 100.00% |
 
-Detected Rust `#[test]` functions: 388.
+Detected Rust `#[test]` functions: 389.
 
 ### Engineering guardrails
 
@@ -215,7 +215,7 @@ Guardrails passing: 3 / 3 (100.00%).
 | text_helper_pipeline | headless | `test:src/ui/text_helper.rs::render_text_to_texture_pipeline_clips_to_dest_rect_and_honors_x_pos` | covered | DIB glyph rasterization through alpha inversion and texture blit |
 | anm_vm | headless | `test:src/anm/mod.rs::anm_jump_uses_the_byte_offset_and_time` | covered | ANM bytecode interpreter execution and timing |
 | ecl_vm | headless | `test:src/combat/mod.rs::move_pos_time_reaches_the_target_with_easing` | covered | ECL interpolation and movement instruction execution |
-| player_collision | headless | `test:src/player/mod.rs::player_collision_boxes_match_sht_header_and_cpp_rules` | covered | Player hitbox, graze and item collection checks |
+| player_collision | headless | `test:src/player.rs::player_collision_boxes_match_sht_header_and_cpp_rules` | covered | Player hitbox, graze and item collection checks |
 | stage_script | headless | `test:src/stage.rs::jump_uses_instruction_index_and_time` | covered | STD stage-script VM and camera jump timing |
 | music_room_parser | headless | `test:src/musicscreen.rs::parses_multiple_tracks_and_comment_lines` | covered | Music room track/comment parser |
 | ending_fades | headless | `test:src/ending.rs::fade_overlay_matches_ending_cpp_bounds` | covered | Ending fade timing and overlay bounds |

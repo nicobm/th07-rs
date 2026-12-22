@@ -1,5 +1,6 @@
-//! Touhou 07 `Player` (Reimu, Marisa, Sakuya with real `player00/01/02.anm`
-//! & `etama.anm` sprites) and 3D `Stage` (`.std` background).
+//! `Cirno-Labs/th07/src/player.cpp` / `player.h`: Reimu, Marisa and Sakuya
+//! with real `player00/01/02.anm` & `etama.anm` sprites, shots and bombs.
+//! The 3D `Stage` (`.std` background) lives in top-level `src/stage.rs`.
 
 pub mod bomb_data;
 pub mod shots;
