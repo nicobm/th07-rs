@@ -109,3 +109,10 @@ cargo run --release --bin verify-ledger -- --check
 
 Also run `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo build --release`
 and, when local TH07 assets are available, `cargo run --example verify_gameplay -- /path/to/assets`.
+
+Automated gameplay verification uses `TH07_HEADLESS=1`, `TH07_FAST_FRAMES=1` and
+`TH07_FAST_BOOT=1` (set by `tools/verify_gameplay.rs`) so the Wayland toplevel stays hidden
+and 60 Hz logic fast-forwards without swapchain presentation except at capture frames.
+These hooks are only for the automated harness: never set them for human play, manual
+debugging or interactive playtests. Normal runs without these variables keep the visible
+fullscreen Wayland window.

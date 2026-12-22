@@ -88,6 +88,26 @@ without assets. `verify_gameplay` runs the live captures with
 `TH07_NO_AUDIO=1`, so live audio output is listed separately as an uncovered
 scenario.
 
+### Headless verification harness
+
+For automated `verify_gameplay` runs only, the harness sets
+`TH07_HEADLESS=1`, `TH07_FAST_FRAMES=1`, `TH07_FAST_BOOT=1` and
+`TH07_NO_AUDIO=1`:
+
+- `TH07_HEADLESS=1` creates the Wayland toplevel with `.with_visible(false)` and
+  without fullscreen mapping, so captures do not cover the desktop.
+- `TH07_FAST_FRAMES=1` advances game logic at 60 Hz ticks without wall-clock
+  frame sleeping; non-capture frames skip swapchain acquisition/presentation,
+  and the capture frame renders offscreen with the selected Vulkan or GL
+  backend before dumping the PNG.
+- `TH07_FAST_BOOT=1` is reserved for harness fast startup; `TH07_NO_AUDIO=1`
+  disables live audio for deterministic captures.
+
+Do **not** set these variables for human play, visual debugging or interactive
+playtests: normal runs leave them unset and keep the visible fullscreen Wayland
+window. These modes are exclusively for the scripted captures and assertions in
+`tools/verify_gameplay.rs`.
+
 `--check` validates evidence references and table freshness, not that the
 referenced tests currently pass or that live captures match a visual target.
 When a test or gameplay case is added, renamed or removed, update the matching

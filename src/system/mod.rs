@@ -1308,6 +1308,8 @@ pub fn run_game_loop() -> Result<(), String> {
     // counts, which is the quickest way to tell a deadlock (frame stops
     // advancing) from a slow frame (frame advances, fps collapses).
     let trace = std::env::var_os("TH07_TRACE_FRAMES").is_some();
+    let skip_frame_sleep = std::env::var_os("TH07_FAST_FRAMES").is_some()
+        || std::env::var_os("TH07_EXIT_AFTER_FRAMES").is_some();
 
     let frame_dur = Duration::from_nanos(16_666_667);
     let mut fps_timer = Instant::now();
@@ -1355,9 +1357,11 @@ pub fn run_game_loop() -> Result<(), String> {
             fps_timer = Instant::now();
         }
 
-        let spent = start.elapsed();
-        if spent < frame_dur {
-            std::thread::sleep(frame_dur - spent);
+        if !skip_frame_sleep {
+            let spent = start.elapsed();
+            if spent < frame_dur {
+                std::thread::sleep(frame_dur - spent);
+            }
         }
     }
 

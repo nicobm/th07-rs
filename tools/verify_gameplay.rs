@@ -1,8 +1,14 @@
-//! End-to-end live Wayland + Vulkan/GL verifier for `th07`.
+//! End-to-end headless Wayland + Vulkan/GL verifier for `th07`.
 //!
 //! Launches the compiled `th07` binary against real Touhou 07 assets, drives
 //! scripted inputs from the Title Screen into Stage 1 gameplay, dumps PNG
 //! frames via `TH07_DUMP_FRAME`, and verifies rich non-blank rendering.
+//!
+//! Automated harness environment (never set for human play/debug sessions):
+//! `TH07_HEADLESS=1` hides the Wayland toplevel without fullscreen mapping,
+//! `TH07_FAST_FRAMES=1` advances 60 Hz logic without wall-clock sleep and
+//! skips swapchain presentation except for an offscreen capture at
+//! `TH07_DUMP_AT_FRAME`, and `TH07_NO_AUDIO=1` disables live audio output.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -70,6 +76,55 @@ fn inspect_png(path: &Path) -> Result<(u32, u32, usize), String> {
     Ok((info.width, info.height, unique.len()))
 }
 
+#[allow(clippy::too_many_arguments)]
+fn run_capture_env(
+    bin: &Path,
+    assets_dir: &Path,
+    out_png: &Path,
+    dump_frame: u32,
+    exit_frame: u32,
+    script: &str,
+    backend: Option<&str>,
+    extra_env: &[(&str, Option<&str>)],
+) -> Result<(u32, u32, usize), String> {
+    let _ = std::fs::remove_file(out_png);
+    let mut cmd = Command::new(bin);
+    cmd.arg("--assets")
+        .arg(assets_dir)
+        .env("TH07_HEADLESS", "1")
+        .env("TH07_FAST_FRAMES", "1")
+        .env("TH07_FAST_BOOT", "1")
+        .env("TH07_NO_AUDIO", "1")
+        .env("TH07_DUMP_FRAME", out_png)
+        .env("TH07_DUMP_AT_FRAME", dump_frame.to_string())
+        .env("TH07_EXIT_AFTER_FRAMES", exit_frame.to_string())
+        .env_remove("TH07_SCRIPT_KEYS")
+        .env_remove("TH07_BACKEND");
+    if !script.is_empty() {
+        cmd.env("TH07_SCRIPT_KEYS", script);
+    }
+    if let Some(b) = backend {
+        cmd.env("TH07_BACKEND", b);
+    }
+    for (key, value) in extra_env {
+        match value {
+            Some(value) => {
+                cmd.env(key, value);
+            }
+            None => {
+                cmd.env_remove(key);
+            }
+        }
+    }
+    let status = cmd
+        .status()
+        .map_err(|e| format!("spawn {}: {e}", bin.display()))?;
+    if !status.success() {
+        return Err(format!("th07 exited with {status}"));
+    }
+    inspect_png(out_png)
+}
+
 fn run_capture(
     bin: &Path,
     assets_dir: &Path,
@@ -79,27 +134,16 @@ fn run_capture(
     script: &str,
     backend: Option<&str>,
 ) -> Result<(u32, u32, usize), String> {
-    let _ = std::fs::remove_file(out_png);
-    let mut cmd = Command::new(bin);
-    cmd.arg("--assets")
-        .arg(assets_dir)
-        .env("TH07_NO_AUDIO", "1")
-        .env("TH07_DUMP_FRAME", out_png)
-        .env("TH07_DUMP_AT_FRAME", dump_frame.to_string())
-        .env("TH07_EXIT_AFTER_FRAMES", exit_frame.to_string());
-    if !script.is_empty() {
-        cmd.env("TH07_SCRIPT_KEYS", script);
-    }
-    if let Some(b) = backend {
-        cmd.env("TH07_BACKEND", b);
-    }
-    let status = cmd
-        .status()
-        .map_err(|e| format!("spawn {}: {e}", bin.display()))?;
-    if !status.success() {
-        return Err(format!("th07 exited with {status}"));
-    }
-    inspect_png(out_png)
+    run_capture_env(
+        bin,
+        assets_dir,
+        out_png,
+        dump_frame,
+        exit_frame,
+        script,
+        backend,
+        &[],
+    )
 }
 
 fn png_digest(path: &Path) -> Result<u64, String> {
