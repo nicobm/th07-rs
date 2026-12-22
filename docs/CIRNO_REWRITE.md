@@ -29,7 +29,9 @@ clean-room matching decompilation
 | Cirno-Labs C++ source(s) | Rust target(s) | Rewrite status |
 | :--- | :--- | :--- |
 | `src/lzss.cpp`, `src/lzss.h` | `src/lzss.rs` | ported from Cirno-Labs exact tree codec |
-| `src/archive.cpp`, `src/archive.h`, `src/file.cpp`, `src/file_globals.cpp`, `src/filemodes.cpp` | `src/archive.rs`, `src/assets/mod.rs`, `src/installer/mod.rs` | archive reader/order aligned; Linux file backend reused |
+| `src/archive.cpp`, `src/archive.h` | `src/archive.rs` | archive reader/order aligned |
+| `src/file.cpp`, `src/file_globals.cpp`, `src/filemodes.cpp` | `src/file.rs`, `src/assets/mod.rs`, `src/installer/mod.rs` | safe Rust File API ported; asset discovery/installer backend reused |
+| `src/debugprint.cpp` | `src/debugprint.rs` | ported (`DebugPrint` no-op in release); legacy `core::debug_print` shim kept |
 | `src/timer.h`, `src/unsorted437903.cpp` (`Timer::Add/Sub`), `src/unsorted.h` (`Tick`), `src/ascii.cpp` (`NextTick`) | `src/timer.rs` | ported from Cirno-Labs Timer + App::TickTimer |
 | `src/chain.cpp`, `src/chain.h` | `src/chain.rs` | semantics aligned (restart count reset, calc/draw added-callback quirk); legacy layout retained |
 | `src/unsorted.cpp`, `src/unsorted*.cpp` (math/globals/helpers, `Rng`) | `src/unsorted.rs`, `src/core/*`, `src/compat/*` | RNG + `AddNormalizeAngle`/`Rotate2D` aligned with Cirno-Labs; remaining platform helpers pending |

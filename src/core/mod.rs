@@ -2,7 +2,6 @@
 
 pub mod build_version;
 pub mod chain_priorities;
-pub mod debug_print;
 pub mod global;
 pub mod memory;
 pub mod midi;
@@ -14,11 +13,13 @@ pub use crate::chain;
 pub use crate::chain::*;
 pub use crate::timer;
 pub use crate::timer::*;
+pub use crate::debugprint;
+pub use crate::debugprint as debug_print;
+pub use crate::debugprint::*;
 pub use crate::unsorted as rng;
 pub use crate::unsorted::*;
 pub use build_version::*;
 pub use chain_priorities::*;
-pub use debug_print::*;
 pub use global::*;
 pub use memory::*;
 pub use midi::*;

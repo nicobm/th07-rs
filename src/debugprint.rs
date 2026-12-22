@@ -1,4 +1,5 @@
-//! `DebugPrint.hpp` — no-op in release builds, like the original.
+//! `Cirno-Labs/th07/src/debugprint.cpp` — no-op in release builds, like the
+//! original.
 
 /// Mirrors `DebugPrint(fmt, ...)`; only emits output in debug builds.
 pub fn debug_print(args: std::fmt::Arguments<'_>) {
@@ -11,6 +12,6 @@ pub fn debug_print(args: std::fmt::Arguments<'_>) {
 #[macro_export]
 macro_rules! debug_print {
     ($($arg:tt)*) => {
-        $crate::core::debug_print::debug_print(format_args!($($arg)*))
+        $crate::debugprint::debug_print(format_args!($($arg)*))
     };
 }
