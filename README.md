@@ -38,6 +38,7 @@ No game data is included. Supply your own Japanese v1.00b copy:
 
 ## Technologies
 
+- 100% Rust: application code, tests, tools, generators and validators are all written in Rust; no Python, shell-script or other-language tooling.
 - Rust 2024, `#![forbid(unsafe_code)]`, no `unwrap`/`panic` lint violations.
 - `winit` (Wayland-only) with CJK Adwaita CSD titles; `wgpu` (Vulkan, OpenGL fallback).
 - Pure-Rust `oxisound-pulse` audio streaming 20 PCM tracks from `Thbgm.dat`.
@@ -69,7 +70,7 @@ inventory snapshot and the Rust module ledger.
 
 ## Contributing
 
-Questions and pull requests are welcome in [GitHub Issues](https://github.com/nicobm/th07-rs/issues). Keep the crate 100% safe Rust and do not add copyrighted game data.
+Questions and pull requests are welcome in [GitHub Issues](https://github.com/nicobm/th07-rs/issues). Keep the crate 100% safe Rust — all code and tooling in the repository must be Rust, with no Python, shell scripts or other languages — and do not add copyrighted game data.
 
 ## License
 
