@@ -1,0 +1,153 @@
+//! `Cirno-Labs/th07/src/bullet.cpp` / `bullet.h`: bullet lookup tables,
+//! type infos and hitbox classification rules.
+
+/// Official `g_BulletColorsArray[28]` (`BulletManager.cpp:74-79`).
+pub const BULLET_COLORS_ARRAY: [u32; 28] = [
+    0xFF00_0000, 0xFF30_3030, 0xFF60_6060, 0xFF50_0000, 0xFF90_0000, 0xFFFF_2020, 0xFF40_0040,
+    0xFF80_0080, 0xFFFF_30FF, 0xFF00_0050, 0xFF00_0090, 0xFF20_20FF, 0xFF20_3060, 0xFF30_4090,
+    0xFF30_80FF, 0xFF00_5000, 0xFF00_9000, 0xFF20_FF20, 0xFF20_6000, 0xFF40_9010, 0xFF80_FF20,
+    0xFF50_5000, 0xFF90_9000, 0xFFFF_FF20, 0xFF60_3000, 0xFF90_4010, 0xFFF0_8020, 0xFFFF_FFFF,
+];
+
+/// Official `g_DefaultBulletColors[28]` (`BulletManager.cpp:82-87`).
+pub const DEFAULT_BULLET_COLORS: [u32; 28] = [
+    0xFFF0_F0F0,
+    0xFFF0_F0F0,
+    0xFFFF_FFFF,
+    0xFFFF_E0E0,
+    0xFFFF_E0E0,
+    0xFFFF_E0E0,
+    0xFFFF_E0FF,
+    0xFFFF_E0FF,
+    0xFFFF_E0FF,
+    0xFFE0_E0FF,
+    0xFFE0_E0FF,
+    0xFFE0_E0FF,
+    0xFFE0_FFFF,
+    0xFFE0_FFFF,
+    0xFFE0_FFFF,
+    0xFFE0_FFE0,
+    0xFFE0_FFE0,
+    0xFFE0_FFE0,
+    0xFFE0_FFE0,
+    0xFFE0_FFE0,
+    0xFFE0_FFE0,
+    0xFFFF_FFE0,
+    0xFFFF_FFE0,
+    0xFFFF_FFE0,
+    0xFFFF_E0E0,
+    0xFFFF_E0E0,
+    0xFFFF_E0E0,
+    0xFFFF_FFFF,
+];
+
+/// Official `g_BulletSpriteOffset16Px[16]` (`BulletManager.cpp:93-94`).
+pub const BULLET_SPRITE_OFFSET_16PX: [i32; 16] = [0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 4, 4, 4, 0];
+
+/// Official `g_BulletSpriteOffset32Px[8]` (`BulletManager.cpp:97`).
+pub const BULLET_SPRITE_OFFSET_32PX: [i32; 8] = [0, 1, 1, 2, 2, 3, 4, 0];
+
+/// Bullet type IDs matching `g_BulletTypeInfos[11]` (`BulletManager.cpp:15-71`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum BulletTypeId {
+    Pellet = 0,
+    RingBall = 1,
+    Rice = 2,
+    Ball = 3,
+    Kunai = 4,
+    Shard = 5,
+    Arrowhead = 6,
+    BigBall = 7,
+    Butterfly = 8,
+    Knife = 9,
+    Bubble = 10,
+}
+
+impl BulletTypeId {
+    #[must_use]
+    pub const fn from_u8(id: u8) -> Self {
+        match id {
+            0 => Self::Pellet,
+            1 => Self::RingBall,
+            2 => Self::Rice,
+            3 => Self::Ball,
+            4 => Self::Kunai,
+            5 => Self::Shard,
+            6 => Self::Arrowhead,
+            7 => Self::BigBall,
+            8 => Self::Butterfly,
+            9 => Self::Knife,
+            _ => Self::Bubble,
+        }
+    }
+}
+
+/// Computes `(graze_half_size, collision_type)` matching
+/// `BulletManager.cpp:1399-1463`.
+#[must_use]
+pub fn bullet_hitbox_and_collision(bullet_type: BulletTypeId, sprite_height_px: f32) -> (f32, u8) {
+    if sprite_height_px <= 8.0 {
+        (4.0, 5)
+    } else if sprite_height_px <= 16.0 {
+        match bullet_type {
+            BulletTypeId::Rice
+            | BulletTypeId::Kunai
+            | BulletTypeId::Arrowhead
+            | BulletTypeId::Shard => (4.0, 4),
+            _ => (6.0, 3),
+        }
+    } else if sprite_height_px <= 32.0 {
+        match bullet_type {
+            BulletTypeId::Butterfly => (5.0, 1),
+            BulletTypeId::Knife => (8.0, 2),
+            _ => (10.0, 2),
+        }
+    } else {
+        (24.0, 0)
+    }
+}
+
+/// Returns the bullet color from `g_BulletColorsArray` for a color index (`0..=27`).
+#[must_use]
+pub fn bullet_color(color_idx: usize) -> u32 {
+    BULLET_COLORS_ARRAY[color_idx.min(BULLET_COLORS_ARRAY.len() - 1)]
+}
+
+/// Returns the default bullet sprite tint for a color index (`0..=27`).
+#[must_use]
+pub fn default_bullet_color(color_idx: usize) -> u32 {
+    DEFAULT_BULLET_COLORS[color_idx.min(DEFAULT_BULLET_COLORS.len() - 1)]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bullet_hitbox_rules_match_bullet_manager_cpp() {
+        assert_eq!(bullet_hitbox_and_collision(BulletTypeId::Pellet, 8.0), (4.0, 5));
+        assert_eq!(bullet_hitbox_and_collision(BulletTypeId::Rice, 16.0), (4.0, 4));
+        assert_eq!(bullet_hitbox_and_collision(BulletTypeId::Kunai, 16.0), (4.0, 4));
+        assert_eq!(bullet_hitbox_and_collision(BulletTypeId::Arrowhead, 16.0), (4.0, 4));
+        assert_eq!(bullet_hitbox_and_collision(BulletTypeId::Shard, 16.0), (4.0, 4));
+        assert_eq!(bullet_hitbox_and_collision(BulletTypeId::Ball, 16.0), (6.0, 3));
+        assert_eq!(bullet_hitbox_and_collision(BulletTypeId::Butterfly, 32.0), (5.0, 1));
+        assert_eq!(bullet_hitbox_and_collision(BulletTypeId::Knife, 32.0), (8.0, 2));
+        assert_eq!(bullet_hitbox_and_collision(BulletTypeId::BigBall, 32.0), (10.0, 2));
+        assert_eq!(bullet_hitbox_and_collision(BulletTypeId::Bubble, 64.0), (24.0, 0));
+    }
+
+    #[test]
+    fn color_and_sprite_offset_tables_have_official_lengths() {
+        assert_eq!(BULLET_COLORS_ARRAY.len(), 28);
+        assert_eq!(bullet_color(0), 0xFF00_0000);
+        assert_eq!(bullet_color(5), 0xFFFF_2020);
+        assert_eq!(bullet_color(99), 0xFFFF_FFFF);
+        assert_eq!(DEFAULT_BULLET_COLORS.len(), 28);
+        assert_eq!(default_bullet_color(0), 0xFFF0_F0F0);
+        assert_eq!(default_bullet_color(99), 0xFFFF_FFFF);
+        assert_eq!(BULLET_SPRITE_OFFSET_16PX[15], 0);
+        assert_eq!(BULLET_SPRITE_OFFSET_32PX[6], 4);
+    }
+}

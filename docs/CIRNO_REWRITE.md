@@ -36,8 +36,8 @@ clean-room matching decompilation
 | `src/chain.cpp`, `src/chain.h` | `src/chain.rs` | semantics aligned (restart count reset, calc/draw added-callback quirk); legacy layout retained |
 | `src/unsorted.cpp`, `src/unsorted*.cpp` (math/globals/helpers, `Rng`, `Log`, input/file helpers) | `src/unsorted.rs`, `src/core/*`, `src/compat/*` | RNG, `AddNormalizeAngle`/`Rotate2D`, `Log`, input bit helpers and file helpers aligned with Cirno-Labs; platform backends reused |
 | `src/spriteengine.cpp`, `src/sprite.h` | `src/spriteengine.rs`, `src/spriteengine/parser.rs` | moved to top-level with `SpriteEngine`/`Sprite` aliases; ANM parser/VM tests retained; legacy `crate::anm` shim kept |
-| `src/enemy.cpp`, `src/enemy.h`, `src/enemyscript.cpp`, `src/enemyscript.h` | `src/combat/mod.rs`, `src/combat/ecl_parser.rs` | pending |
-| `src/bullet.cpp`, `src/bullet.h` | `src/combat/bullet_manager.rs`, `src/player/shots.rs` | pending |
+| `src/enemy.cpp`, `src/enemy.h`, `src/enemyscript.cpp`, `src/enemyscript.h` | `src/combat/mod.rs`, `src/enemyscript.rs` | ECL parser/timeline structures moved to top-level enemyscript; enemy VM/behaviors remain in combat until split; legacy `combat::ecl_parser` shim kept |
+| `src/bullet.cpp`, `src/bullet.h` | `src/bullet.rs`, `src/combat/mod.rs`, `src/player/shots.rs` | bullet tables/types moved to top-level bullet; bullet pool/update remains in combat; legacy `combat::bullet_manager` shim kept |
 | `src/item.cpp`, `src/item.h` | `src/item.rs`, `src/combat/mod.rs`, `src/gamemanager.rs` | item tables, ring spawn, collect/convert/recycle and PoC rules aligned; legacy `combat::item_manager` shim kept |
 | `src/player.cpp`, `src/player.h` | `src/player.rs`, `src/player/shots.rs`, `src/player/sht_parser.rs` | moved to top-level player module; movement/shots/bombs/collision tests retained |
 | `src/bomb.cpp` | `src/bomb.rs` | moved to top-level; all six shot bombs/focus effects retained; legacy `player::bomb_data` shim kept |

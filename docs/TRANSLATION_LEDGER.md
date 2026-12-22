@@ -112,7 +112,7 @@ aggregated by module using the same rules), adjust
 
 | C++ module | Rust target(s) | Status | Functions | Bytes | Notes |
 | :--- | :--- | :--- | ---: | ---: | :--- |
-| `EclManager` | `src/combat/ecl_parser.rs`<br>`src/combat/mod.rs` | verified | 14 | 38,608 | ECL VM: variables, interpolation, spellcard start/end, synchronous spawn cores and RunEcl instruction dispatch |
+| `EclManager` | `src/enemyscript.rs`<br>`src/combat/mod.rs` | verified | 14 | 38,608 | ECL VM: variables, interpolation, spellcard start/end, synchronous spawn cores and RunEcl instruction dispatch |
 | `AnmManager` | `src/spriteengine.rs`<br>`src/spriteengine/parser.rs` | verified | 56 | 33,729 | ANM VM execution, script opcodes, sprites/textures, 2D/3D transforms, rendering and VM group helpers |
 | `Player` | `src/player.rs`<br>`src/player/shots.rs`<br>`src/player/sht_parser.rs` | verified | 53 | 29,808 | Player movement, options, shooting/ShtData, collisions, death/respawn, bombs and Border state |
 | `MainMenu` | `src/mainmenu.rs` | verified | 23 | 29,371 | Title menu, difficulty/shot/practice/replay select, options and key config screens |
@@ -120,7 +120,7 @@ aggregated by module using the same rules), adjust
 | `ResultScreen` | `src/resultscreen.rs`<br>`src/mainmenu/score_file.rs` | verified | 29 | 23,532 | Result screen input/drawing, score.dat encryption/checksum and high-score persistence |
 | `Gui` | `src/gui.rs`<br>`src/gui/dialogue.rs`<br>`src/gui/msg_parser.rs` | verified | 31 | 23,168 | HUD, spellcard/boss gauges, dialogue VM (MSG) and dialogue rendering |
 | `EnemyManager` | `src/combat/mod.rs` | verified | 26 | 18,880 | Enemy pool, synchronous SpawnEnemy/SpawnEnemyEx, despawn, ECL timeline, callbacks, collision and boss drawing |
-| `BulletManager` | `src/combat/bullet_manager.rs`<br>`src/combat/mod.rs` | verified | 37 | 18,544 | Bullet pools, enemy bullet commands/shooters, lasers, spawn/cancel/update/draw |
+| `BulletManager` | `src/bullet.rs`<br>`src/combat/mod.rs` | verified | 37 | 18,544 | Bullet pools, enemy bullet commands/shooters, lasers, spawn/cancel/update/draw |
 | `AsciiManager` | `src/ascii.rs`<br>`src/ascii/pause_menu.rs`<br>`src/ascii/retry_menu.rs` | verified | 24 | 14,960 | ASCII glyph/text queues, popups, pause and retry menus (PauseMenu/RetryMenu live in AsciiManager.cpp) |
 | `Stage` | `src/stage.rs`<br>`src/stage/std_parser.rs` | verified | 16 | 13,168 | Stage std/background script VM, camera/fog interpolation, object update and 3D stage drawing |
 | `EffectManager` | `src/effect.rs` | verified | 35 | 12,144 | Effect pool, weather/particle init and update physics, effect drawing |
