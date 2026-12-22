@@ -26,7 +26,6 @@ const STAFF_CREDITS: &[&str] = &[
     "TH07-RS (WAYLAND / VULKAN / OXISOUND)",
     "",
     "THANK YOU FOR PLAYING!",
-    "SPRING HAS FINALLY ARRIVED.",
 ];
 
 pub struct EndingScreen {
@@ -383,7 +382,7 @@ impl EndingScreen {
                 for (i, line) in STAFF_CREDITS.iter().enumerate() {
                     let y = scroll_y + i as f32 * 30.0;
                     if y > -20.0 && y < 500.0 {
-                        let col = if i < 2 || i == STAFF_CREDITS.len() - 2 {
+                        let col = if i < 2 || i + 1 == STAFF_CREDITS.len() {
                             0xffff_ccff
                         } else {
                             0xffee_ddff
