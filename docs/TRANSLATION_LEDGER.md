@@ -118,7 +118,7 @@ aggregated by module using the same rules), adjust
 | `MainMenu` | `src/screens/mod.rs` | verified | 23 | 29,371 | Title menu, difficulty/shot/practice/replay select, options and key config screens |
 | `BombData` | `src/bomb.rs` | verified | 27 | 24,624 | Supernatural Border bomb calculations and draws for all six shot types |
 | `ResultScreen` | `src/resultscreen.rs`<br>`src/screens/score_file.rs` | verified | 29 | 23,532 | Result screen input/drawing, score.dat encryption/checksum and high-score persistence |
-| `Gui` | `src/ui/mod.rs`<br>`src/ui/dialogue.rs`<br>`src/ui/msg_parser.rs` | verified | 31 | 23,168 | HUD, spellcard/boss gauges, dialogue VM (MSG) and dialogue rendering |
+| `Gui` | `src/gui.rs`<br>`src/gui/dialogue.rs`<br>`src/gui/msg_parser.rs` | verified | 31 | 23,168 | HUD, spellcard/boss gauges, dialogue VM (MSG) and dialogue rendering |
 | `EnemyManager` | `src/combat/mod.rs` | verified | 26 | 18,880 | Enemy pool, synchronous SpawnEnemy/SpawnEnemyEx, despawn, ECL timeline, callbacks, collision and boss drawing |
 | `BulletManager` | `src/combat/bullet_manager.rs`<br>`src/combat/mod.rs` | verified | 37 | 18,544 | Bullet pools, enemy bullet commands/shooters, lasers, spawn/cancel/update/draw |
 | `AsciiManager` | `src/ascii.rs`<br>`src/ascii/pause_menu.rs`<br>`src/ascii/retry_menu.rs` | verified | 24 | 14,960 | ASCII glyph/text queues, popups, pause and retry menus (PauseMenu/RetryMenu live in AsciiManager.cpp) |
@@ -137,7 +137,7 @@ aggregated by module using the same rules), adjust
 | `Ending` | `src/ending.rs`<br>`src/screens/ending.rs` | verified | 10 | 6,048 | Ending script parsing, epilogue/staff-roll screen and fade helpers |
 | `ScreenEffect` | `src/screeneffect.rs`<br>`src/effect.rs` | verified | 14 | 4,272 | Fade, pulse, fullscreen/playfield colors and screen-shake effects |
 | `MusicRoom` | `src/musicscreen.rs`<br>`src/screens/mod.rs` | verified | 8 | 3,877 | Music Room track title/comment parsing, CJK title/comment textures and menu interaction |
-| `TextHelper` | `src/ui/text_helper.rs`<br>`src/ui/dialogue.rs`<br>`src/ascii.rs` | verified | 11 | 2,993 | Win32 GDI TextOut is replaced by a pure-Rust ab_glyph rasterizer writing into TextHelper DIB buffers; format table, fallback allocation, pixel formats, alpha inversion, scratch surface copy and the 2x supersampled RenderTextToTextureBold pipeline are implemented and tested |
+| `TextHelper` | `src/ui/text_helper.rs`<br>`src/gui/dialogue.rs`<br>`src/ascii.rs` | verified | 11 | 2,993 | Win32 GDI TextOut is replaced by a pure-Rust ab_glyph rasterizer writing into TextHelper DIB buffers; format table, fallback allocation, pixel formats, alpha inversion, scratch surface copy and the 2x supersampled RenderTextToTextureBold pipeline are implemented and tested |
 | `Lzss` | `src/lzss.rs` | verified | 9 | 2,992 | PBG4 LZSS compress/decompress and dictionary tree |
 | `Pbg4Archive` | `src/archive.rs` | verified | 12 | 2,432 | PBG4 archive open/lookup/decompress lifecycle and entry metadata |
 | `Pbg4File` | `src/archive.rs` | verified | 14 | 1,488 | PBG4 file reader wrapper and in-memory archive access |

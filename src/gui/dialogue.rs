@@ -1,5 +1,6 @@
-//! Touhou 07 `.msg` dialogue VM with `face_*.anm` character portraits and
-//! pure-Rust `ab_glyph` Japanese TrueType text rasterization.
+//! `Cirno-Labs/th07/src/gui.cpp` (`GuiMsg`/`GuiImpl::RunMsg`) dialogue VM with
+//! `face_*.anm` character portraits and pure-Rust `ab_glyph` Japanese
+//! TrueType text rasterization.
 
 use crate::anm::{draw_solid_rect, global_anm};
 use crate::core::button;

@@ -220,7 +220,7 @@ Guardrails passing: 3 / 3 (100.00%).
 | music_room_parser | headless | `test:src/musicscreen.rs::parses_multiple_tracks_and_comment_lines` | covered | Music room track/comment parser |
 | ending_fades | headless | `test:src/ending.rs::fade_overlay_matches_ending_cpp_bounds` | covered | Ending fade timing and overlay bounds |
 | result_name_entry | headless | `test:src/resultscreen.rs::result_screen_name_entry_and_replay_save_flow_match_result_screen_cpp` | covered | Result-screen name entry and replay-save state flow |
-| dialogue_msg | headless | `test:src/ui/dialogue.rs::msg_intro_lines_appear_enemy_and_freeze_match_gui_cpp` | covered | MSG dialogue intro timing and freeze behavior |
+| dialogue_msg | headless | `test:src/gui/dialogue.rs::msg_intro_lines_appear_enemy_and_freeze_match_gui_cpp` | covered | MSG dialogue intro timing and freeze behavior |
 | key_config | headless | `test:src/platform/mod.rs::key_rebinding_swaps_conflicts_and_restores_defaults` | covered | Primary key rebinding, conflict swap and reset |
 | service_loop_replay | headless | `test:src/system/mod.rs::supervisor_records_and_replays_player_movement_deterministically` | covered | Supervisor frame loop deterministic replay of player movement |
 | title_vulkan | live-assets | `example:tools/verify_gameplay.rs::title_vulkan` | covered | Boot title frame on Vulkan with real assets |

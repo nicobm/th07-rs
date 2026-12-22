@@ -10,7 +10,7 @@ EnemyEclInstr	src/combat/mod.rs	verified	24-entry EX instruction table (Alice, Y
 EnemyManager	src/combat/mod.rs	verified	Enemy pool, synchronous SpawnEnemy/SpawnEnemyEx, despawn, ECL timeline, callbacks, collision and boss drawing
 GameManager	src/gamemanager.rs;src/system/mod.rs;src/screens/score_file.rs	verified	Stage/game session state, score/cherry/rank rules, integrity checks and run progression
 Global	src/core/global.rs;src/chain.rs;src/timer.rs;src/unsorted.rs;src/core/zun_math.rs;src/debugprint.rs;src/core/memory.rs;src/system/controller.rs;src/assets/mod.rs	verified	Chain, timer, controller/file-system globals, error log, RNG, math helpers and no-op debug print
-Gui	src/ui/mod.rs;src/ui/dialogue.rs;src/ui/msg_parser.rs	verified	HUD, spellcard/boss gauges, dialogue VM (MSG) and dialogue rendering
+Gui	src/gui.rs;src/gui/dialogue.rs;src/gui/msg_parser.rs	verified	HUD, spellcard/boss gauges, dialogue VM (MSG) and dialogue rendering
 ItemManager	src/item.rs;src/gamemanager.rs;src/combat/mod.rs	verified	Item spawn, gravity, collection, cancel and draw
 Main	src/bin/th07.rs;src/version.rs;build.rs;src/platform/mod.rs	verified	Win32 entry point, game window procedure and D3D8 presentation replaced by Wayland/winit + wgpu Vulkan/GL facade; CLI (including --version/-V/version with SemVer label and embedded git commit plus --help), input/key binding, window defaults, render-state defaults, vertex layout, ARGB decode, backend order and CSD font handling verified by Rust tests
 MainMenu	src/screens/mod.rs	verified	Title menu, difficulty/shot/practice/replay select, options and key config screens
@@ -23,7 +23,7 @@ ScreenEffect	src/screeneffect.rs;src/effect.rs	verified	Fade, pulse, fullscreen/
 SoundPlayer	src/sound.rs;src/sound/bgm.rs;src/audio/output.rs	verified	Sound effect queue, BGM track lookup/preload and playback control over oxisound-pulse
 Stage	src/stage.rs;src/stage/std_parser.rs	verified	Stage std/background script VM, camera/fog interpolation, object update and 3D stage drawing
 Supervisor	src/system/mod.rs	verified	Supervisor state machine, timing/config/audio orchestration, FPS counter and main loop
-TextHelper	src/ui/text_helper.rs;src/ui/dialogue.rs;src/ascii.rs	verified	Win32 GDI TextOut is replaced by a pure-Rust ab_glyph rasterizer writing into TextHelper DIB buffers; format table, fallback allocation, pixel formats, alpha inversion, scratch surface copy and the 2x supersampled RenderTextToTextureBold pipeline are implemented and tested
+TextHelper	src/ui/text_helper.rs;src/gui/dialogue.rs;src/ascii.rs	verified	Win32 GDI TextOut is replaced by a pure-Rust ab_glyph rasterizer writing into TextHelper DIB buffers; format table, fallback allocation, pixel formats, alpha inversion, scratch surface copy and the 2x supersampled RenderTextToTextureBold pipeline are implemented and tested
 DSound	src/audio/output.rs;src/sound/bgm.rs	verified	DirectSound manager/buffer/streaming WAV classes replaced by pure-Rust oxisound-pulse mixer and WAV/PCM decoders; WAV parsing, streaming loop/restart, fade-out, SFX voice pool and millibel gain verified by Rust tests
 Pbg4Archive	src/archive.rs	verified	PBG4 archive open/lookup/decompress lifecycle and entry metadata
 Pbg4File	src/archive.rs	verified	PBG4 file reader wrapper and in-memory archive access

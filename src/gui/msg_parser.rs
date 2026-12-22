@@ -1,5 +1,5 @@
-//! Touhou 07 `.msg` dialogue binary parser, matching
-//! `some100/th07/src/th07/Gui.hpp` (`MsgRawHeader`, `MsgRawInstr`).
+//! `Cirno-Labs/th07/src/gui.h` `.msg` dialogue binary parser (`MsgFile`,
+//! `MsgInstr`, `MsgArgs`).
 
 #[derive(Clone, Debug)]
 pub struct MsgInstr {

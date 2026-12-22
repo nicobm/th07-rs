@@ -23,6 +23,7 @@ pub mod ending;
 pub mod file;
 pub mod game;
 pub mod gamemanager;
+pub mod gui;
 pub mod installer;
 pub mod item;
 pub mod lzss;
