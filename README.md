@@ -21,6 +21,7 @@ th07
 ```bash
 th07
 th07 --assets "/path/to/touhou7_folder"
+th07 --version    # th07 v1.0.0 (commit <short-hash>)
 ```
 
 Use `TH07_BACKEND=gl` to force OpenGL/Zink and `TH07_NO_AUDIO=1` to disable audio. Controls: `WASD` move, `J` shoot/confirm, `K` bomb/cancel, `L` focus, `U` skip dialogue, `F11`/`Alt+Enter` fullscreen, `Esc`/`Enter` pause; classic arrows/`Z`/`X`/`Shift` also work. USB/Bluetooth gamepads use the Xbox layout.
@@ -72,7 +73,7 @@ required runtime scenario rows and repository guardrails.
 <!-- VERIFY-LEDGER:START -->
 | Metric | Covered | Required | Coverage |
 | :--- | ---: | ---: | ---: |
-| Golden format / pipeline checks | 22 | 22 | 100.00% |
+| Golden format / pipeline checks | 23 | 23 | 100.00% |
 | Headless scenarios | 16 | 16 | 100.00% |
 | Live-asset scenarios | 20 | 20 | 100.00% |
 | All required scenarios | 36 | 36 | 100.00% |

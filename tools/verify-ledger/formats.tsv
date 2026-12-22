@@ -21,3 +21,4 @@ ZUN trig helper	math	test:src/core/zun_math.rs::sincosmul_uses_cos_x_and_sin_y	I
 RNG seed sequence	rng	test:src/core/rng.rs::known_seed_sequence	Deterministic TH07 RNG sequence for a known seed
 THTX embedded texture formats	anm	test:src/anm/parser.rs::decode_thtx_formats_match_d3d_pixel_layouts	A8R8G8B8/A1R5G5B5/R5G6B5/R8G8B8/A4R4G4B4/Gray8 THTX pixel conversion
 PNG/JPEG external image decoding	anm	test:src/anm/parser.rs::decode_png_and_jpeg_images_to_rgba8888	Synthetic PNG RGBA and baseline JPEG RGB decode to RGBA8888
+CLI version identity	cli	test:tools/cli.rs::version_reports_package_and_commit_without_assets	--version/-V/version report package SemVer and embedded git commit without assets

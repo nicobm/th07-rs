@@ -157,13 +157,13 @@ them.
 
 | Metric | Covered | Required | Coverage |
 | :--- | ---: | ---: | ---: |
-| Golden format / pipeline checks | 22 | 22 | 100.00% |
+| Golden format / pipeline checks | 23 | 23 | 100.00% |
 | Headless scenarios | 16 | 16 | 100.00% |
 | Live-asset scenarios | 20 | 20 | 100.00% |
 | All required scenarios | 36 | 36 | 100.00% |
 | Engineering guardrails | 3 | 3 | 100.00% |
 
-Detected Rust `#[test]` functions: 376.
+Detected Rust `#[test]` functions: 377.
 
 ### Engineering guardrails
 
@@ -201,6 +201,7 @@ Guardrails passing: 3 / 3 (100.00%).
 | RNG seed sequence | rng | `test:src/core/rng.rs::known_seed_sequence` | covered | Deterministic TH07 RNG sequence for a known seed |
 | THTX embedded texture formats | anm | `test:src/anm/parser.rs::decode_thtx_formats_match_d3d_pixel_layouts` | covered | A8R8G8B8/A1R5G5B5/R5G6B5/R8G8B8/A4R4G4B4/Gray8 THTX pixel conversion |
 | PNG/JPEG external image decoding | anm | `test:src/anm/parser.rs::decode_png_and_jpeg_images_to_rgba8888` | covered | Synthetic PNG RGBA and baseline JPEG RGB decode to RGBA8888 |
+| CLI version identity | cli | `test:tools/cli.rs::version_reports_package_and_commit_without_assets` | covered | --version/-V/version report package SemVer and embedded git commit without assets |
 
 ### Required scenario coverage
 
