@@ -649,6 +649,73 @@ impl EndingScreen {
     }
 }
 
+/// `Ending::AddedCallback` script selection (`ending.cpp`): a continued run
+/// uses `g_BadEndingFiles[character]`, otherwise `g_EndingFiles[shotIndex]`.
+#[must_use]
+pub fn ending_script_path(shot_index: u8, character: u8, continues_used: u8) -> &'static str {
+    if continues_used != 0 {
+        BAD_ENDING_PATHS.get(character as usize).copied().unwrap_or(BAD_ENDING_PATHS[0])
+    } else {
+        NORMAL_ENDING_PATHS
+            .get(shot_index as usize)
+            .copied()
+            .unwrap_or(NORMAL_ENDING_PATHS[0])
+    }
+}
+
+/// `Ending::AddedCallback` clear-flag update: marks the stage cleared and
+/// returns `canSkip` (1 when it was already cleared before, 0 otherwise).
+pub fn update_ending_clear_flags(
+    cleared_no_continue: &mut [[u8; 6]; 6],
+    cleared: &mut [[u8; 6]; 6],
+    shot_index: usize,
+    difficulty: usize,
+    continues_used: u8,
+) -> i32 {
+    let mut can_skip = 0;
+    let shot = shot_index.min(5);
+    let diff = difficulty.min(5);
+    if continues_used == 0 {
+        if cleared_no_continue[shot][diff] == b'c' {
+            can_skip = 1;
+        }
+        cleared_no_continue[shot][diff] = b'c';
+    } else if cleared[shot][diff] == b'c' {
+        can_skip = 1;
+    }
+    cleared[shot][diff] = b'c';
+    can_skip
+}
+
+/// `Ending::ReadInt` (`ending.cpp`): parses the integer at `cursor` like
+/// `atoi`, advances to the NUL terminator, then past consecutive NULs.
+pub fn read_ending_int(data: &[u8], cursor: &mut usize) -> i32 {
+    let mut i = *cursor;
+    while i < data.len() && data[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    let mut sign = 1i64;
+    if i < data.len() && (data[i] == b'-' || data[i] == b'+') {
+        if data[i] == b'-' {
+            sign = -1;
+        }
+        i += 1;
+    }
+    let mut value = 0i64;
+    while i < data.len() && data[i].is_ascii_digit() {
+        value = (value * 10 + i64::from(data[i] - b'0')).min(i64::from(i32::MAX));
+        i += 1;
+    }
+    while i < data.len() && data[i] != 0 {
+        i += 1;
+    }
+    while i < data.len() && data[i] == 0 {
+        i += 1;
+    }
+    *cursor = i;
+    (value * sign).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+}
+
 #[cfg(test)]
 mod tests {
     use super::{parse_end_script, EndCommand, EndingFadeKind};
@@ -719,5 +786,42 @@ mod tests {
         assert_eq!(EndingFadeKind::OutBlack.overlay_color(10, 10), (None, true));
         assert_eq!(EndingFadeKind::InWhite.overlay_color(0, 10), (Some(0x00ff_ffff), false));
         assert_eq!(EndingFadeKind::InWhite.overlay_color(10, 10), (Some(0xffff_ffff), false));
+    }
+
+    #[test]
+    fn ending_added_callback_selection_clear_flags_and_read_int() {
+        assert_eq!(
+            super::ending_script_path(3, 1, 0),
+            "data/end11.end"
+        );
+        assert_eq!(
+            super::ending_script_path(3, 1, 2),
+            "data/end10b.end"
+        );
+        let mut no_continue = [[0u8; 6]; 6];
+        let mut cleared = [[0u8; 6]; 6];
+        assert_eq!(
+            super::update_ending_clear_flags(&mut no_continue, &mut cleared, 2, 1, 0),
+            0
+        );
+        assert_eq!(no_continue[2][1], b'c');
+        assert_eq!(cleared[2][1], b'c');
+        assert_eq!(
+            super::update_ending_clear_flags(&mut no_continue, &mut cleared, 2, 1, 0),
+            1
+        );
+        assert_eq!(
+            super::update_ending_clear_flags(&mut no_continue, &mut cleared, 2, 2, 1),
+            0
+        );
+        assert_eq!(
+            super::update_ending_clear_flags(&mut no_continue, &mut cleared, 2, 2, 1),
+            1
+        );
+
+        let data = b"  -123\0\0abc";
+        let mut cursor = 0;
+        assert_eq!(super::read_ending_int(data, &mut cursor), -123);
+        assert_eq!(cursor, 8);
     }
 }
