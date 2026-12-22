@@ -22,3 +22,4 @@ pub mod screens;
 pub mod sound;
 pub mod system;
 pub mod ui;
+pub mod version;

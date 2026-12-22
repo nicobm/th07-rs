@@ -32,7 +32,7 @@ fn main() -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             "-V" | "--version" => {
-                println!("th07 {}", env!("CARGO_PKG_VERSION"));
+                println!("{}", th07::version::label());
                 return ExitCode::SUCCESS;
             }
             "verify" => {
