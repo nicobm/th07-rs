@@ -150,8 +150,8 @@ them.
 | :--- | ---: | ---: | ---: |
 | Golden format / pipeline checks | 22 | 22 | 100.00% |
 | Headless scenarios | 16 | 16 | 100.00% |
-| Live-asset scenarios | 14 | 20 | 70.00% |
-| All required scenarios | 30 | 36 | 83.33% |
+| Live-asset scenarios | 15 | 20 | 75.00% |
+| All required scenarios | 31 | 36 | 86.11% |
 | Engineering guardrails | 3 | 3 | 100.00% |
 
 Detected Rust `#[test]` functions: 372.
@@ -217,7 +217,7 @@ Guardrails passing: 3 / 3 (100.00%).
 | stage1_vulkan | live-assets | `example:tools/verify_gameplay.rs::stage1_vulkan` | covered | Stage 1 gameplay frame differs from title and is non-blank |
 | gl_zink_fallback | live-assets | `example:tools/verify_gameplay.rs::gl_zink_fallback` | covered | Title renders through OpenGL/Mesa Zink fallback |
 | menu_open | live-assets | `example:tools/verify_gameplay.rs::menu_open` | covered | Difficulty Select menu opened with scripted confirm input renders non-blank |
-| stage1_boss_and_spellcard | live-assets | — | uncovered | Full stage 1 boss fight and spellcard flow not scripted yet |
+| stage1_boss_and_spellcard | live-assets | `example:tools/verify_gameplay.rs::stage1_boss_and_spellcard` | covered | 4-life sandbox Stage 1 run captures the Cirno boss spellcard frame with active countdown |
 | pause_menu | live-assets | `example:tools/verify_gameplay.rs::pause_menu` | covered | Pause menu overlay renders over Stage 1 after scripted Escape and differs from unpaused control |
 | retry_flow | live-assets | `example:tools/verify_gameplay.rs::retry_flow` | covered | Idling Stage 1 until lives are exhausted renders the retry/continue menu frame |
 | options_and_key_config_screens | live-assets | `example:tools/verify_gameplay.rs::options_and_key_config_screens` | covered | Options menu and Key Config screen render after scripted title-menu navigation |
