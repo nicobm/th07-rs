@@ -28,7 +28,7 @@ clean-room matching decompilation
 | `src/archive.cpp`, `src/archive.h`, `src/file.cpp`, `src/file_globals.cpp`, `src/filemodes.cpp` | `src/pbg4/archive.rs`, `src/assets/mod.rs`, `src/installer/mod.rs` | archive reader/order aligned; Linux file backend reused |
 | `src/timer.h`, `src/unsorted437903.cpp` (`Timer::Add/Sub`), `src/unsorted.h` (`Tick`), `src/ascii.cpp` (`NextTick`) | `src/core/timer.rs` | ported from Cirno-Labs Timer + App::TickTimer |
 | `src/chain.cpp`, `src/chain.h` | `src/core/chain.rs` | semantics aligned (restart count reset, calc/draw added-callback quirk); legacy layout retained |
-| `src/unsorted.cpp`, `src/unsorted*.cpp` (math/globals/helpers) | `src/core/*`, `src/compat/*` | pending |
+| `src/unsorted.cpp`, `src/unsorted*.cpp` (math/globals/helpers, `Rng`) | `src/core/*`, `src/compat/*` | RNG aligned with Cirno-Labs (float divisor, `SetSeed`/`GetGenerated`); other helpers pending |
 | `src/spriteengine.cpp`, `src/sprite.h` | `src/anm/mod.rs`, `src/anm/parser.rs` | pending |
 | `src/enemy.cpp`, `src/enemy.h`, `src/enemyscript.cpp`, `src/enemyscript.h` | `src/combat/mod.rs`, `src/combat/ecl_parser.rs` | pending |
 | `src/bullet.cpp`, `src/bullet.h` | `src/combat/bullet_manager.rs`, `src/player/shots.rs` | pending |
