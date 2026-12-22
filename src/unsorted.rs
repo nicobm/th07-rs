@@ -1,7 +1,10 @@
 //! `Cirno-Labs/th07/src/unsorted.h` / `unsorted.cpp` helpers.
 //!
-//! Currently contains `Rng`; more unsorted.cpp helpers (angle normalization,
-//! rotation, logging) will land here as the rewrite progresses.
+//! Currently contains `Rng`, `AddNormalizeAngle` and `Rotate2D`; more
+//! unsorted.cpp helpers (logging/file helpers) will land here as the rewrite
+//! progresses.
+
+use crate::compat::D3DXVECTOR3;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -83,6 +86,39 @@ impl Rng {
     }
 }
 
+/// `AddNormalizeAngle`: adds `b` to `a` and wraps by 2π, giving up after
+/// the C++ counter passes 16 (up to 18 subtractions/additions).
+#[must_use]
+pub fn add_normalize_angle(a: f32, b: f32) -> f32 {
+    let mut angle = a + b;
+    let mut i = 0i32;
+    while angle > std::f32::consts::PI {
+        angle -= std::f32::consts::TAU;
+        let previous = i;
+        i += 1;
+        if previous > 16 {
+            break;
+        }
+    }
+    while angle < -std::f32::consts::PI {
+        angle += std::f32::consts::TAU;
+        let previous = i;
+        i += 1;
+        if previous > 16 {
+            break;
+        }
+    }
+    angle
+}
+
+/// `Rotate2D`: rotates `input` by `angle` in the xy plane; z is untouched.
+pub fn rotate_2d(out: &mut D3DXVECTOR3, input: &D3DXVECTOR3, angle: f32) {
+    let s = angle.sin();
+    let c = angle.cos();
+    out.x = c * input.x + s * input.y;
+    out.y = c * input.y - s * input.x;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -107,5 +143,25 @@ mod tests {
         seeded.set_seed(456);
         assert_eq!(seeded.seed, 456);
         assert_eq!(seeded.generation_count, generated);
+    }
+
+    #[test]
+    fn add_normalize_angle_and_rotate_2d_match_cirno_labs() {
+        assert!(
+            (add_normalize_angle(3.0, 1.0) - (4.0 - std::f32::consts::TAU)).abs() < 1e-5
+        );
+        assert!(
+            (add_normalize_angle(-3.0, -1.0) - (-4.0 + std::f32::consts::TAU)).abs() < 1e-5
+        );
+
+        let mut out = D3DXVECTOR3::new(9.0, 9.0, 5.0);
+        rotate_2d(
+            &mut out,
+            &D3DXVECTOR3::new(1.0, 0.0, 2.0),
+            std::f32::consts::FRAC_PI_2,
+        );
+        assert!(out.x.abs() < 1e-6);
+        assert!((out.y + 1.0).abs() < 1e-6);
+        assert_eq!(out.z, 5.0);
     }
 }
