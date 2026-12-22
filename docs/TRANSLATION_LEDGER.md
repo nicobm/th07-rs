@@ -94,8 +94,8 @@ aggregated by module using the same rules), adjust
 | :--- | ---: | ---: |
 | C++ reference authored functions exact | 694 / 694 (100.00%) | 389,120 / 389,120 (100.00%) |
 | Rust implementation present (verified + ported + partial) | 694 / 694 (100.00%) | 389,120 / 389,120 (100.00%) |
-| Rust verified by module tests | 635 / 694 (91.50%) | 370,015 / 389,120 (95.09%) |
-| Rust ported (not unit-verified per module) | 48 / 694 (6.92%) | 16,112 / 389,120 (4.14%) |
+| Rust verified by module tests | 683 / 694 (98.41%) | 386,127 / 389,120 (99.23%) |
+| Rust ported (not unit-verified per module) | 0 / 694 (0.00%) | 0 / 389,120 (0.00%) |
 | Rust partial / approximate | 11 / 694 (1.59%) | 2,993 / 389,120 (0.77%) |
 | Excluded (debug-only C++ code) | 0 / 694 (0.00%) | 0 / 389,120 (0.00%) |
 
@@ -118,10 +118,10 @@ aggregated by module using the same rules), adjust
 | `Supervisor` | `src/system/mod.rs` | verified | 32 | 11,737 | Supervisor state machine, timing/config/audio orchestration, FPS counter and main loop |
 | `GameManager` | `src/game/mod.rs`<br>`src/system/mod.rs`<br>`src/screens/score_file.rs` | verified | 35 | 10,121 | Stage/game session state, score/cherry/rank rules, integrity checks and run progression |
 | `EnemyEclInstr` | `src/combat/mod.rs` | verified | 25 | 9,856 | 24-entry EX instruction table (Alice, Youmu, Yuyuko, Prismriver and generic behaviors) |
-| `Main` | `src/bin/th07.rs`<br>`src/platform/mod.rs` | ported | 14 | 8,432 | Win32 entry point, game window procedure, D3D presentation and Wayland/Vulkan/GL facade |
+| `Main` | `src/bin/th07.rs`<br>`src/platform/mod.rs` | verified | 14 | 8,432 | Win32 entry point, game window procedure and D3D8 presentation replaced by Wayland/winit + wgpu Vulkan/GL facade; CLI, input/key binding, window defaults, render-state defaults, vertex layout, ARGB decode, backend order and CSD font handling verified by Rust tests |
 | `Global` | `src/core/global.rs`<br>`src/core/chain.rs`<br>`src/core/rng.rs`<br>`src/core/zun_math.rs`<br>`src/core/debug_print.rs`<br>`src/core/memory.rs`<br>`src/system/controller.rs`<br>`src/assets/mod.rs` | verified | 33 | 8,308 | Chain, controller/file-system globals, error log, RNG, math helpers and no-op debug print |
 | `SoundPlayer` | `src/sound/mod.rs`<br>`src/sound/bgm.rs`<br>`src/audio/output.rs` | verified | 17 | 7,888 | Sound effect queue, BGM track lookup/preload and playback control over oxisound-pulse |
-| `DSound` | `src/audio/output.rs`<br>`src/sound/bgm.rs` | ported | 34 | 7,680 | DirectSound buffer/streaming WAV classes replaced by pure-Rust oxisound-pulse mixer and WAV parser |
+| `DSound` | `src/audio/output.rs`<br>`src/sound/bgm.rs` | verified | 34 | 7,680 | DirectSound manager/buffer/streaming WAV classes replaced by pure-Rust oxisound-pulse mixer and WAV/PCM decoders; WAV parsing, streaming loop/restart, fade-out, SFX voice pool and millibel gain verified by Rust tests |
 | `ReplayManager` | `src/replay/controller.rs`<br>`src/replay/file_format.rs` | verified | 12 | 7,675 | Replay recording/playback control, RNG sync and T7RP save/validation |
 | `ItemManager` | `src/combat/item_manager.rs`<br>`src/game/mod.rs` | verified | 8 | 6,240 | Item spawn, gravity, collection, cancel and draw |
 | `MidiOutput` | `src/core/midi.rs`<br>`src/audio/output.rs`<br>`src/sound/mod.rs` | verified | 31 | 6,129 | SMF parsing, per-track sequencing, running status, tempo/loops, fade-out and channel state verified by tests; Windows MIDI device replaced by pure-Rust software synth backend |

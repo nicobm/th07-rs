@@ -196,6 +196,67 @@ impl Default for BgmState {
     }
 }
 
+impl BgmState {
+    /// `CStreamingSound::UpdateFadeOut` replacement: convert a fade duration
+    /// in seconds into a per-output-sample gain step that reaches zero after
+    /// `seconds * output_rate` samples.
+    fn begin_fade_out(&mut self, seconds: f32, output_rate: u32) {
+        if !self.playing {
+            return;
+        }
+        if seconds <= 0.0 {
+            self.playing = false;
+            self.gain = 0.0;
+            self.fade_step_per_sample = 0.0;
+            return;
+        }
+        let samples = (f64::from(seconds) * f64::from(output_rate.max(8000))).max(1.0);
+        self.fade_step_per_sample = (f64::from(self.gain) / samples) as f32;
+    }
+}
+
+/// `CWaveFile::OpenFromMemory` + `CStreamingSound::HandleWaveStreamNotification`
+/// PCM staging: converts interleaved 16-bit PCM frames to stereo floats and
+/// duplicates mono channels like the DirectSound mixer path.
+fn decode_pcm16_stereo(pcm: &[u8], channels: u16) -> Option<(usize, Vec<f32>)> {
+    let ch = usize::from(channels.max(1));
+    let bytes_per_frame = ch * 2;
+    let frames = pcm.len() / bytes_per_frame;
+    if frames == 0 {
+        return None;
+    }
+    let mut samples = Vec::with_capacity(frames * 2);
+    for frame in pcm.chunks_exact(bytes_per_frame) {
+        let l = i16::from_le_bytes([frame[0], frame[1]]) as f32 / 32768.0;
+        let r = if ch >= 2 {
+            i16::from_le_bytes([frame[2], frame[3]]) as f32 / 32768.0
+        } else {
+            l
+        };
+        samples.push(l);
+        samples.push(r);
+    }
+    Some((frames, samples))
+}
+
+/// Clamps loop points stored by `CWaveFile::ResetFile(true)` to the track
+/// frame range; invalid ranges loop the whole track.
+fn normalize_loop_bounds(frames: usize, loop_start: usize, loop_end: usize) -> (usize, usize) {
+    let start = loop_start.min(frames);
+    let end = if loop_end > start && loop_end <= frames {
+        loop_end
+    } else {
+        frames
+    };
+    (start, end)
+}
+
+/// DirectSound `SetVolume` millibel attenuation: `10^(mb / 2000)`, clamped to
+/// the linear `[0.0, 1.0]` mixer range.
+fn millibel_to_gain(volume_mb: i32) -> f32 {
+    10.0f32.powf(volume_mb as f32 / 2000.0).clamp(0.0, 1.0)
+}
+
 struct SfxVoice {
     clip: StereoClip,
     cursor: f64,
@@ -430,6 +491,22 @@ impl MixerState {
         }
     }
 
+    /// Starts one cached SFX buffer, evicting the oldest voice when the
+    /// `MAX_ACTIVE_SFX_VOICES` pool is full (`CSound` buffer selection).
+    fn trigger_sfx(&mut self, file_idx: usize, volume_mb: i32) {
+        let Some(clip) = self.sfx_clips.get(file_idx).cloned().flatten() else {
+            return;
+        };
+        if self.voices.len() >= MAX_ACTIVE_SFX_VOICES {
+            self.voices.remove(0);
+        }
+        self.voices.push(SfxVoice {
+            clip,
+            cursor: 0.0,
+            gain: millibel_to_gain(volume_mb),
+        });
+    }
+
     fn mix_stereo_frame(&mut self) -> (f32, f32) {
         let mut out_l = 0.0f32;
         let mut out_r = 0.0f32;
@@ -628,12 +705,9 @@ pub fn set_bgm_loop(loop_start_frames: i32, loop_end_frames: i32) {
         let total = guard.bgm.clip.as_ref().map(|c| c.frames).unwrap_or(0);
         let start = loop_start_frames.max(0) as usize;
         let end = loop_end_frames.max(0) as usize;
-        guard.bgm.loop_start = start.min(total);
-        guard.bgm.loop_end = if end > start && end <= total {
-            end
-        } else {
-            total
-        };
+        let (start, end) = normalize_loop_bounds(total, start, end);
+        guard.bgm.loop_start = start;
+        guard.bgm.loop_end = end;
     }
 }
 
@@ -646,23 +720,10 @@ pub fn load_bgm_pcm(
     loop_start: usize,
     loop_end: usize,
 ) -> bool {
-    let ch = channels.max(1) as usize;
-    let bytes_per_frame = ch * 2;
-    let frames = pcm.len() / bytes_per_frame;
-    if frames == 0 {
+    let Some((frames, samples)) = decode_pcm16_stereo(pcm, channels) else {
         return false;
-    }
-    let mut samples = Vec::with_capacity(frames * 2);
-    for frame in pcm.chunks_exact(bytes_per_frame) {
-        let l = i16::from_le_bytes([frame[0], frame[1]]) as f32 / 32768.0;
-        let r = if ch >= 2 {
-            i16::from_le_bytes([frame[2], frame[3]]) as f32 / 32768.0
-        } else {
-            l
-        };
-        samples.push(l);
-        samples.push(r);
-    }
+    };
+    let (loop_start, loop_end) = normalize_loop_bounds(frames, loop_start, loop_end);
     let clip = StereoClip {
         samples: samples.into(),
         frames,
@@ -673,12 +734,8 @@ pub fn load_bgm_pcm(
         guard.bgm.playing = false;
         guard.bgm.paused = false;
         guard.bgm.looping = true;
-        guard.bgm.loop_start = loop_start.min(frames);
-        guard.bgm.loop_end = if loop_end > loop_start && loop_end <= frames {
-            loop_end
-        } else {
-            frames
-        };
+        guard.bgm.loop_start = loop_start;
+        guard.bgm.loop_end = loop_end;
         guard.bgm.cursor = 0.0;
         guard.bgm.gain = 1.0;
         guard.bgm.fade_step_per_sample = 0.0;
@@ -729,15 +786,10 @@ pub fn unpause_bgm() {
 pub fn fade_out_bgm(seconds: f32) {
     if let Some(eng) = ENGINE.get()
         && let Ok(mut guard) = eng.mixer.lock()
-            && guard.bgm.playing {
-                if seconds <= 0.0 {
-                    guard.bgm.playing = false;
-                    guard.bgm.gain = 0.0;
-                } else {
-                    let samples = (f64::from(seconds) * f64::from(guard.output_rate)).max(1.0);
-                    guard.bgm.fade_step_per_sample = (guard.bgm.gain as f64 / samples) as f32;
-                }
-            }
+    {
+        let output_rate = guard.output_rate;
+        guard.bgm.begin_fade_out(seconds, output_rate);
+    }
 }
 
 /// Decodes and caches a WAV sound effect in slot `file_idx`.
@@ -762,18 +814,7 @@ pub fn play_sfx(file_idx: usize, volume_mb: i32) {
         return;
     };
     if let Ok(mut guard) = eng.mixer.lock() {
-        let Some(clip) = guard.sfx_clips[file_idx].clone() else {
-            return;
-        };
-        if guard.voices.len() >= MAX_ACTIVE_SFX_VOICES {
-            guard.voices.remove(0);
-        }
-        let gain = 10.0f32.powf(volume_mb as f32 / 2000.0).clamp(0.0, 1.0);
-        guard.voices.push(SfxVoice {
-            clip,
-            cursor: 0.0,
-            gain,
-        });
+        guard.trigger_sfx(file_idx, volume_mb);
     }
 }
 
@@ -872,5 +913,148 @@ mod tests {
         let (l, r) = mixer.mix_stereo_frame();
         assert!((l - 0.5).abs() < 0.01);
         assert!((r + 0.5).abs() < 0.01);
+    }
+
+    fn clip_from_frames(frames: &[[f32; 2]], sample_rate: u32) -> StereoClip {
+        let mut samples = Vec::with_capacity(frames.len() * 2);
+        for [l, r] in frames {
+            samples.push(*l);
+            samples.push(*r);
+        }
+        StereoClip {
+            sample_rate,
+            frames: frames.len(),
+            samples: samples.into(),
+        }
+    }
+
+    #[test]
+    fn wav_parser_reads_8bit_mono_with_junk_and_rejects_unsupported_depth() {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"RIFF");
+        raw.extend_from_slice(&0u32.to_le_bytes());
+        raw.extend_from_slice(b"WAVE");
+        raw.extend_from_slice(b"JUNK");
+        raw.extend_from_slice(&3u32.to_le_bytes());
+        raw.extend_from_slice(&[1, 2, 3, 0]);
+        raw.extend_from_slice(b"fmt ");
+        raw.extend_from_slice(&16u32.to_le_bytes());
+        raw.extend_from_slice(&1u16.to_le_bytes());
+        raw.extend_from_slice(&1u16.to_le_bytes());
+        raw.extend_from_slice(&22_050u32.to_le_bytes());
+        raw.extend_from_slice(&22_050u32.to_le_bytes());
+        raw.extend_from_slice(&1u16.to_le_bytes());
+        raw.extend_from_slice(&8u16.to_le_bytes());
+        raw.extend_from_slice(b"data");
+        raw.extend_from_slice(&3u32.to_le_bytes());
+        raw.extend_from_slice(&[0, 128, 255]);
+
+        let (rate, channels, samples) = parse_pcm_wav(&raw).expect("8-bit mono WAV");
+        assert_eq!((rate, channels), (22_050, 1));
+        assert_eq!(samples, vec![-32768, 0, 32512]);
+        let clip = StereoClip::from_wav_bytes(&raw).expect("mono clip duplicated to stereo");
+        assert_eq!(clip.frames, 3);
+        let (l, r) = clip.sample_at(0.0);
+        assert!((l + 1.0).abs() < 1e-4);
+        assert!((r + 1.0).abs() < 1e-4);
+
+        let mut unsupported = synthetic_pcm16_wav(&[1, 2], 44_100, 1);
+        unsupported[34..36].copy_from_slice(&24u16.to_le_bytes());
+        assert!(parse_pcm_wav(&unsupported).is_none());
+        assert!(parse_pcm_wav(b"RIFF\x00\x00\x00\x00WAVE").is_none());
+    }
+
+    #[test]
+    fn streaming_pcm_decoder_and_loop_bounds_match_cwavefile_contract() {
+        let stereo = [0x00, 0x40, 0x00, 0xc0, 0x00, 0x80, 0x00, 0x40];
+        let (frames, samples) = decode_pcm16_stereo(&stereo, 2).expect("stereo PCM");
+        assert_eq!(frames, 2);
+        assert_eq!(samples, vec![0.5, -0.5, -1.0, 0.5]);
+
+        let mono = [0x00, 0x40, 0x00, 0xc0];
+        let (frames, samples) = decode_pcm16_stereo(&mono, 1).expect("mono PCM");
+        assert_eq!(frames, 2);
+        assert_eq!(samples, vec![0.5, 0.5, -0.5, -0.5]);
+        assert!(decode_pcm16_stereo(&[0, 0, 0], 2).is_none());
+
+        assert_eq!(normalize_loop_bounds(100, 30, 80), (30, 80));
+        assert_eq!(normalize_loop_bounds(100, 30, 100), (30, 100));
+        assert_eq!(normalize_loop_bounds(100, 30, 20), (30, 100));
+        assert_eq!(normalize_loop_bounds(100, 300, 80), (100, 100));
+    }
+
+    #[test]
+    fn streaming_bgm_loops_after_intro_and_stops_when_not_looping() {
+        let clip = clip_from_frames(
+            &[[0.0, 0.0], [0.25, 0.25], [0.5, 0.5], [0.75, 0.75]],
+            8000,
+        );
+        let mut looping = MixerState::new(8000);
+        looping.bgm.clip = Some(clip.clone());
+        looping.bgm.playing = true;
+        looping.bgm.looping = true;
+        looping.bgm.loop_start = 1;
+        looping.bgm.loop_end = 4;
+        let looped: Vec<f32> = (0..7).map(|_| looping.mix_stereo_frame().0).collect();
+        assert_eq!(looped, vec![0.0, 0.25, 0.5, 0.75, 0.25, 0.5, 0.75]);
+
+        let mut once = MixerState::new(8000);
+        once.bgm.clip = Some(clip);
+        once.bgm.playing = true;
+        once.bgm.looping = false;
+        once.bgm.loop_start = 0;
+        once.bgm.loop_end = 4;
+        let single: Vec<f32> = (0..6).map(|_| once.mix_stereo_frame().0).collect();
+        assert_eq!(single, vec![0.0, 0.25, 0.5, 0.75, 0.0, 0.0]);
+        assert!(!once.bgm.playing);
+    }
+
+    #[test]
+    fn streaming_bgm_fade_out_decrements_gain_and_stops() {
+        let clip = clip_from_frames(&[[1.0, 1.0]; 100], 8000);
+        let mut mixer = MixerState::new(8000);
+        mixer.bgm.clip = Some(clip);
+        mixer.bgm.playing = true;
+        mixer.bgm.looping = true;
+        mixer.bgm.loop_end = 100;
+        mixer.bgm.begin_fade_out(10.0 / 8000.0, 8000);
+        assert!((mixer.bgm.fade_step_per_sample - 0.1).abs() < 1e-6);
+        for i in 0..10 {
+            let (l, _) = mixer.mix_stereo_frame();
+            assert!((l - (1.0 - i as f32 * 0.1)).abs() < 1e-4);
+            if i < 9 {
+                assert!(mixer.bgm.playing);
+            }
+        }
+        assert!(!mixer.bgm.playing);
+        assert_eq!(mixer.bgm.gain, 0.0);
+        assert_eq!(mixer.bgm.fade_step_per_sample, 0.0);
+
+        let mut immediate = BgmState {
+            playing: true,
+            gain: 1.0,
+            ..Default::default()
+        };
+        immediate.begin_fade_out(0.0, 44_100);
+        assert!(!immediate.playing);
+        assert_eq!(immediate.gain, 0.0);
+    }
+
+    #[test]
+    fn sfx_millibel_gain_and_voice_pool_match_dsound_limits() {
+        assert!((millibel_to_gain(0) - 1.0).abs() < 1e-6);
+        assert!((millibel_to_gain(-2000) - 0.1).abs() < 1e-5);
+        assert!((millibel_to_gain(-1000) - 10f32.powf(-0.5)).abs() < 1e-5);
+        assert_eq!(millibel_to_gain(500), 1.0);
+
+        let mut mixer = MixerState::new(44_100);
+        mixer.sfx_clips[0] = Some(clip_from_frames(&[[0.5, 0.5]; 4], 44_100));
+        for _ in 0..40 {
+            mixer.trigger_sfx(0, -2000);
+        }
+        assert_eq!(mixer.voices.len(), MAX_ACTIVE_SFX_VOICES);
+        assert!((mixer.voices[0].gain - 0.1).abs() < 1e-5);
+        mixer.trigger_sfx(1, 0);
+        assert_eq!(mixer.voices.len(), MAX_ACTIVE_SFX_VOICES);
     }
 }

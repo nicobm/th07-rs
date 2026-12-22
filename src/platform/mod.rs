@@ -420,6 +420,20 @@ fn script_key_bits(frame: u32) -> u16 {
         .fold(0u16, |acc, &(_, _, bit)| acc | bit)
 }
 
+/// `GameWindow::InitD3dRendering` backend selection replacement: prefer
+/// Vulkan, but honour `TH07_BACKEND=gl` / `zink` for the OpenGL fallback.
+fn forces_gl_backend(value: Option<&str>) -> bool {
+    value.is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "gl" | "zink"))
+}
+
+fn backend_order(force_gl: bool) -> [wgpu::Backends; 2] {
+    if force_gl {
+        [wgpu::Backends::GL, wgpu::Backends::VULKAN]
+    } else {
+        [wgpu::Backends::VULKAN, wgpu::Backends::GL]
+    }
+}
+
 fn has_xkbcommon_lib() -> bool {
     if let Ok(out) = std::process::Command::new("ldconfig").arg("-p").output()
         && out.status.success() {
@@ -951,14 +965,8 @@ fn fs_textured(input: VertexOutput) -> @location(0) vec4f {
                                 .map_err(|e| format!("Wayland window: {e}"))?,
                         );
 
-                        let force_gl = std::env::var("TH07_BACKEND")
-                            .map(|v| matches!(v.to_ascii_lowercase().as_str(), "gl" | "zink"))
-                            .unwrap_or(false);
-                        let order = if force_gl {
-                            [wgpu::Backends::GL, wgpu::Backends::VULKAN]
-                        } else {
-                            [wgpu::Backends::VULKAN, wgpu::Backends::GL]
-                        };
+                        let backend_env = std::env::var("TH07_BACKEND").ok();
+                        let order = backend_order(forces_gl_backend(backend_env.as_deref()));
 
                         let mut chosen = None;
                         let mut errors = Vec::new();
@@ -2291,14 +2299,91 @@ pub fn reexec_with_csd_fontconfig(title: &str) -> Option<std::process::ExitStatu
 mod tests {
     use super::*;
 
+    static KEY_TEST_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn pause_uses_enter_and_key_i_is_unbound() {
+        let _guard = KEY_TEST_LOCK.lock().expect("key test lock");
         assert_eq!(key_bit(KeyCode::KeyI), 0);
         assert_eq!(key_bit(KeyCode::Enter), button::TH_BUTTON_ENTER);
         assert_eq!(key_bit(KeyCode::Escape), button::TH_BUTTON_MENU);
         assert_eq!(parse_key_name("i"), 0);
         assert_eq!(parse_key_name("enter"), button::TH_BUTTON_ENTER);
         assert_eq!(parse_key_name("esc"), button::TH_BUTTON_MENU);
+    }
+
+    #[test]
+    fn key_rebinding_swaps_conflicts_and_restores_defaults() {
+        let _guard = KEY_TEST_LOCK.lock().expect("key test lock");
+        reset_default_keys();
+        assert_eq!(primary_key_label(0), "J");
+        assert_eq!(primary_key_label(4), "W");
+        set_primary_key(0, KeyCode::KeyW);
+        assert_eq!(primary_key_label(0), "W");
+        assert_eq!(primary_key_label(4), "J");
+        set_primary_key(99, KeyCode::KeyQ);
+        assert_eq!(primary_key_label(0), "W");
+        assert_eq!(primary_key_label(4), "J");
+        reset_default_keys();
+        assert_eq!(primary_key_label(0), "J");
+        assert_eq!(primary_key_label(4), "W");
+    }
+
+    #[test]
+    fn key_labels_and_d3d_argb_decode_match_platform_contract() {
+        assert_eq!(key_code_label(KeyCode::Escape), "ESC");
+        assert_eq!(key_code_label(KeyCode::ArrowUp), "UP");
+        assert_eq!(key_code_label(KeyCode::KeyA), "A");
+        assert_eq!(key_code_label(KeyCode::Digit7), "7");
+        let rgba = decode_argb(0xff11_2233);
+        assert!((rgba[0] - 0x11 as f32 / 255.0).abs() < 1e-6);
+        assert!((rgba[1] - 0x22 as f32 / 255.0).abs() < 1e-6);
+        assert!((rgba[2] - 0x33 as f32 / 255.0).abs() < 1e-6);
+        assert_eq!(rgba[3], 1.0);
+    }
+
+    #[test]
+    fn render_state_defaults_and_vertex_buffer_layout_match_game_window() {
+        let state = RenderFrameState::default();
+        assert_eq!(state.viewport, [0.0, 0.0, 640.0, 480.0, 0.0, 1.0]);
+        assert!(state.z_test && state.z_write && !state.fog_enabled);
+        assert_eq!(state.fog_start, 1000.0);
+        assert_eq!(state.fog_end, 5000.0);
+        assert!(state.clear_color.is_none());
+
+        assert_eq!(std::mem::size_of::<GpuVertex>(), 64);
+        let vertex = GpuVertex {
+            clip_pos: [0.25, -0.5, 0.75, 1.0],
+            uv: [0.125, 0.875],
+            color: [1.0, 0.5, 0.25, 0.75],
+            fog_color_op: [0.1, 0.2, 0.3, 1.0],
+            fog_factor: 0.5,
+            _pad: 0.0,
+        };
+        let bytes = vertices_as_bytes(&[vertex]);
+        assert_eq!(bytes.len(), 64);
+        let first = f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        assert_eq!(first, 0.25);
+        let uv_x = f32::from_le_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+        assert_eq!(uv_x, 0.125);
+        let last = f32::from_le_bytes([bytes[56], bytes[57], bytes[58], bytes[59]]);
+        assert_eq!(last, 0.5);
+    }
+
+    #[test]
+    fn backend_order_prefers_vulkan_unless_gl_or_zink_requested() {
+        assert!(!forces_gl_backend(None));
+        assert!(!forces_gl_backend(Some("vulkan")));
+        assert!(forces_gl_backend(Some("GL")));
+        assert!(forces_gl_backend(Some("zink")));
+        assert_eq!(
+            backend_order(false),
+            [wgpu::Backends::VULKAN, wgpu::Backends::GL]
+        );
+        assert_eq!(
+            backend_order(true),
+            [wgpu::Backends::GL, wgpu::Backends::VULKAN]
+        );
     }
 
     #[test]

@@ -117,4 +117,70 @@ mod tests {
         assert_eq!(tracks[0].loop_start_frame(), 44_100);
         assert_eq!(tracks[0].total_frames(), 176_400);
     }
+
+    #[test]
+    fn parse_table_stops_at_empty_record_and_ignores_partial_tail() {
+        let mut raw = vec![0u8; THBGM_FMT_RECORD_SIZE * 2 + 5];
+        raw[..11].copy_from_slice(b"th07_01.wav");
+        raw[THBGM_FMT_RECORD_SIZE + 1..THBGM_FMT_RECORD_SIZE + 12]
+            .copy_from_slice(b"th07_02.wav");
+        let tracks = ThBgmFormat::parse_table(&raw);
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].name, "th07_01.wav");
+    }
+
+    #[test]
+    fn frame_helpers_use_block_align_with_stereo_pcm_floor() {
+        let mut track = ThBgmFormat {
+            name: "track".to_owned(),
+            start_offset: 0,
+            preload_alloc_size: 0,
+            intro_length: 10,
+            total_length: 25,
+            format_tag: 1,
+            channels: 1,
+            sample_rate: 22_050,
+            avg_bytes_per_sec: 0,
+            block_align: 1,
+            bits_per_sample: 8,
+        };
+        assert_eq!(track.loop_start_frame(), 2);
+        assert_eq!(track.total_frames(), 6);
+        track.block_align = 4;
+        track.intro_length = 40;
+        track.total_length = 80;
+        assert_eq!(track.loop_start_frame(), 10);
+        assert_eq!(track.total_frames(), 20);
+        track.block_align = 6;
+        track.intro_length = 60;
+        track.total_length = 120;
+        assert_eq!(track.loop_start_frame(), 10);
+        assert_eq!(track.total_frames(), 20);
+    }
+
+    #[test]
+    fn read_pcm_reads_start_offset_and_total_length() {
+        let path = std::env::temp_dir().join(format!(
+            "th07-bgm-read-pcm-{}.bin",
+            std::process::id()
+        ));
+        let data = b"HEADER0123456789TAIL";
+        std::fs::write(&path, data).expect("write temp bgm");
+        let track = ThBgmFormat {
+            name: "slice".to_owned(),
+            start_offset: 6,
+            preload_alloc_size: 0,
+            intro_length: 4,
+            total_length: 10,
+            format_tag: 1,
+            channels: 2,
+            sample_rate: 44_100,
+            avg_bytes_per_sec: 0,
+            block_align: 4,
+            bits_per_sample: 16,
+        };
+        let pcm = track.read_pcm(&path).expect("read track slice");
+        assert_eq!(pcm, b"0123456789");
+        let _ = std::fs::remove_file(&path);
+    }
 }
