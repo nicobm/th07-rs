@@ -150,8 +150,8 @@ them.
 | :--- | ---: | ---: | ---: |
 | Golden format / pipeline checks | 22 | 22 | 100.00% |
 | Headless scenarios | 16 | 16 | 100.00% |
-| Live-asset scenarios | 10 | 19 | 52.63% |
-| All required scenarios | 26 | 35 | 74.29% |
+| Live-asset scenarios | 12 | 19 | 63.16% |
+| All required scenarios | 28 | 35 | 80.00% |
 | Engineering guardrails | 3 | 3 | 100.00% |
 
 Detected Rust `#[test]` functions: 372.
@@ -219,7 +219,7 @@ Guardrails passing: 3 / 3 (100.00%).
 | menu_open | live-assets | `example:tools/verify_gameplay.rs::menu_open` | covered | Difficulty Select menu opened with scripted confirm input renders non-blank |
 | stage1_boss_and_spellcard | live-assets | — | uncovered | Full stage 1 boss fight and spellcard flow not scripted yet |
 | pause_menu | live-assets | `example:tools/verify_gameplay.rs::pause_menu` | covered | Pause menu overlay renders over Stage 1 after scripted Escape and differs from unpaused control |
-| retry_flow | live-assets | — | uncovered | Player death, continue and retry menu flow not scripted yet |
+| retry_flow | live-assets | `example:tools/verify_gameplay.rs::retry_flow` | covered | Idling Stage 1 until lives are exhausted renders the retry/continue menu frame |
 | options_and_key_config_screens | live-assets | `example:tools/verify_gameplay.rs::options_and_key_config_screens` | covered | Options menu and Key Config screen render after scripted title-menu navigation |
 | options_save | live-assets | `example:tools/verify_gameplay.rs::options_save` | covered | Changing Initial Lives in Options writes a parseable 56-byte Th07.cfg in an isolated temp sandbox |
 | options_key_remap | live-assets | — | uncovered | Live key capture and rebinding from real keyboard events not scripted yet |
@@ -228,7 +228,7 @@ Guardrails passing: 3 / 3 (100.00%).
 | result_name_entry_live | live-assets | — | uncovered | Result name-entry, replay-save and score insertion flow not scripted yet |
 | demo_replay_playback | live-assets | `example:tools/verify_gameplay.rs::demo_replay_playback` | covered | Idle title transition plays the built-in demo replay frame distinct from the title screen |
 | replay_record_and_playback | live-assets | — | uncovered | Replay recording, save to replay directory and later playback flow not scripted yet |
-| stages_2_to_6_and_extra_phantasm | live-assets | — | uncovered | Stages 2-6 plus Extra/Phantasm flow not scripted yet |
+| stages_2_to_6_and_extra_phantasm | live-assets | `example:tools/verify_gameplay.rs::stages_2_to_6_and_extra_phantasm` | covered | Practice stages 2-6 and Extra/Phantasm stages render non-blank distinct frames using an unlocked score sandbox |
 | ending_playback | live-assets | — | uncovered | Ending and staff-roll playback from real assets not scripted yet |
 | all_shot_types_and_difficulties | live-assets | — | uncovered | All character/shot-type/difficulty combinations not scripted yet |
 | live_audio_bgm_sfx | live-assets | — | uncovered | Live BGM/SFX output not asserted (verify_gameplay runs with TH07_NO_AUDIO=1) |

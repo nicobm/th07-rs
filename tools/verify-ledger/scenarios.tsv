@@ -21,7 +21,7 @@ gl_zink_fallback	live-assets	example:tools/verify_gameplay.rs::gl_zink_fallback	
 menu_open	live-assets	example:tools/verify_gameplay.rs::menu_open	Difficulty Select menu opened with scripted confirm input renders non-blank
 stage1_boss_and_spellcard	live-assets	-	Full stage 1 boss fight and spellcard flow not scripted yet
 pause_menu	live-assets	example:tools/verify_gameplay.rs::pause_menu	Pause menu overlay renders over Stage 1 after scripted Escape and differs from unpaused control
-retry_flow	live-assets	-	Player death, continue and retry menu flow not scripted yet
+retry_flow	live-assets	example:tools/verify_gameplay.rs::retry_flow	Idling Stage 1 until lives are exhausted renders the retry/continue menu frame
 options_and_key_config_screens	live-assets	example:tools/verify_gameplay.rs::options_and_key_config_screens	Options menu and Key Config screen render after scripted title-menu navigation
 options_save	live-assets	example:tools/verify_gameplay.rs::options_save	Changing Initial Lives in Options writes a parseable 56-byte Th07.cfg in an isolated temp sandbox
 options_key_remap	live-assets	-	Live key capture and rebinding from real keyboard events not scripted yet
@@ -30,7 +30,7 @@ result_menu_navigation	live-assets	example:tools/verify_gameplay.rs::result_menu
 result_name_entry_live	live-assets	-	Result name-entry, replay-save and score insertion flow not scripted yet
 demo_replay_playback	live-assets	example:tools/verify_gameplay.rs::demo_replay_playback	Idle title transition plays the built-in demo replay frame distinct from the title screen
 replay_record_and_playback	live-assets	-	Replay recording, save to replay directory and later playback flow not scripted yet
-stages_2_to_6_and_extra_phantasm	live-assets	-	Stages 2-6 plus Extra/Phantasm flow not scripted yet
+stages_2_to_6_and_extra_phantasm	live-assets	example:tools/verify_gameplay.rs::stages_2_to_6_and_extra_phantasm	Practice stages 2-6 and Extra/Phantasm stages render non-blank distinct frames using an unlocked score sandbox
 ending_playback	live-assets	-	Ending and staff-roll playback from real assets not scripted yet
 all_shot_types_and_difficulties	live-assets	-	All character/shot-type/difficulty combinations not scripted yet
 live_audio_bgm_sfx	live-assets	-	Live BGM/SFX output not asserted (verify_gameplay runs with TH07_NO_AUDIO=1)
