@@ -153,8 +153,8 @@ them.
 | :--- | ---: | ---: | ---: |
 | Golden format / pipeline checks | 22 | 22 | 100.00% |
 | Headless scenarios | 16 | 16 | 100.00% |
-| Live-asset scenarios | 16 | 20 | 80.00% |
-| All required scenarios | 32 | 36 | 88.89% |
+| Live-asset scenarios | 18 | 20 | 90.00% |
+| All required scenarios | 34 | 36 | 94.44% |
 | Engineering guardrails | 3 | 3 | 100.00% |
 
 Detected Rust `#[test]` functions: 372.
@@ -228,10 +228,10 @@ Guardrails passing: 3 / 3 (100.00%).
 | options_key_remap | live-assets | `example:tools/verify_gameplay.rs::options_key_remap` | covered | Key Config captures scripted Q for Shoot, updates the label and saves a parseable Th07.cfg in sandbox |
 | music_room_navigation | live-assets | `example:tools/verify_gameplay.rs::music_room_navigation` | covered | Music room list renders and selecting a track updates the comment frame |
 | result_menu_navigation | live-assets | `example:tools/verify_gameplay.rs::result_menu_navigation` | covered | Result menu difficulty-select screen and selected-difficulty score page render |
-| result_name_entry_live | live-assets | — | uncovered | Result name-entry, replay-save and score insertion flow not scripted yet |
+| result_name_entry_live | live-assets | `example:tools/verify_gameplay.rs::result_name_entry_live` | covered | Retry menu return-to-title path enters ResultScreen name entry and renders the alphabet grid with a clean score sandbox |
 | demo_replay_playback | live-assets | `example:tools/verify_gameplay.rs::demo_replay_playback` | covered | Idle title transition plays the built-in demo replay frame distinct from the title screen |
 | replay_browser_playback | live-assets | `example:tools/verify_gameplay.rs::replay_browser_playback` | covered | Replay Browser lists a sandbox .rpy, starts it and renders a non-blank gameplay frame |
-| replay_record_and_playback | live-assets | — | uncovered | Replay recording and saving from a completed run into the replay directory not scripted yet |
+| replay_record_and_playback | live-assets | `example:tools/verify_gameplay.rs::replay_record_and_playback` | covered | Retry-path Result sequence saves the live-recorded T7RP replay into sandbox replay/ and Replay Browser plays it back |
 | stages_2_to_6_and_extra_phantasm | live-assets | `example:tools/verify_gameplay.rs::stages_2_to_6_and_extra_phantasm` | covered | Practice stages 2-6 and Extra/Phantasm stages render non-blank distinct frames using an unlocked score sandbox |
 | ending_playback | live-assets | — | uncovered | Ending and staff-roll playback from real assets not scripted yet |
 | all_shot_types_and_difficulties | live-assets | `example:tools/verify_gameplay.rs::all_shot_types_and_difficulties` | covered | All 6 shot types x 6 difficulties start Stage 1/Extra/Phantasm with an unlocked score sandbox and render non-blank frames |

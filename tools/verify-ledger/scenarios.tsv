@@ -27,10 +27,10 @@ options_save	live-assets	example:tools/verify_gameplay.rs::options_save	Changing
 options_key_remap	live-assets	example:tools/verify_gameplay.rs::options_key_remap	Key Config captures scripted Q for Shoot, updates the label and saves a parseable Th07.cfg in sandbox
 music_room_navigation	live-assets	example:tools/verify_gameplay.rs::music_room_navigation	Music room list renders and selecting a track updates the comment frame
 result_menu_navigation	live-assets	example:tools/verify_gameplay.rs::result_menu_navigation	Result menu difficulty-select screen and selected-difficulty score page render
-result_name_entry_live	live-assets	-	Result name-entry, replay-save and score insertion flow not scripted yet
+result_name_entry_live	live-assets	example:tools/verify_gameplay.rs::result_name_entry_live	Retry menu return-to-title path enters ResultScreen name entry and renders the alphabet grid with a clean score sandbox
 demo_replay_playback	live-assets	example:tools/verify_gameplay.rs::demo_replay_playback	Idle title transition plays the built-in demo replay frame distinct from the title screen
 replay_browser_playback	live-assets	example:tools/verify_gameplay.rs::replay_browser_playback	Replay Browser lists a sandbox .rpy, starts it and renders a non-blank gameplay frame
-replay_record_and_playback	live-assets	-	Replay recording and saving from a completed run into the replay directory not scripted yet
+replay_record_and_playback	live-assets	example:tools/verify_gameplay.rs::replay_record_and_playback	Retry-path Result sequence saves the live-recorded T7RP replay into sandbox replay/ and Replay Browser plays it back
 stages_2_to_6_and_extra_phantasm	live-assets	example:tools/verify_gameplay.rs::stages_2_to_6_and_extra_phantasm	Practice stages 2-6 and Extra/Phantasm stages render non-blank distinct frames using an unlocked score sandbox
 ending_playback	live-assets	-	Ending and staff-roll playback from real assets not scripted yet
 all_shot_types_and_difficulties	live-assets	example:tools/verify_gameplay.rs::all_shot_types_and_difficulties	All 6 shot types x 6 difficulties start Stage 1/Extra/Phantasm with an unlocked score sandbox and render non-blank frames
