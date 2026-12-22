@@ -1,5 +1,16 @@
 # Agent instructions
 
+## Language policy: 100% Rust always
+
+- Every programming artifact in this repository must be written in Rust: application
+  code, tests, tools, generators, validators and automation.
+- Do not add or create Python, shell scripts, JavaScript/TypeScript, C/C++, Ruby, Perl
+  or any other programming language in the repository, including temporary helper files.
+- Do not use Python for code generation, file editing or one-off tasks. Temporary
+  one-off helpers must also be Rust (for example a temporary Cargo example) and must
+  be removed before committing.
+- If a non-Rust programming file is found, remove it and replace its functionality in Rust.
+
 ## Source of truth
 
 - C++ reference: `some100/th07` (`https://github.com/some100/th07`), the matching
@@ -7,11 +18,6 @@
 - This repository is a pure-Rust port of Touhou 07 (`東方妖々夢　～ Perfect Cherry Blossom.`).
   Preserve `#![forbid(unsafe_code)]`, `#![deny(clippy::unwrap_used, clippy::panic)]`,
   and the existing Wayland/Vulkan/GL + pure-Rust audio architecture.
-- **100% Rust policy:** every programming artifact in this repository must be written
-  in Rust — application code, tests, tools, generators, validators and automation.
-  Do not add Python, shell scripts, JavaScript/TypeScript, C/C++ or any other
-  programming language. Temporary one-off helpers must also be Rust (for example a
-  temporary Cargo example) and must be removed before committing.
 - Compare behavior directly against the C++ reference. Do not invent or “improve”
   game behavior. Match existing architecture, naming and local style.
 - Add or update tests for pure logic, formats, replay, ECL, RNG, collisions and edge cases.
