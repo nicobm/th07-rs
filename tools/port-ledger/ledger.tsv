@@ -8,10 +8,10 @@ EffectManager	src/effect.rs	verified	Effect pool, weather/particle init and upda
 Ending	src/ending.rs;src/screens/ending.rs	verified	Ending script parsing, epilogue/staff-roll screen and fade helpers
 EnemyEclInstr	src/combat/mod.rs	verified	24-entry EX instruction table (Alice, Youmu, Yuyuko, Prismriver and generic behaviors)
 EnemyManager	src/combat/mod.rs	verified	Enemy pool, synchronous SpawnEnemy/SpawnEnemyEx, despawn, ECL timeline, callbacks, collision and boss drawing
-GameManager	src/game/mod.rs;src/system/mod.rs;src/screens/score_file.rs	verified	Stage/game session state, score/cherry/rank rules, integrity checks and run progression
+GameManager	src/gamemanager.rs;src/system/mod.rs;src/screens/score_file.rs	verified	Stage/game session state, score/cherry/rank rules, integrity checks and run progression
 Global	src/core/global.rs;src/chain.rs;src/timer.rs;src/unsorted.rs;src/core/zun_math.rs;src/debugprint.rs;src/core/memory.rs;src/system/controller.rs;src/assets/mod.rs	verified	Chain, timer, controller/file-system globals, error log, RNG, math helpers and no-op debug print
 Gui	src/ui/mod.rs;src/ui/dialogue.rs;src/ui/msg_parser.rs	verified	HUD, spellcard/boss gauges, dialogue VM (MSG) and dialogue rendering
-ItemManager	src/item.rs;src/game/mod.rs;src/combat/mod.rs	verified	Item spawn, gravity, collection, cancel and draw
+ItemManager	src/item.rs;src/gamemanager.rs;src/combat/mod.rs	verified	Item spawn, gravity, collection, cancel and draw
 Main	src/bin/th07.rs;src/version.rs;build.rs;src/platform/mod.rs	verified	Win32 entry point, game window procedure and D3D8 presentation replaced by Wayland/winit + wgpu Vulkan/GL facade; CLI (including --version/-V/version with SemVer label and embedded git commit plus --help), input/key binding, window defaults, render-state defaults, vertex layout, ARGB decode, backend order and CSD font handling verified by Rust tests
 MainMenu	src/screens/mod.rs	verified	Title menu, difficulty/shot/practice/replay select, options and key config screens
 MidiOutput	src/core/midi.rs;src/audio/output.rs;src/sound.rs	verified	SMF parsing, per-track sequencing, running status, tempo/loops, fade-out and channel state verified by tests; Windows MIDI device replaced by pure-Rust software synth backend

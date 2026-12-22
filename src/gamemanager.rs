@@ -1,7 +1,14 @@
-//! Core Touhou 07 game state (`GameManager`), Cherry & Supernatural Border
-//! mechanics, items, sakura petal effects, and the 20-track Music Room.
+//! `Cirno-Labs/th07/src/gamemanager.cpp` / `gamemanager.h`: core Touhou 07
+//! game state (`GameManager`), Cherry & Supernatural Border mechanics, items,
+//! sakura petal effects and the 20-track Music Room.
 
 use crate::anm::AnmVm;
+
+/// `GameManager::IsInPlayArea` arena bounds (`gamemanager.cpp`).
+pub const PLAY_AREA_WIDTH: f32 = 384.0;
+pub const PLAY_AREA_HEIGHT: f32 = 448.0;
+/// `IncrementStatCounter` hard ceiling (`gamemanager.cpp`).
+pub const MAX_STAT_COUNTER: u32 = 999_999;
 
 pub const CHERRY_PLUS_MAX: i32 = 50_000;
 /// Supernatural Border duration (`Player.cpp:2103`: `540` frames = 9 seconds).
@@ -25,7 +32,36 @@ pub const RANK_ARRAY: [[i32; 3]; 6] = [
 pub fn is_in_bounds(x: f32, y: f32, width_px: f32, height_px: f32) -> bool {
     let hw = width_px / 2.0;
     let hh = height_px / 2.0;
-    x + hw >= 0.0 && x - hw <= 384.0 && y + hh >= 0.0 && y - hh <= 448.0
+    x + hw >= 0.0
+        && x - hw <= PLAY_AREA_WIDTH
+        && y + hh >= 0.0
+        && y - hh <= PLAY_AREA_HEIGHT
+}
+
+/// `GameManager::IsInPlayArea` (`gamemanager.cpp`): same box test under the
+/// Cirno-Labs name.
+#[must_use]
+pub fn is_in_play_area(x: f32, y: f32, width: f32, height: f32) -> bool {
+    is_in_bounds(x, y, width, height)
+}
+
+/// `ChecksumBytes` (`gamemanager.cpp`): sums bytes and advances the running
+/// `checksum` by `checksum_key_e2` once per byte.
+pub fn checksum_bytes(data: &[u8], checksum: &mut i32, checksum_key_e2: u32) -> i32 {
+    let mut sum = 0i32;
+    for &byte in data {
+        sum = sum.wrapping_add(i32::from(byte));
+        *checksum = checksum.wrapping_add(checksum_key_e2 as i32);
+    }
+    sum
+}
+
+/// `IncrementStatCounter` (`gamemanager.cpp`): increments under 999,999,
+/// ignoring `max`.
+pub fn increment_stat_counter(count: &mut u32, _max: u32) {
+    if *count < MAX_STAT_COUNTER {
+        *count += 1;
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -412,8 +448,9 @@ impl GameState {
         activated
     }
 
-    /// Exact port of `GameManager::IncreaseSubrank` (`GameManager.cpp:879-891`).
-    pub fn increase_subrank(&mut self, amount: i32) {
+    /// `GameManager::AddSubRank` (`gamemanager.cpp`): adds hundredths to the
+    /// rank, clamping at the difficulty's max.
+    pub fn add_sub_rank(&mut self, amount: i32) {
         let max_rank = RANK_ARRAY[self.difficulty as usize][2];
         self.subrank = self.subrank.saturating_add(amount);
         while self.subrank >= 100 {
@@ -425,8 +462,9 @@ impl GameState {
         }
     }
 
-    /// Exact port of `GameManager::DecreaseSubrank` (`GameManager.cpp:894-906`).
-    pub fn decrease_subrank(&mut self, amount: i32) {
+    /// `GameManager::SubSubRank` (`gamemanager.cpp`): subtracts hundredths
+    /// from the rank, clamping at the difficulty's min.
+    pub fn sub_sub_rank(&mut self, amount: i32) {
         let min_rank = RANK_ARRAY[self.difficulty as usize][1];
         self.subrank = self.subrank.saturating_sub(amount);
         while self.subrank < 0 {
@@ -436,6 +474,16 @@ impl GameState {
         if self.rank < min_rank {
             self.rank = min_rank;
         }
+    }
+
+    /// Legacy name for `add_sub_rank`.
+    pub fn increase_subrank(&mut self, amount: i32) {
+        self.add_sub_rank(amount);
+    }
+
+    /// Legacy name for `sub_sub_rank`.
+    pub fn decrease_subrank(&mut self, amount: i32) {
+        self.sub_sub_rank(amount);
     }
 
     /// Exact point-item extend thresholds from `ItemManager.cpp:288-314`.
@@ -856,5 +904,30 @@ mod tests {
         assert_eq!(st.lives, 2);
         assert_eq!(st.extends_from_points, -1);
         assert_eq!(st.point_items, 501);
+    }
+
+    #[test]
+    fn checksum_bytes_play_area_counter_and_subrank_names_match_cirno() {
+        let mut checksum = 5;
+        let sum = checksum_bytes(&[1, 2, 3], &mut checksum, 10);
+        assert_eq!(sum, 6);
+        assert_eq!(checksum, 35);
+        assert!(is_in_play_area(0.0, 0.0, 16.0, 16.0));
+        assert!(is_in_play_area(392.0, 0.0, 16.0, 16.0));
+        assert!(!is_in_play_area(392.1, 0.0, 16.0, 16.0));
+        let mut count = MAX_STAT_COUNTER - 1;
+        increment_stat_counter(&mut count, 5);
+        assert_eq!(count, MAX_STAT_COUNTER);
+        increment_stat_counter(&mut count, 5);
+        assert_eq!(count, MAX_STAT_COUNTER);
+
+        let mut st = GameState::new(Difficulty::Normal, ShotType::ReimuA, 1, false);
+        let rank = st.rank;
+        st.add_sub_rank(150);
+        assert_eq!(st.rank, rank + 1);
+        assert_eq!(st.subrank, 50);
+        st.sub_sub_rank(150);
+        assert_eq!(st.rank, rank);
+        assert_eq!(st.subrank, 0);
     }
 }

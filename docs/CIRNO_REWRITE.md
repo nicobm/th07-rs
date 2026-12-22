@@ -38,13 +38,13 @@ clean-room matching decompilation
 | `src/spriteengine.cpp`, `src/sprite.h` | `src/spriteengine.rs`, `src/spriteengine/parser.rs` | moved to top-level with `SpriteEngine`/`Sprite` aliases; ANM parser/VM tests retained; legacy `crate::anm` shim kept |
 | `src/enemy.cpp`, `src/enemy.h`, `src/enemyscript.cpp`, `src/enemyscript.h` | `src/combat/mod.rs`, `src/combat/ecl_parser.rs` | pending |
 | `src/bullet.cpp`, `src/bullet.h` | `src/combat/bullet_manager.rs`, `src/player/shots.rs` | pending |
-| `src/item.cpp`, `src/item.h` | `src/item.rs`, `src/combat/mod.rs`, `src/game/mod.rs` | item tables, ring spawn, collect/convert/recycle and PoC rules aligned; legacy `combat::item_manager` shim kept |
+| `src/item.cpp`, `src/item.h` | `src/item.rs`, `src/combat/mod.rs`, `src/gamemanager.rs` | item tables, ring spawn, collect/convert/recycle and PoC rules aligned; legacy `combat::item_manager` shim kept |
 | `src/player.cpp`, `src/player.h` | `src/player.rs`, `src/player/shots.rs`, `src/player/sht_parser.rs` | moved to top-level player module; movement/shots/bombs/collision tests retained |
 | `src/bomb.cpp` | `src/player/bomb_data.rs` | pending |
 | `src/screeneffect.cpp`, `src/screeneffect.h` | `src/screeneffect.rs` | ported types 0-4 order/callbacks; `effect` shim kept |
 | `src/effect.cpp`, `src/effect.h` | `src/effect.rs` | moved to top-level and aligned SpawnEffect/SpawnEffectWithVelocity/SpawnReservedEffect/OnUpdate/OnDraw/Added/Deleted names; tests retained |
 | `src/stage.cpp`, `src/stage.h` | `src/stage.rs`, `src/stage/std_parser.rs` | moved to top-level; HermiteInterpolate named/aligned, stage VM/camera/fog/draw tests retained; legacy `player::stage`/`player::std_parser` re-export shims |
-| `src/gamemanager.cpp`, `src/gamemanager.h` | `src/game/mod.rs`, `src/system/mod.rs`, `src/replay/controller.rs` | pending |
+| `src/gamemanager.cpp`, `src/gamemanager.h` | `src/gamemanager.rs`, `src/system/mod.rs`, `src/replay/controller.rs` | moved to top-level; IsInPlayArea/ChecksumBytes/IncrementStatCounter/AddSubRank/SubSubRank aligned, legacy `crate::game` shim kept |
 | `src/replay.cpp`, `src/replay.h`, `src/replay_globals.cpp` | `src/replay.rs`, `src/replay/file_format.rs`, `src/replay/controller.rs` | moved to top-level replay module; format/controller tests retained |
 | `src/gui.cpp`, `src/gui.h` | `src/ui/mod.rs`, `src/ui/dialogue.rs`, `src/ui/msg_parser.rs` | pending |
 | `src/ascii.cpp`, `src/ascii.h` | `src/ui/ascii_manager.rs`, `src/ui/pause_menu.rs`, `src/ui/retry_menu.rs` | pending |
