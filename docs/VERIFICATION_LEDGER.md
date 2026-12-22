@@ -150,8 +150,8 @@ them.
 | :--- | ---: | ---: | ---: |
 | Golden format / pipeline checks | 22 | 22 | 100.00% |
 | Headless scenarios | 16 | 16 | 100.00% |
-| Live-asset scenarios | 13 | 19 | 68.42% |
-| All required scenarios | 29 | 35 | 82.86% |
+| Live-asset scenarios | 14 | 20 | 70.00% |
+| All required scenarios | 30 | 36 | 83.33% |
 | Engineering guardrails | 3 | 3 | 100.00% |
 
 Detected Rust `#[test]` functions: 372.
@@ -227,7 +227,8 @@ Guardrails passing: 3 / 3 (100.00%).
 | result_menu_navigation | live-assets | `example:tools/verify_gameplay.rs::result_menu_navigation` | covered | Result menu difficulty-select screen and selected-difficulty score page render |
 | result_name_entry_live | live-assets | — | uncovered | Result name-entry, replay-save and score insertion flow not scripted yet |
 | demo_replay_playback | live-assets | `example:tools/verify_gameplay.rs::demo_replay_playback` | covered | Idle title transition plays the built-in demo replay frame distinct from the title screen |
-| replay_record_and_playback | live-assets | — | uncovered | Replay recording, save to replay directory and later playback flow not scripted yet |
+| replay_browser_playback | live-assets | `example:tools/verify_gameplay.rs::replay_browser_playback` | covered | Replay Browser lists a sandbox .rpy, starts it and renders a non-blank gameplay frame |
+| replay_record_and_playback | live-assets | — | uncovered | Replay recording and saving from a completed run into the replay directory not scripted yet |
 | stages_2_to_6_and_extra_phantasm | live-assets | `example:tools/verify_gameplay.rs::stages_2_to_6_and_extra_phantasm` | covered | Practice stages 2-6 and Extra/Phantasm stages render non-blank distinct frames using an unlocked score sandbox |
 | ending_playback | live-assets | — | uncovered | Ending and staff-roll playback from real assets not scripted yet |
 | all_shot_types_and_difficulties | live-assets | `example:tools/verify_gameplay.rs::all_shot_types_and_difficulties` | covered | All 6 shot types x 6 difficulties start Stage 1/Extra/Phantasm with an unlocked score sandbox and render non-blank frames |

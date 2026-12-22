@@ -26,6 +26,7 @@ const CASE_STAGE1_VULKAN: &str = "stage1_vulkan";
 const CASE_RETRY_FLOW: &str = "retry_flow";
 const CASE_STAGES_EXTRA: &str = "stages_2_to_6_and_extra_phantasm";
 const CASE_ALL_SHOTS_DIFFS: &str = "all_shot_types_and_difficulties";
+const CASE_REPLAY_BROWSER: &str = "replay_browser_playback";
 const CASE_GL_ZINK_FALLBACK: &str = "gl_zink_fallback";
 
 fn link_asset(src: &Path, dst: &Path) -> Result<(), String> {
@@ -84,6 +85,40 @@ impl SandboxDir {
         let score_bytes = scores.to_bytes();
         std::fs::write(sandbox.path.join("score.dat"), score_bytes)
             .map_err(|e| format!("write sandbox score.dat: {e}"))?;
+        Ok(sandbox)
+    }
+
+    fn for_replay_playback(assets_dir: &Path) -> Result<Self, String> {
+        let sandbox = Self::for_assets(assets_dir)?;
+        let replay_dir = sandbox.path.join("replay");
+        std::fs::create_dir_all(&replay_dir)
+            .map_err(|e| format!("create sandbox replay dir: {e}"))?;
+        let mut recorder = th07::replay::ReplayController::new();
+        recorder.begin_recording(
+            th07::game::Difficulty::Normal,
+            th07::game::ShotType::ReimuA,
+            th07::replay::Th07Config::default(),
+        );
+        let state = th07::game::GameState::new(
+            th07::game::Difficulty::Normal,
+            th07::game::ShotType::ReimuA,
+            1,
+            false,
+        );
+        recorder.begin_stage_recording(1, &state, 1);
+        for frame in 0..300u32 {
+            let input = if (10..300).contains(&frame) {
+                th07::core::button::TH_BUTTON_SHOOT
+            } else {
+                0
+            };
+            recorder.record_frame(input, 0, 60.0);
+        }
+        let bytes = recorder
+            .export_recorded_bytes(0)
+            .ok_or_else(|| "failed to build synthetic replay bytes".to_owned())?;
+        std::fs::write(replay_dir.join("th7_01.rpy"), bytes)
+            .map_err(|e| format!("write sandbox replay: {e}"))?;
         Ok(sandbox)
     }
 
@@ -228,20 +263,20 @@ fn main() {
     let retry_png = tmp.join("th07_verify_retry.png");
     let gl_png = tmp.join("th07_verify_gl.png");
 
-    println!("[1/13] {CASE_TITLE_VULKAN}: Capturing Title Screen (Vulkan)...");
+    println!("[1/14] {CASE_TITLE_VULKAN}: Capturing Title Screen (Vulkan)...");
     let (tw, th, t_colors) = run_capture(&bin, &assets_dir, &title_png, 25, 35, "", None)
         .expect("title screen capture failed");
     println!("  OK: {tw}x{th}, {t_colors} quantized colors ({})", title_png.display());
     assert!(t_colors > 40, "title screen looks blank ({t_colors} colors)");
 
-    println!("[2/13] {CASE_MENU_OPEN}: Capturing Difficulty Select menu after scripted confirm...");
+    println!("[2/14] {CASE_MENU_OPEN}: Capturing Difficulty Select menu after scripted confirm...");
     let (mw, mh, m_colors) =
         run_capture(&bin, &assets_dir, &menu_png, 45, 55, "20-23:z", None)
             .expect("menu open capture failed");
     println!("  OK: {mw}x{mh}, {m_colors} quantized colors ({})", menu_png.display());
     assert!(m_colors > 40, "menu screen looks blank ({m_colors} colors)");
 
-    println!("[3/13] {CASE_OPTIONS_KEY_CONFIG}: Capturing Options and Key Config screens...");
+    println!("[3/14] {CASE_OPTIONS_KEY_CONFIG}: Capturing Options and Key Config screens...");
     let options_script = "20-23:s,30-33:s,40-43:s,50-53:s,60-63:s,70-73:z";
     let (ow, oh, o_colors) =
         run_capture(&bin, &assets_dir, &options_png, 90, 100, options_script, None)
@@ -262,7 +297,7 @@ fn main() {
         "key config screen should differ from options screen"
     );
 
-    println!("[4/13] {CASE_OPTIONS_SAVE}: Changing Initial Lives and verifying Th07.cfg save...");
+    println!("[4/14] {CASE_OPTIONS_SAVE}: Changing Initial Lives and verifying Th07.cfg save...");
     let sandbox = SandboxDir::for_assets(&assets_dir).expect("create config sandbox");
     let base_config = th07::replay::Th07Config::default();
     let expected_lives = {
@@ -294,7 +329,7 @@ fn main() {
     );
     drop(sandbox);
 
-    println!("[5/13] {CASE_MUSIC_ROOM}: Capturing Music Room list and selected-track comment...");
+    println!("[5/14] {CASE_MUSIC_ROOM}: Capturing Music Room list and selected-track comment...");
     let music_script = "20-23:s,30-33:s,40-43:s,50-53:s,60-63:z";
     let (mlw, mlh, ml_colors) =
         run_capture(&bin, &assets_dir, &music_list_png, 150, 160, music_script, None)
@@ -314,7 +349,7 @@ fn main() {
         "selecting a track should change the music room frame"
     );
 
-    println!("[6/13] {CASE_PAUSE_MENU}: Capturing pause menu during Stage 1...");
+    println!("[6/14] {CASE_PAUSE_MENU}: Capturing pause menu during Stage 1...");
     let stage_enter_script = "20-23:z,40-43:z,60-63:z";
     let (pcw, pch, pc_colors) = run_capture(
         &bin,
@@ -340,7 +375,7 @@ fn main() {
         "pause menu overlay should change the stage frame"
     );
 
-    println!("[7/13] {CASE_RESULT_MENU}: Capturing Result menu difficulty select and score page...");
+    println!("[7/14] {CASE_RESULT_MENU}: Capturing Result menu difficulty select and score page...");
     let result_script = "20-23:s,30-33:s,40-43:s,50-53:z";
     let (rdw, rdh, rd_colors) =
         run_capture(&bin, &assets_dir, &result_difficulty_png, 150, 160, result_script, None)
@@ -359,7 +394,7 @@ fn main() {
         "selecting a difficulty should open a different result page"
     );
 
-    println!("[8/13] {CASE_DEMO_REPLAY}: Letting the title idle into built-in demo replay playback...");
+    println!("[8/14] {CASE_DEMO_REPLAY}: Letting the title idle into built-in demo replay playback...");
     let (dw, dh, d_colors) =
         run_capture(&bin, &assets_dir, &demo_png, 920, 940, "", None)
             .expect("demo replay capture failed");
@@ -371,7 +406,7 @@ fn main() {
         "auto-demo replay playback should leave the title screen"
     );
 
-    println!("[9/13] {CASE_STAGE1_VULKAN}: Capturing Stage 1 Gameplay (3D STD + ECL + ANM sprites)...");
+    println!("[9/14] {CASE_STAGE1_VULKAN}: Capturing Stage 1 Gameplay (3D STD + ECL + ANM sprites)...");
     let script = "20-23:z,40-43:z,60-63:z,90-240:z,150-240:shift";
     let (sw, sh, s_colors) =
         run_capture(&bin, &assets_dir, &stage1_png, 220, 235, script, None)
@@ -379,7 +414,7 @@ fn main() {
     println!("  OK: {sw}x{sh}, {s_colors} quantized colors ({})", stage1_png.display());
     assert!(s_colors > 40, "stage 1 frame looks blank ({s_colors} colors)");
 
-    println!("[10/13] {CASE_RETRY_FLOW}: Idling Stage 1 until the retry/continue menu appears...");
+    println!("[10/14] {CASE_RETRY_FLOW}: Idling Stage 1 until the retry/continue menu appears...");
     let (rw, rh, r_colors) = run_capture(
         &bin,
         &assets_dir,
@@ -398,7 +433,7 @@ fn main() {
         "retry menu should differ from active Stage 1 gameplay"
     );
 
-    println!("[11/13] {CASE_STAGES_EXTRA}: Capturing Practice stages 2-6 and Extra/Phantasm...");
+    println!("[11/14] {CASE_STAGES_EXTRA}: Capturing Practice stages 2-6 and Extra/Phantasm...");
     let stage_sandbox =
         SandboxDir::for_unlocked_gameplay(&assets_dir).expect("create unlocked score sandbox");
     let mut stage_digests = HashSet::new();
@@ -453,7 +488,7 @@ fn main() {
     drop(stage_sandbox);
 
     println!(
-        "[12/13] {CASE_ALL_SHOTS_DIFFS}: Capturing all 6 shot types x 6 difficulties in Stage 1..."
+        "[12/14] {CASE_ALL_SHOTS_DIFFS}: Capturing all 6 shot types x 6 difficulties in Stage 1..."
     );
     let matrix_sandbox =
         SandboxDir::for_unlocked_gameplay(&assets_dir).expect("create matrix score sandbox");
@@ -534,7 +569,24 @@ fn main() {
     );
     drop(matrix_sandbox);
 
-    println!("[13/13] {CASE_GL_ZINK_FALLBACK}: Capturing Title Screen via OpenGL / Mesa Zink fallback...");
+    println!("[13/14] {CASE_REPLAY_BROWSER}: Playing a sandbox .rpy through the Replay Browser...");
+    let replay_sandbox =
+        SandboxDir::for_replay_playback(&assets_dir).expect("create replay sandbox");
+    let replay_png = tmp.join("th07_verify_replay.png");
+    let replay_script = "20-23:s,30-33:s,40-43:z,70-73:z";
+    let (rpw, rph, rp_colors) =
+        run_capture(&bin, replay_sandbox.path(), &replay_png, 180, 195, replay_script, None)
+            .expect("replay browser playback capture failed");
+    println!("  OK replay playback: {rpw}x{rph}, {rp_colors} quantized colors");
+    assert!(rp_colors > 40, "replay playback frame looks blank");
+    assert_ne!(
+        png_digest(&title_png).expect("title digest"),
+        png_digest(&replay_png).expect("replay digest"),
+        "replay playback should leave the title screen"
+    );
+    drop(replay_sandbox);
+
+    println!("[14/14] {CASE_GL_ZINK_FALLBACK}: Capturing Title Screen via OpenGL / Mesa Zink fallback...");
     let (gw, gh, g_colors) =
         run_capture(&bin, &assets_dir, &gl_png, 25, 35, "", Some("gl"))
             .expect("OpenGL fallback capture failed");
