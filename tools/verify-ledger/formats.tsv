@@ -15,8 +15,8 @@ STD stage-script execution	stage	test:src/player/stage.rs::jump_uses_instruction
 Shift-JIS/CP932 decoder	text	test:src/compat/shift_jis.rs::decodes_fullwidth_music_note_and_kanji	CP932 fullwidth/kanji and music-note decoding
 score.dat TH7K container	score	test:src/screens/score_file.rs::score_dat_th7k_roundtrip	TH7K high-score container serialization and parse round-trip
 score.dat checksum and CLRD/PSCR	score	test:src/screens/score_file.rs::decode_official_score_dat_computes_rotl3_checksum	ROTL3 official score.dat checksum, CLRD/PSCR state and unlock flags
-Ending .end script parser	ending	test:src/screens/end_script.rs::parses_core_end_script_directives_and_text	Shift-JIS .end directive and dialogue parser
-Ending fade curve	ending	test:src/screens/end_script.rs::fade_overlay_matches_ending_cpp_bounds	Fade-out/in black/white curve and completion bounds
+Ending .end script parser	ending	test:src/ending.rs::parses_core_end_script_directives_and_text	Shift-JIS .end directive and dialogue parser
+Ending fade curve	ending	test:src/ending.rs::fade_overlay_matches_ending_cpp_bounds	Fade-out/in black/white curve and completion bounds
 ZUN trig helper	math	test:src/core/zun_math.rs::sincosmul_uses_cos_x_and_sin_y	Inline sincosf/trig helper semantics
 RNG seed sequence	rng	test:src/unsorted.rs::known_seed_sequence	Deterministic TH07 RNG sequence for a known seed
 THTX embedded texture formats	anm	test:src/anm/parser.rs::decode_thtx_formats_match_d3d_pixel_layouts	A8R8G8B8/A1R5G5B5/R5G6B5/R8G8B8/A4R4G4B4/Gray8 THTX pixel conversion

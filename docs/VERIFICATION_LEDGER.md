@@ -195,8 +195,8 @@ Guardrails passing: 3 / 3 (100.00%).
 | Shift-JIS/CP932 decoder | text | `test:src/compat/shift_jis.rs::decodes_fullwidth_music_note_and_kanji` | covered | CP932 fullwidth/kanji and music-note decoding |
 | score.dat TH7K container | score | `test:src/screens/score_file.rs::score_dat_th7k_roundtrip` | covered | TH7K high-score container serialization and parse round-trip |
 | score.dat checksum and CLRD/PSCR | score | `test:src/screens/score_file.rs::decode_official_score_dat_computes_rotl3_checksum` | covered | ROTL3 official score.dat checksum, CLRD/PSCR state and unlock flags |
-| Ending .end script parser | ending | `test:src/screens/end_script.rs::parses_core_end_script_directives_and_text` | covered | Shift-JIS .end directive and dialogue parser |
-| Ending fade curve | ending | `test:src/screens/end_script.rs::fade_overlay_matches_ending_cpp_bounds` | covered | Fade-out/in black/white curve and completion bounds |
+| Ending .end script parser | ending | `test:src/ending.rs::parses_core_end_script_directives_and_text` | covered | Shift-JIS .end directive and dialogue parser |
+| Ending fade curve | ending | `test:src/ending.rs::fade_overlay_matches_ending_cpp_bounds` | covered | Fade-out/in black/white curve and completion bounds |
 | ZUN trig helper | math | `test:src/core/zun_math.rs::sincosmul_uses_cos_x_and_sin_y` | covered | Inline sincosf/trig helper semantics |
 | RNG seed sequence | rng | `test:src/unsorted.rs::known_seed_sequence` | covered | Deterministic TH07 RNG sequence for a known seed |
 | THTX embedded texture formats | anm | `test:src/anm/parser.rs::decode_thtx_formats_match_d3d_pixel_layouts` | covered | A8R8G8B8/A1R5G5B5/R5G6B5/R8G8B8/A4R4G4B4/Gray8 THTX pixel conversion |
@@ -218,7 +218,7 @@ Guardrails passing: 3 / 3 (100.00%).
 | player_collision | headless | `test:src/player/mod.rs::player_collision_boxes_match_sht_header_and_cpp_rules` | covered | Player hitbox, graze and item collection checks |
 | stage_script | headless | `test:src/player/stage.rs::jump_uses_instruction_index_and_time` | covered | STD stage-script VM and camera jump timing |
 | music_room_parser | headless | `test:src/musicscreen.rs::parses_multiple_tracks_and_comment_lines` | covered | Music room track/comment parser |
-| ending_fades | headless | `test:src/screens/end_script.rs::fade_overlay_matches_ending_cpp_bounds` | covered | Ending fade timing and overlay bounds |
+| ending_fades | headless | `test:src/ending.rs::fade_overlay_matches_ending_cpp_bounds` | covered | Ending fade timing and overlay bounds |
 | result_name_entry | headless | `test:src/screens/result_screen.rs::result_screen_name_entry_and_replay_save_flow_match_result_screen_cpp` | covered | Result-screen name entry and replay-save state flow |
 | dialogue_msg | headless | `test:src/ui/dialogue.rs::msg_intro_lines_appear_enemy_and_freeze_match_gui_cpp` | covered | MSG dialogue intro timing and freeze behavior |
 | key_config | headless | `test:src/platform/mod.rs::key_rebinding_swaps_conflicts_and_restores_defaults` | covered | Primary key rebinding, conflict swap and reset |

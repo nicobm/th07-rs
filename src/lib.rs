@@ -17,6 +17,7 @@ pub mod compat;
 pub mod core;
 pub mod debugprint;
 pub mod effect;
+pub mod ending;
 pub mod file;
 pub mod game;
 pub mod installer;

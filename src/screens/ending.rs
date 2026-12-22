@@ -6,7 +6,7 @@
 use crate::anm::{draw_solid_rect, global_anm};
 use crate::core::button;
 use crate::game::{GameState, ShotType};
-use crate::screens::end_script::{
+use crate::ending::{
     parse_end_script, EndCommand, EndingFadeKind, NORMAL_ENDING_PATHS,
 };
 use crate::sound::global_sound;
