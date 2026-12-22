@@ -2,13 +2,13 @@
 //! with real `player00/01/02.anm` & `etama.anm` sprites, shots and bombs.
 //! The 3D `Stage` (`.std` background) lives in top-level `src/stage.rs`.
 
-pub mod bomb_data;
 pub mod shots;
 pub mod sht_parser;
 
+pub use crate::bomb;
+pub use crate::bomb::{ActiveBombState, BombSpec};
 pub use crate::stage;
 pub use crate::stage::std_parser;
-pub use bomb_data::{ActiveBombState, BombSpec};
 pub use sht_parser::{ShtFile, ShtHeader};
 pub use shots::{
     BombCancelRegion, BombDamageRegion, OptionState, PlayerBullet, PlayerBulletTimer, ShtEntryKey,

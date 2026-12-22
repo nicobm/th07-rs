@@ -40,7 +40,7 @@ clean-room matching decompilation
 | `src/bullet.cpp`, `src/bullet.h` | `src/combat/bullet_manager.rs`, `src/player/shots.rs` | pending |
 | `src/item.cpp`, `src/item.h` | `src/item.rs`, `src/combat/mod.rs`, `src/gamemanager.rs` | item tables, ring spawn, collect/convert/recycle and PoC rules aligned; legacy `combat::item_manager` shim kept |
 | `src/player.cpp`, `src/player.h` | `src/player.rs`, `src/player/shots.rs`, `src/player/sht_parser.rs` | moved to top-level player module; movement/shots/bombs/collision tests retained |
-| `src/bomb.cpp` | `src/player/bomb_data.rs` | pending |
+| `src/bomb.cpp` | `src/bomb.rs` | moved to top-level; all six shot bombs/focus effects retained; legacy `player::bomb_data` shim kept |
 | `src/screeneffect.cpp`, `src/screeneffect.h` | `src/screeneffect.rs` | ported types 0-4 order/callbacks; `effect` shim kept |
 | `src/effect.cpp`, `src/effect.h` | `src/effect.rs` | moved to top-level and aligned SpawnEffect/SpawnEffectWithVelocity/SpawnReservedEffect/OnUpdate/OnDraw/Added/Deleted names; tests retained |
 | `src/stage.cpp`, `src/stage.h` | `src/stage.rs`, `src/stage/std_parser.rs` | moved to top-level; HermiteInterpolate named/aligned, stage VM/camera/fog/draw tests retained; legacy `player::stage`/`player::std_parser` re-export shims |

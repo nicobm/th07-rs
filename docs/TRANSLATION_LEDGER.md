@@ -116,7 +116,7 @@ aggregated by module using the same rules), adjust
 | `AnmManager` | `src/spriteengine.rs`<br>`src/spriteengine/parser.rs` | verified | 56 | 33,729 | ANM VM execution, script opcodes, sprites/textures, 2D/3D transforms, rendering and VM group helpers |
 | `Player` | `src/player.rs`<br>`src/player/shots.rs`<br>`src/player/sht_parser.rs` | verified | 53 | 29,808 | Player movement, options, shooting/ShtData, collisions, death/respawn, bombs and Border state |
 | `MainMenu` | `src/screens/mod.rs` | verified | 23 | 29,371 | Title menu, difficulty/shot/practice/replay select, options and key config screens |
-| `BombData` | `src/player/bomb_data.rs` | verified | 27 | 24,624 | Supernatural Border bomb calculations and draws for all six shot types |
+| `BombData` | `src/bomb.rs` | verified | 27 | 24,624 | Supernatural Border bomb calculations and draws for all six shot types |
 | `ResultScreen` | `src/resultscreen.rs`<br>`src/screens/score_file.rs` | verified | 29 | 23,532 | Result screen input/drawing, score.dat encryption/checksum and high-score persistence |
 | `Gui` | `src/ui/mod.rs`<br>`src/ui/dialogue.rs`<br>`src/ui/msg_parser.rs` | verified | 31 | 23,168 | HUD, spellcard/boss gauges, dialogue VM (MSG) and dialogue rendering |
 | `EnemyManager` | `src/combat/mod.rs` | verified | 26 | 18,880 | Enemy pool, synchronous SpawnEnemy/SpawnEnemyEx, despawn, ECL timeline, callbacks, collision and boss drawing |

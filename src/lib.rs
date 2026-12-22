@@ -11,6 +11,7 @@ pub mod anm;
 pub mod archive;
 pub mod assets;
 pub mod audio;
+pub mod bomb;
 pub mod chain;
 pub mod combat;
 pub mod compat;
