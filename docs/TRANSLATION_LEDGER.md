@@ -113,7 +113,7 @@ aggregated by module using the same rules), adjust
 | C++ module | Rust target(s) | Status | Functions | Bytes | Notes |
 | :--- | :--- | :--- | ---: | ---: | :--- |
 | `EclManager` | `src/combat/ecl_parser.rs`<br>`src/combat/mod.rs` | verified | 14 | 38,608 | ECL VM: variables, interpolation, spellcard start/end, synchronous spawn cores and RunEcl instruction dispatch |
-| `AnmManager` | `src/anm/mod.rs`<br>`src/anm/parser.rs` | verified | 56 | 33,729 | ANM VM execution, script opcodes, sprites/textures, 2D/3D transforms, rendering and VM group helpers |
+| `AnmManager` | `src/spriteengine.rs`<br>`src/spriteengine/parser.rs` | verified | 56 | 33,729 | ANM VM execution, script opcodes, sprites/textures, 2D/3D transforms, rendering and VM group helpers |
 | `Player` | `src/player.rs`<br>`src/player/shots.rs`<br>`src/player/sht_parser.rs` | verified | 53 | 29,808 | Player movement, options, shooting/ShtData, collisions, death/respawn, bombs and Border state |
 | `MainMenu` | `src/screens/mod.rs` | verified | 23 | 29,371 | Title menu, difficulty/shot/practice/replay select, options and key config screens |
 | `BombData` | `src/player/bomb_data.rs` | verified | 27 | 24,624 | Supernatural Border bomb calculations and draws for all six shot types |

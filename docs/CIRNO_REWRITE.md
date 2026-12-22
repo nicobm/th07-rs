@@ -35,7 +35,7 @@ clean-room matching decompilation
 | `src/timer.h`, `src/unsorted437903.cpp` (`Timer::Add/Sub`), `src/unsorted.h` (`Tick`), `src/ascii.cpp` (`NextTick`) | `src/timer.rs` | ported from Cirno-Labs Timer + App::TickTimer |
 | `src/chain.cpp`, `src/chain.h` | `src/chain.rs` | semantics aligned (restart count reset, calc/draw added-callback quirk); legacy layout retained |
 | `src/unsorted.cpp`, `src/unsorted*.cpp` (math/globals/helpers, `Rng`, `Log`, input/file helpers) | `src/unsorted.rs`, `src/core/*`, `src/compat/*` | RNG, `AddNormalizeAngle`/`Rotate2D`, `Log`, input bit helpers and file helpers aligned with Cirno-Labs; platform backends reused |
-| `src/spriteengine.cpp`, `src/sprite.h` | `src/anm/mod.rs`, `src/anm/parser.rs` | pending |
+| `src/spriteengine.cpp`, `src/sprite.h` | `src/spriteengine.rs`, `src/spriteengine/parser.rs` | moved to top-level with `SpriteEngine`/`Sprite` aliases; ANM parser/VM tests retained; legacy `crate::anm` shim kept |
 | `src/enemy.cpp`, `src/enemy.h`, `src/enemyscript.cpp`, `src/enemyscript.h` | `src/combat/mod.rs`, `src/combat/ecl_parser.rs` | pending |
 | `src/bullet.cpp`, `src/bullet.h` | `src/combat/bullet_manager.rs`, `src/player/shots.rs` | pending |
 | `src/item.cpp`, `src/item.h` | `src/item.rs`, `src/combat/mod.rs`, `src/game/mod.rs` | item tables, ring spawn, collect/convert/recycle and PoC rules aligned; legacy `combat::item_manager` shim kept |

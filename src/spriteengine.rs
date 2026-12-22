@@ -1,7 +1,12 @@
-//! Touhou 07 ANM v2 animation engine, multi-entry sprite/script registry,
-//! 2D sprite emitter, and 3D perspective/fog quad emitter.
+//! `Cirno-Labs/th07/src/spriteengine.cpp` / `sprite.h`: ANM v2 animation
+//! engine, multi-entry sprite/script registry, 2D sprite emitter, 3D
+//! perspective/fog quad emitter and VM. Legacy `crate::anm` paths re-export
+//! this module.
 
 pub mod parser;
+
+pub type SpriteEngine = AnmManager;
+pub type Sprite = AnmVm;
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};

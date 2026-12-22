@@ -189,7 +189,7 @@ Guardrails passing: 3 / 3 (100.00%).
 | WAV PCM parser and stereo mixer | audio | `test:src/audio/output.rs::wav_parser_reads_8bit_mono_with_junk_and_rejects_unsupported_depth` | covered | RIFF/WAVE chunk parsing for 8/16-bit PCM, mono/stereo upmix and unsupported-depth rejection |
 | MIDI SMF parsing and playback | audio | `test:src/core/midi.rs::playback_delivers_note_messages_and_loops` | covered | SMF parsing, tempo/loop sequencing and software-synth note delivery |
 | TextHelper DIB/texture pipeline | ui | `test:src/ui/text_helper.rs::render_text_to_texture_pipeline_clips_to_dest_rect_and_honors_x_pos` | covered | 2x supersampled glyph rasterization, alpha inversion, surface copy and destination-rect clipping |
-| ANM bytecode VM | anm | `test:src/anm/mod.rs::anm_jump_uses_the_byte_offset_and_time` | covered | ANM instruction offsets, jump targets and script timing |
+| ANM bytecode VM | anm | `test:src/spriteengine.rs::anm_jump_uses_the_byte_offset_and_time` | covered | ANM instruction offsets, jump targets and script timing |
 | SHT shot-data parsing | player | `test:src/player/sht_parser.rs::parses_synthetic_sht_header_and_levels` | covered | SHT header, shot levels and bullet entries |
 | STD stage-script execution | stage | `test:src/stage.rs::jump_uses_instruction_index_and_time` | covered | STD script instruction indexing and jump timing |
 | Shift-JIS/CP932 decoder | text | `test:src/compat/shift_jis.rs::decodes_fullwidth_music_note_and_kanji` | covered | CP932 fullwidth/kanji and music-note decoding |
@@ -199,8 +199,8 @@ Guardrails passing: 3 / 3 (100.00%).
 | Ending fade curve | ending | `test:src/ending.rs::fade_overlay_matches_ending_cpp_bounds` | covered | Fade-out/in black/white curve and completion bounds |
 | ZUN trig helper | math | `test:src/core/zun_math.rs::sincosmul_uses_cos_x_and_sin_y` | covered | Inline sincosf/trig helper semantics |
 | RNG seed sequence | rng | `test:src/unsorted.rs::known_seed_sequence` | covered | Deterministic TH07 RNG sequence for a known seed |
-| THTX embedded texture formats | anm | `test:src/anm/parser.rs::decode_thtx_formats_match_d3d_pixel_layouts` | covered | A8R8G8B8/A1R5G5B5/R5G6B5/R8G8B8/A4R4G4B4/Gray8 THTX pixel conversion |
-| PNG/JPEG external image decoding | anm | `test:src/anm/parser.rs::decode_png_and_jpeg_images_to_rgba8888` | covered | Synthetic PNG RGBA and baseline JPEG RGB decode to RGBA8888 |
+| THTX embedded texture formats | anm | `test:src/spriteengine/parser.rs::decode_thtx_formats_match_d3d_pixel_layouts` | covered | A8R8G8B8/A1R5G5B5/R5G6B5/R8G8B8/A4R4G4B4/Gray8 THTX pixel conversion |
+| PNG/JPEG external image decoding | anm | `test:src/spriteengine/parser.rs::decode_png_and_jpeg_images_to_rgba8888` | covered | Synthetic PNG RGBA and baseline JPEG RGB decode to RGBA8888 |
 | CLI version identity | cli | `test:tools/cli.rs::version_reports_package_and_commit_without_assets` | covered | --version/-V/version report package SemVer and embedded git commit without assets |
 
 ### Required scenario coverage
@@ -213,7 +213,7 @@ Guardrails passing: 3 / 3 (100.00%).
 | midi_playback | headless | `test:src/core/midi.rs::playback_delivers_note_messages_and_loops` | covered | SMF parsing, looping and software-synth note delivery |
 | wav_dsound_streaming | headless | `test:src/audio/output.rs::streaming_bgm_loops_after_intro_and_stops_when_not_looping` | covered | WAV/PCM staging, loop restart and non-loop stop |
 | text_helper_pipeline | headless | `test:src/ui/text_helper.rs::render_text_to_texture_pipeline_clips_to_dest_rect_and_honors_x_pos` | covered | DIB glyph rasterization through alpha inversion and texture blit |
-| anm_vm | headless | `test:src/anm/mod.rs::anm_jump_uses_the_byte_offset_and_time` | covered | ANM bytecode interpreter execution and timing |
+| anm_vm | headless | `test:src/spriteengine.rs::anm_jump_uses_the_byte_offset_and_time` | covered | ANM bytecode interpreter execution and timing |
 | ecl_vm | headless | `test:src/combat/mod.rs::move_pos_time_reaches_the_target_with_easing` | covered | ECL interpolation and movement instruction execution |
 | player_collision | headless | `test:src/player.rs::player_collision_boxes_match_sht_header_and_cpp_rules` | covered | Player hitbox, graze and item collection checks |
 | stage_script | headless | `test:src/stage.rs::jump_uses_instruction_index_and_time` | covered | STD stage-script VM and camera jump timing |

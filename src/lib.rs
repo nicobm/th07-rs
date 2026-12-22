@@ -32,6 +32,7 @@ pub mod replay;
 pub mod screens;
 pub mod screeneffect;
 pub mod sound;
+pub mod spriteengine;
 pub mod stage;
 pub mod system;
 pub mod timer;
