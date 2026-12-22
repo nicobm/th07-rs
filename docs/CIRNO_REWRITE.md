@@ -56,8 +56,8 @@ clean-room matching decompilation
 | `src/gui.cpp`, `src/gui.h` | `src/gui.rs`, `src/gui/dialogue.rs`, `src/gui/msg_parser.rs` | top-level gui module; HUD/dialogue MSG tests retained |
 | `src/ascii.cpp`, `src/ascii.h` | `src/ascii.rs`, `src/ascii/pause_menu.rs`, `src/ascii/retry_menu.rs` | top-level ascii module; text/popup/PauseMenu/RetryMenu behavior retained |
 | `src/musicscreen.cpp`, `src/musicscreen.h` | `src/musicscreen.rs` | parser, Added/Deleted callbacks, UpdateIntro/UpdateList and OnUpdate state aligned |
-| `src/resultscreen.cpp`, `src/resultscreen.h` | `src/resultscreen.rs` | top-level module; result-screen flows/tests retained |
-| `src/mainmenu.cpp`, `src/mainmenu.h` | `src/mainmenu.rs`, `src/mainmenu/score_file.rs` | top-level mainmenu module |
+| `src/resultscreen.cpp`, `src/resultscreen.h` | `src/resultscreen.rs` | top-level module with result-screen flows plus `score.dat`/TH7K parsers/writers merged in |
+| `src/mainmenu.cpp`, `src/mainmenu.h` | `src/mainmenu.rs` | top-level mainmenu module |
 | `src/ending.cpp`, `src/ending.h` | `src/ending.rs` | `.end` parser, exact `data/end*.end` tables, fade curves, `@F`->`@R` fallthrough and EndingScreen merged into top-level ending module |
 | `src/sound.cpp`, `src/sound.h`, `src/dsutil.cpp`, `src/dsutil.h`, `src/midi.cpp`, `src/midi.h` | `src/sound.rs`, `src/dsutil.rs`, `src/midi.rs`, `src/audio/*` | sound, streaming/BgmFormat and midi top-level with `BgmFormat`/`FindTrackIndex`/`QueueSound`/`PlayQueuedSounds`, `MidiShortMsg`/`MidiChunk`/`SwapBytes16`/`ReadVarLen`/`MidiPlayer`; DSound/MIDI backends reused, remaining helpers pending |
 | `src/app.h`, `src/unsorted437903.cpp` (`App`), `src/input_globals.cpp`, `src/renderer_globals.cpp`, `src/debugprint.cpp`, `src/common.h` | `src/app.rs`, `src/app/controller.rs`, `src/platform/mod.rs`, `src/core/*` | app/supervisor top-level; Linux Wayland/winit/Vulkan/GL and oxisound backends reused |

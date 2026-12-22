@@ -17,9 +17,8 @@ use crate::gamemanager::{Difficulty, GameState, ShotType};
 use crate::player::{Player, Stage};
 use crate::replay::{ReplayController, Th07Config};
 use crate::ending::EndingScreen;
-use crate::mainmenu::{
-    MainMenu, MenuAction, ResultScreen, ResultScreenAction, ScoreData,
-};
+use crate::mainmenu::{MainMenu, MenuAction, ResultScreen, ResultScreenAction};
+use crate::resultscreen::ScoreData;
 use crate::sound::{global_sound, sfx};
 use crate::ascii::{draw_text_centered, PopupManager};
 use crate::gui::dialogue::DialogueVm;
@@ -84,7 +83,7 @@ pub struct Supervisor {
     pub boss_name: &'static str,
     /// `g_GameManager.catkAgain` snapshot taken at run start; Slow Mode
     /// restores it instead of committing spellcard stats from that run.
-    run_start_spellcards: Vec<crate::mainmenu::score_file::SpellcardStat>,
+    run_start_spellcards: Vec<crate::resultscreen::SpellcardStat>,
     /// Chain-level `ScreenEffect` instances (currently fullscreen fades).
     pub screen_effects: Vec<ScreenEffect>,
     /// Wall-clock marks backing `Supervisor::UpdateStartupTime` / `UpdateTime`.

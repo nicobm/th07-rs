@@ -117,7 +117,7 @@ aggregated by module using the same rules), adjust
 | `Player` | `src/player.rs`<br>`src/player/shots.rs`<br>`src/player/sht_parser.rs` | verified | 53 | 29,808 | Player movement, options, shooting/ShtData, collisions, death/respawn, bombs and Border state |
 | `MainMenu` | `src/mainmenu.rs` | verified | 23 | 29,371 | Title menu, difficulty/shot/practice/replay select, options and key config screens |
 | `BombData` | `src/bomb.rs` | verified | 27 | 24,624 | Supernatural Border bomb calculations and draws for all six shot types |
-| `ResultScreen` | `src/resultscreen.rs`<br>`src/mainmenu/score_file.rs` | verified | 29 | 23,532 | Result screen input/drawing, score.dat encryption/checksum and high-score persistence |
+| `ResultScreen` | `src/resultscreen.rs` | verified | 29 | 23,532 | Result screen input/drawing, score.dat encryption/checksum and high-score persistence |
 | `Gui` | `src/gui.rs`<br>`src/gui/dialogue.rs`<br>`src/gui/msg_parser.rs` | verified | 31 | 23,168 | HUD, spellcard/boss gauges, dialogue VM (MSG) and dialogue rendering |
 | `EnemyManager` | `src/enemy.rs` | verified | 26 | 18,880 | Enemy pool, synchronous SpawnEnemy/SpawnEnemyEx, despawn, ECL timeline, callbacks, collision and boss drawing |
 | `BulletManager` | `src/bullet.rs`<br>`src/enemy.rs` | verified | 37 | 18,544 | Bullet pools, enemy bullet commands/shooters, lasers, spawn/cancel/update/draw |
@@ -125,7 +125,7 @@ aggregated by module using the same rules), adjust
 | `Stage` | `src/stage.rs`<br>`src/stage/std_parser.rs` | verified | 16 | 13,168 | Stage std/background script VM, camera/fog interpolation, object update and 3D stage drawing |
 | `EffectManager` | `src/effect.rs` | verified | 35 | 12,144 | Effect pool, weather/particle init and update physics, effect drawing |
 | `Supervisor` | `src/app.rs` | verified | 32 | 11,737 | Supervisor state machine, timing/config/audio orchestration, FPS counter and main loop |
-| `GameManager` | `src/gamemanager.rs`<br>`src/app.rs`<br>`src/mainmenu/score_file.rs` | verified | 35 | 10,121 | Stage/game session state, score/cherry/rank rules, integrity checks and run progression |
+| `GameManager` | `src/gamemanager.rs`<br>`src/app.rs`<br>`src/resultscreen.rs` | verified | 35 | 10,121 | Stage/game session state, score/cherry/rank rules, integrity checks and run progression |
 | `EnemyEclInstr` | `src/enemy.rs` | verified | 25 | 9,856 | 24-entry EX instruction table (Alice, Youmu, Yuyuko, Prismriver and generic behaviors) |
 | `Main` | `src/bin/th07.rs`<br>`src/version.rs`<br>`build.rs`<br>`src/platform/mod.rs` | verified | 14 | 8,432 | Win32 entry point, game window procedure and D3D8 presentation replaced by Wayland/winit + wgpu Vulkan/GL facade; CLI (including --version/-V/version with SemVer label and embedded git commit plus --help), input/key binding, window defaults, render-state defaults, vertex layout, ARGB decode, backend order and CSD font handling verified by Rust tests |
 | `Global` | `src/core/global.rs`<br>`src/chain.rs`<br>`src/timer.rs`<br>`src/unsorted.rs`<br>`src/core/zun_math.rs`<br>`src/debugprint.rs`<br>`src/core/memory.rs`<br>`src/app/controller.rs`<br>`src/assets/mod.rs` | verified | 33 | 8,308 | Chain, timer, controller/file-system globals, error log, RNG, math helpers and no-op debug print |

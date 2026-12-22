@@ -90,7 +90,7 @@ impl SandboxDir {
 
     fn for_unlocked_gameplay(assets_dir: &Path) -> Result<Self, String> {
         let sandbox = Self::for_assets(assets_dir)?;
-        let mut scores = th07::mainmenu::ScoreData::default();
+        let mut scores = th07::resultscreen::ScoreData::default();
         for clear in &mut scores.clear_data {
             clear.difficulty_cleared_with_retries = [99; 6];
             clear.difficulty_cleared_without_retries = [99; 6];
@@ -118,7 +118,7 @@ impl SandboxDir {
 
     fn for_clean_scores(assets_dir: &Path, with_player_name: bool) -> Result<Self, String> {
         let sandbox = Self::for_assets(assets_dir)?;
-        let mut scores = th07::mainmenu::ScoreData::default();
+        let mut scores = th07::resultscreen::ScoreData::default();
         for entry in &mut scores.high_scores {
             entry.score = 0;
         }
