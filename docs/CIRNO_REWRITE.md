@@ -46,6 +46,7 @@ clean-room matching decompilation
 | `src/stage.cpp`, `src/stage.h` | `src/stage.rs`, `src/stage/std_parser.rs` | moved to top-level; HermiteInterpolate named/aligned, stage VM/camera/fog/draw tests retained; legacy `player::stage`/`player::std_parser` re-export shims |
 | `src/gamemanager.cpp`, `src/gamemanager.h` | `src/gamemanager.rs`, `src/app.rs`, `src/replay/controller.rs` | moved to top-level; IsInPlayArea/ChecksumBytes/IncrementStatCounter/AddSubRank/SubSubRank aligned, legacy `crate::game` shim kept |
 | `src/replay.cpp`, `src/replay.h`, `src/replay_globals.cpp` | `src/replay.rs`, `src/replay/file_format.rs`, `src/replay/controller.rs` | moved to top-level replay module; format/controller tests retained |
+| `src/unsorted431a0f.cpp`, `src/gdisurface.h` | `src/gdisurface.rs` | text/DIB surface format table, alpha inversion, texture copy and rasterizer pipeline moved to top-level; legacy `ui::text_helper` shim kept |
 | `src/gui.cpp`, `src/gui.h` | `src/gui.rs`, `src/gui/dialogue.rs`, `src/gui/msg_parser.rs` | moved to top-level gui module; HUD/dialogue MSG tests retained; legacy `crate::ui` shim kept |
 | `src/ascii.cpp`, `src/ascii.h` | `src/ascii.rs`, `src/ascii/pause_menu.rs`, `src/ascii/retry_menu.rs` | moved to top-level ascii module; text/popup/PauseMenu/RetryMenu behavior retained; legacy `ui::ascii_manager`/`pause_menu`/`retry_menu` shims kept |
 | `src/musicscreen.cpp`, `src/musicscreen.h` | `src/musicscreen.rs` | parser, Added/Deleted callbacks, UpdateIntro/UpdateList and OnUpdate state aligned; legacy `screens::music_room` shim kept |

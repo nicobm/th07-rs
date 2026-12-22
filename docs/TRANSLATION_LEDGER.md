@@ -137,7 +137,7 @@ aggregated by module using the same rules), adjust
 | `Ending` | `src/ending.rs`<br>`src/mainmenu/ending.rs` | verified | 10 | 6,048 | Ending script parsing, epilogue/staff-roll screen and fade helpers |
 | `ScreenEffect` | `src/screeneffect.rs`<br>`src/effect.rs` | verified | 14 | 4,272 | Fade, pulse, fullscreen/playfield colors and screen-shake effects |
 | `MusicRoom` | `src/musicscreen.rs`<br>`src/mainmenu.rs` | verified | 8 | 3,877 | Music Room track title/comment parsing, CJK title/comment textures and menu interaction |
-| `TextHelper` | `src/ui/text_helper.rs`<br>`src/gui/dialogue.rs`<br>`src/ascii.rs` | verified | 11 | 2,993 | Win32 GDI TextOut is replaced by a pure-Rust ab_glyph rasterizer writing into TextHelper DIB buffers; format table, fallback allocation, pixel formats, alpha inversion, scratch surface copy and the 2x supersampled RenderTextToTextureBold pipeline are implemented and tested |
+| `TextHelper` | `src/gdisurface.rs`<br>`src/gui/dialogue.rs`<br>`src/ascii.rs` | verified | 11 | 2,993 | Win32 GDI TextOut is replaced by a pure-Rust ab_glyph rasterizer writing into TextHelper DIB buffers; format table, fallback allocation, pixel formats, alpha inversion, scratch surface copy and the 2x supersampled RenderTextToTextureBold pipeline are implemented and tested |
 | `Lzss` | `src/lzss.rs` | verified | 9 | 2,992 | PBG4 LZSS compress/decompress and dictionary tree |
 | `Pbg4Archive` | `src/archive.rs` | verified | 12 | 2,432 | PBG4 archive open/lookup/decompress lifecycle and entry metadata |
 | `Pbg4File` | `src/archive.rs` | verified | 14 | 1,488 | PBG4 file reader wrapper and in-memory archive access |

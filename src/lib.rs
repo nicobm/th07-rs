@@ -26,6 +26,7 @@ pub mod enemyscript;
 pub mod file;
 pub mod game;
 pub mod gamemanager;
+pub mod gdisurface;
 pub mod gui;
 pub mod installer;
 pub mod item;

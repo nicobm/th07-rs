@@ -188,7 +188,7 @@ Guardrails passing: 3 / 3 (100.00%).
 | thbgm.fmt 52-byte record | audio | `test:tools/byte_exact.rs::thbgm_fmt_record_parsing` | covered | 0x34-byte track record layout, offsets, loop and PCM format fields |
 | WAV PCM parser and stereo mixer | audio | `test:src/audio/output.rs::wav_parser_reads_8bit_mono_with_junk_and_rejects_unsupported_depth` | covered | RIFF/WAVE chunk parsing for 8/16-bit PCM, mono/stereo upmix and unsupported-depth rejection |
 | MIDI SMF parsing and playback | audio | `test:src/midi.rs::playback_delivers_note_messages_and_loops` | covered | SMF parsing, tempo/loop sequencing and software-synth note delivery |
-| TextHelper DIB/texture pipeline | ui | `test:src/ui/text_helper.rs::render_text_to_texture_pipeline_clips_to_dest_rect_and_honors_x_pos` | covered | 2x supersampled glyph rasterization, alpha inversion, surface copy and destination-rect clipping |
+| TextHelper DIB/texture pipeline | ui | `test:src/gdisurface.rs::render_text_to_texture_pipeline_clips_to_dest_rect_and_honors_x_pos` | covered | 2x supersampled glyph rasterization, alpha inversion, surface copy and destination-rect clipping |
 | ANM bytecode VM | anm | `test:src/spriteengine.rs::anm_jump_uses_the_byte_offset_and_time` | covered | ANM instruction offsets, jump targets and script timing |
 | SHT shot-data parsing | player | `test:src/player/sht_parser.rs::parses_synthetic_sht_header_and_levels` | covered | SHT header, shot levels and bullet entries |
 | STD stage-script execution | stage | `test:src/stage.rs::jump_uses_instruction_index_and_time` | covered | STD script instruction indexing and jump timing |
@@ -212,7 +212,7 @@ Guardrails passing: 3 / 3 (100.00%).
 | replay_validation | headless | `test:src/replay/file_format.rs::corrupted_replay_fails_the_checksum` | covered | Corrupted replay checksum rejection |
 | midi_playback | headless | `test:src/midi.rs::playback_delivers_note_messages_and_loops` | covered | SMF parsing, looping and software-synth note delivery |
 | wav_dsound_streaming | headless | `test:src/audio/output.rs::streaming_bgm_loops_after_intro_and_stops_when_not_looping` | covered | WAV/PCM staging, loop restart and non-loop stop |
-| text_helper_pipeline | headless | `test:src/ui/text_helper.rs::render_text_to_texture_pipeline_clips_to_dest_rect_and_honors_x_pos` | covered | DIB glyph rasterization through alpha inversion and texture blit |
+| text_helper_pipeline | headless | `test:src/gdisurface.rs::render_text_to_texture_pipeline_clips_to_dest_rect_and_honors_x_pos` | covered | DIB glyph rasterization through alpha inversion and texture blit |
 | anm_vm | headless | `test:src/spriteengine.rs::anm_jump_uses_the_byte_offset_and_time` | covered | ANM bytecode interpreter execution and timing |
 | ecl_vm | headless | `test:src/combat/mod.rs::move_pos_time_reaches_the_target_with_easing` | covered | ECL interpolation and movement instruction execution |
 | player_collision | headless | `test:src/player.rs::player_collision_boxes_match_sht_header_and_cpp_rules` | covered | Player hitbox, graze and item collection checks |
