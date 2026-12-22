@@ -27,6 +27,7 @@ pub mod platform;
 pub mod player;
 pub mod replay;
 pub mod screens;
+pub mod screeneffect;
 pub mod sound;
 pub mod system;
 pub mod timer;

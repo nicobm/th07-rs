@@ -128,19 +128,19 @@ aggregated by module using the same rules), adjust
 | `GameManager` | `src/game/mod.rs`<br>`src/system/mod.rs`<br>`src/screens/score_file.rs` | verified | 35 | 10,121 | Stage/game session state, score/cherry/rank rules, integrity checks and run progression |
 | `EnemyEclInstr` | `src/combat/mod.rs` | verified | 25 | 9,856 | 24-entry EX instruction table (Alice, Youmu, Yuyuko, Prismriver and generic behaviors) |
 | `Main` | `src/bin/th07.rs`<br>`src/version.rs`<br>`build.rs`<br>`src/platform/mod.rs` | verified | 14 | 8,432 | Win32 entry point, game window procedure and D3D8 presentation replaced by Wayland/winit + wgpu Vulkan/GL facade; CLI (including --version/-V/version with SemVer label and embedded git commit plus --help), input/key binding, window defaults, render-state defaults, vertex layout, ARGB decode, backend order and CSD font handling verified by Rust tests |
-| `Global` | `src/core/global.rs`<br>`src/core/chain.rs`<br>`src/core/rng.rs`<br>`src/core/zun_math.rs`<br>`src/core/debug_print.rs`<br>`src/core/memory.rs`<br>`src/system/controller.rs`<br>`src/assets/mod.rs` | verified | 33 | 8,308 | Chain, controller/file-system globals, error log, RNG, math helpers and no-op debug print |
+| `Global` | `src/core/global.rs`<br>`src/chain.rs`<br>`src/timer.rs`<br>`src/unsorted.rs`<br>`src/core/zun_math.rs`<br>`src/debugprint.rs`<br>`src/core/memory.rs`<br>`src/system/controller.rs`<br>`src/assets/mod.rs` | verified | 33 | 8,308 | Chain, timer, controller/file-system globals, error log, RNG, math helpers and no-op debug print |
 | `SoundPlayer` | `src/sound/mod.rs`<br>`src/sound/bgm.rs`<br>`src/audio/output.rs` | verified | 17 | 7,888 | Sound effect queue, BGM track lookup/preload and playback control over oxisound-pulse |
 | `DSound` | `src/audio/output.rs`<br>`src/sound/bgm.rs` | verified | 34 | 7,680 | DirectSound manager/buffer/streaming WAV classes replaced by pure-Rust oxisound-pulse mixer and WAV/PCM decoders; WAV parsing, streaming loop/restart, fade-out, SFX voice pool and millibel gain verified by Rust tests |
 | `ReplayManager` | `src/replay/controller.rs`<br>`src/replay/file_format.rs` | verified | 12 | 7,675 | Replay recording/playback control, RNG sync and T7RP save/validation |
 | `ItemManager` | `src/combat/item_manager.rs`<br>`src/game/mod.rs` | verified | 8 | 6,240 | Item spawn, gravity, collection, cancel and draw |
 | `MidiOutput` | `src/core/midi.rs`<br>`src/audio/output.rs`<br>`src/sound/mod.rs` | verified | 31 | 6,129 | SMF parsing, per-track sequencing, running status, tempo/loops, fade-out and channel state verified by tests; Windows MIDI device replaced by pure-Rust software synth backend |
 | `Ending` | `src/screens/ending.rs`<br>`src/screens/end_script.rs` | verified | 10 | 6,048 | Ending script parsing, epilogue/staff-roll screen and fade helpers |
-| `ScreenEffect` | `src/effect/screen_effect.rs`<br>`src/effect/mod.rs` | verified | 14 | 4,272 | Fade, pulse, fullscreen/playfield colors and screen-shake effects |
+| `ScreenEffect` | `src/screeneffect.rs`<br>`src/effect/mod.rs` | verified | 14 | 4,272 | Fade, pulse, fullscreen/playfield colors and screen-shake effects |
 | `MusicRoom` | `src/screens/music_room.rs`<br>`src/screens/mod.rs` | verified | 8 | 3,877 | Music Room track title/comment parsing, CJK title/comment textures and menu interaction |
 | `TextHelper` | `src/ui/text_helper.rs`<br>`src/ui/dialogue.rs`<br>`src/ui/ascii_manager.rs` | verified | 11 | 2,993 | Win32 GDI TextOut is replaced by a pure-Rust ab_glyph rasterizer writing into TextHelper DIB buffers; format table, fallback allocation, pixel formats, alpha inversion, scratch surface copy and the 2x supersampled RenderTextToTextureBold pipeline are implemented and tested |
-| `Lzss` | `src/pbg4/lzss.rs` | verified | 9 | 2,992 | PBG4 LZSS compress/decompress and dictionary tree |
-| `Pbg4Archive` | `src/pbg4/archive.rs` | verified | 12 | 2,432 | PBG4 archive open/lookup/decompress lifecycle and entry metadata |
-| `Pbg4File` | `src/pbg4/archive.rs` | verified | 14 | 1,488 | PBG4 file reader wrapper and in-memory archive access |
+| `Lzss` | `src/lzss.rs` | verified | 9 | 2,992 | PBG4 LZSS compress/decompress and dictionary tree |
+| `Pbg4Archive` | `src/archive.rs` | verified | 12 | 2,432 | PBG4 archive open/lookup/decompress lifecycle and entry metadata |
+| `Pbg4File` | `src/archive.rs` | verified | 14 | 1,488 | PBG4 file reader wrapper and in-memory archive access |
 | `D3DXMath` | `src/compat/d3dx.rs` | verified | 3 | 368 | Inline D3DX vector/matrix helpers emitted into the game binary |
 | `ZunMath` | `src/core/zun_math.rs` | verified | 1 | 48 | Header inline sincosf helper |
 

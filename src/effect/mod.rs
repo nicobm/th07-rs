@@ -11,8 +11,8 @@
 //! layers (1/2) are projected through the active stage camera using the
 //! original `CalcBillboardTransform` / `DrawProjected` matrices.
 
-pub mod screen_effect;
-pub use screen_effect::{ScreenEffect, ScreenEffectKind};
+pub use crate::screeneffect as screen_effect;
+pub use crate::screeneffect::{ScreenEffect, ScreenEffectKind, ScreenEffectType};
 
 use crate::anm::{AnmManager, AnmVm};
 use crate::core::{zun_math, Rng};

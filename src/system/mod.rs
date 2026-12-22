@@ -9,7 +9,7 @@ use std::time::Duration;
 use crate::anm::draw_solid_rect;
 use crate::combat::CombatWorld;
 use crate::core::{button, Rng};
-use crate::effect::{ScreenEffect, ScreenEffectKind};
+use crate::screeneffect::{ScreenEffect, ScreenEffectType};
 use crate::game::{Difficulty, GameState, ShotType};
 use crate::player::{Player, Stage};
 use crate::replay::{ReplayController, Th07Config};
@@ -634,7 +634,7 @@ impl Supervisor {
                     let (fade_at, exit_at) = Self::demo_frame_limits(self.demo_index);
                     if self.demo_frames == fade_at {
                         self.demo_fade = Some(ScreenEffect::new(
-                            ScreenEffectKind::FadeInPlayArea,
+                            ScreenEffectType::FadeOut,
                             120,
                             0,
                             0,
@@ -728,7 +728,7 @@ impl Supervisor {
                     }
                     if fade_in_fullscreen {
                         self.screen_effects.push(ScreenEffect::new(
-                            ScreenEffectKind::FadeInFullscreen,
+                            ScreenEffectType::FadeOutFullscreen,
                             0x192,
                             0x00ff_ffff,
                             0,
@@ -1616,7 +1616,7 @@ mod tests {
         sup.tick(0);
         assert_eq!(sup.screen_effects.len(), 1);
         let fade = &sup.screen_effects[0];
-        assert_eq!(fade.kind, ScreenEffectKind::FadeInFullscreen);
+        assert_eq!(fade.kind, ScreenEffectType::FadeOutFullscreen);
         assert_eq!(fade.duration, 0x192);
         assert_eq!(fade.arg1, 0x00ff_ffff);
         assert!(!sup.dialogue.as_ref().expect("dlg").fade_in_fullscreen);

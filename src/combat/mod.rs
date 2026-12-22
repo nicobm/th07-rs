@@ -124,7 +124,7 @@ pub enum BulletSpawnState {
     Despawn,
 }
 
-use crate::effect::screen_effect::{ScreenEffect, ScreenEffectKind};
+use crate::screeneffect::{ScreenEffect, ScreenEffectType};
 
 /// Maps a TH07 bullet type (`0..=10`) to `(etama_entry, base_sprite_id, default_height_px)`.
 /// Matches `g_BulletTypeInfos` / `AnmIdx.hpp` (`ANM_OFFSET_BULLETS_0/1`).
@@ -3512,7 +3512,7 @@ impl CombatWorld {
     /// Registers a playfield flash/pulse (`ScreenEffect::RegisterChain(SCREEN_EFFECT_PULSE, ...)`).
     fn register_pulse(&mut self, duration: i32, repeats: i32, color: u32) {
         self.screen_pulses.push(ScreenEffect::new(
-            ScreenEffectKind::Pulse,
+            ScreenEffectType::Flash,
             duration.max(1),
             repeats.max(1) as u32,
             color,
@@ -3523,7 +3523,7 @@ impl CombatWorld {
     /// Registers a screen shake (`ScreenEffect::RegisterChain(SCREEN_EFFECT_SHAKE, ...)`).
     fn register_shake(&mut self, duration: i32, start_amp: f32, end_amp: f32) {
         self.screen_shakes.push(ScreenEffect::new(
-            ScreenEffectKind::Shake,
+            ScreenEffectType::Shake,
             duration.max(1),
             start_amp.max(0.0) as u32,
             end_amp.max(0.0) as u32,

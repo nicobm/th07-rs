@@ -163,7 +163,7 @@ them.
 | All required scenarios | 36 | 36 | 100.00% |
 | Engineering guardrails | 3 | 3 | 100.00% |
 
-Detected Rust `#[test]` functions: 377.
+Detected Rust `#[test]` functions: 385.
 
 ### Engineering guardrails
 
@@ -179,7 +179,7 @@ Guardrails passing: 3 / 3 (100.00%).
 
 | Check | Family | Evidence | Status | Notes |
 | :--- | :--- | :--- | :--- | :--- |
-| PBG4 archive container | archive | `test:src/pbg4/archive.rs::synthetic_pbg4_roundtrip` | covered | PBG4 header, entry table, case-insensitive lookup and per-entry decompression |
+| PBG4 archive container | archive | `test:src/archive.rs::synthetic_pbg4_roundtrip` | covered | PBG4 header, entry table, case-insensitive lookup and per-entry decompression |
 | PBG4 LZSS codec | archive | `test:tools/byte_exact.rs::lzss_roundtrip_matches_pbg4_codec` | covered | LZSS compress/decompress round-trip matching the PBG4 codec |
 | Th07.cfg 56-byte layout | config | `test:tools/byte_exact.rs::th07_cfg_roundtrip_exact_56_bytes` | covered | 0x38-byte configuration struct round-trip |
 | T7RP replay header and stages | replay | `test:src/replay/file_format.rs::replay_roundtrip_keeps_header_data_and_stages` | covered | 0x54-byte T7RP header, stage blocks and input payload round-trip |
@@ -198,7 +198,7 @@ Guardrails passing: 3 / 3 (100.00%).
 | Ending .end script parser | ending | `test:src/screens/end_script.rs::parses_core_end_script_directives_and_text` | covered | Shift-JIS .end directive and dialogue parser |
 | Ending fade curve | ending | `test:src/screens/end_script.rs::fade_overlay_matches_ending_cpp_bounds` | covered | Fade-out/in black/white curve and completion bounds |
 | ZUN trig helper | math | `test:src/core/zun_math.rs::sincosmul_uses_cos_x_and_sin_y` | covered | Inline sincosf/trig helper semantics |
-| RNG seed sequence | rng | `test:src/core/rng.rs::known_seed_sequence` | covered | Deterministic TH07 RNG sequence for a known seed |
+| RNG seed sequence | rng | `test:src/unsorted.rs::known_seed_sequence` | covered | Deterministic TH07 RNG sequence for a known seed |
 | THTX embedded texture formats | anm | `test:src/anm/parser.rs::decode_thtx_formats_match_d3d_pixel_layouts` | covered | A8R8G8B8/A1R5G5B5/R5G6B5/R8G8B8/A4R4G4B4/Gray8 THTX pixel conversion |
 | PNG/JPEG external image decoding | anm | `test:src/anm/parser.rs::decode_png_and_jpeg_images_to_rgba8888` | covered | Synthetic PNG RGBA and baseline JPEG RGB decode to RGBA8888 |
 | CLI version identity | cli | `test:tools/cli.rs::version_reports_package_and_commit_without_assets` | covered | --version/-V/version report package SemVer and embedded git commit without assets |
