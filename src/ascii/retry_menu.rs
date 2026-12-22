@@ -2,9 +2,9 @@
 //! / return-to-title prompts, animation interrupts, timers, sounds, and the
 //! continue reset of `GameManager` state).
 
-use crate::anm::{AnmManager, AnmVm};
+use crate::spriteengine::{AnmManager, AnmVm};
 use crate::core::button;
-use crate::game::{Difficulty, GameState};
+use crate::gamemanager::{Difficulty, GameState};
 use crate::sound::{global_sound, sfx};
 
 const RETRY_MENU_STATE_INIT: i32 = 0;
@@ -251,7 +251,7 @@ impl RetryMenu {
 mod tests {
     use super::{RetryMenu, RetryMenuOutcome, RETRY_MENU_LIVES_SPRITE};
     use crate::core::button;
-    use crate::game::{Difficulty, GameState, ShotType};
+    use crate::gamemanager::{Difficulty, GameState, ShotType};
 
     fn default_state() -> GameState {
         GameState::new(Difficulty::Normal, ShotType::ReimuA, 1, false)

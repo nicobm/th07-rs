@@ -17,7 +17,7 @@ use flate2::read::DeflateDecoder;
 
 use crate::assets::{default_data_dir, SHA256_TH07_DAT, SHA256_THBGM_DAT};
 use crate::compat::decode_shift_jis;
-use crate::pbg4::Pbg4Archive;
+use crate::archive::Pbg4Archive;
 use crate::sound::ThBgmFormat;
 
 const APP_ICON_SVG: &str = include_str!("../../assets/th07-rs.svg");
@@ -623,7 +623,7 @@ fn read_pbg4_entry_from_bytes(data: &[u8], wanted: &str) -> Result<Vec<u8>, Stri
     if header_offset >= data.len() {
         return Err("Th07.dat header offset is beyond EOF".to_owned());
     }
-    let table = crate::pbg4::decompress(
+    let table = crate::lzss::decompress(
         &data[header_offset..],
         decompressed_table_size as usize,
     );
@@ -661,7 +661,7 @@ fn read_pbg4_entry_from_bytes(data: &[u8], wanted: &str) -> Result<Vec<u8>, Stri
         let compressed = data
             .get(start..end)
             .ok_or_else(|| format!("PBG4 entry {wanted} extends beyond EOF"))?;
-        let out = crate::pbg4::decompress(compressed, *decompressed_size as usize);
+        let out = crate::lzss::decompress(compressed, *decompressed_size as usize);
         if out.len() != *decompressed_size as usize {
             return Err(format!(
                 "PBG4 entry {wanted}: expected {} bytes, got {}",
@@ -792,7 +792,7 @@ pub fn print_missing_assets_help() {
            - Thbgm.dat  (20-track lossless stereo PCM soundtrack)\n\
          \n\
          The original Th07.exe is not required and is never executed.",
-        crate::system::WINDOW_TITLE,
+        crate::app::WINDOW_TITLE,
         data_hint.display()
     );
 }
@@ -920,7 +920,7 @@ pub fn verify_source(input: &Path) -> Result<(), String> {
 /// Builds the `.desktop` launcher content using the canonical game title for
 /// `Name`, `Name[ja]`, and `Comment`.
 fn desktop_entry(bin_path: &Path, data_dir: &Path) -> String {
-    let title = crate::system::WINDOW_TITLE;
+    let title = crate::app::WINDOW_TITLE;
     format!(
         "[Desktop Entry]\n\
          Type=Application\n\
@@ -1221,7 +1221,7 @@ mod tests {
         record[44..46].copy_from_slice(&4u16.to_le_bytes());
         record[46..48].copy_from_slice(&16u16.to_le_bytes());
 
-        let comp_entry = crate::pbg4::compress(&record);
+        let comp_entry = crate::lzss::compress(&record);
         let data_offset = 16u32;
         let header_offset = data_offset + comp_entry.len() as u32;
         let mut table = Vec::new();
@@ -1229,7 +1229,7 @@ mod tests {
         table.extend_from_slice(&data_offset.to_le_bytes());
         table.extend_from_slice(&(record.len() as u32).to_le_bytes());
         table.extend_from_slice(&0u32.to_le_bytes());
-        let comp_table = crate::pbg4::compress(&table);
+        let comp_table = crate::lzss::compress(&table);
 
         let mut blob = Vec::new();
         blob.extend_from_slice(b"PBG4");
@@ -1261,7 +1261,7 @@ mod tests {
     #[test]
     fn desktop_entry_uses_canonical_game_title() {
         let entry = desktop_entry(Path::new("/tmp/th07"), Path::new("/tmp/data"));
-        let title = crate::system::WINDOW_TITLE;
+        let title = crate::app::WINDOW_TITLE;
         assert!(entry.contains(&format!("Name={title}\n")));
         assert!(entry.contains(&format!("Name[ja]={title}\n")));
         assert!(entry.contains(&format!("Comment=Pure-Rust translation of {title}\n")));

@@ -5,23 +5,21 @@
 pub mod shots;
 pub mod sht_parser;
 
-pub use crate::bomb;
 pub use crate::bomb::{ActiveBombState, BombSpec};
-pub use crate::stage;
-pub use crate::stage::std_parser;
 pub use sht_parser::{ShtFile, ShtHeader};
 pub use shots::{
     BombCancelRegion, BombDamageRegion, OptionState, PlayerBullet, PlayerBulletTimer, ShtEntryKey,
     MAX_BULLET_HISTORY, MAX_PLAYER_BULLETS,
 };
 
-use crate::anm::{draw_solid_rect, global_anm, AnmManager, AnmVm};
+use crate::spriteengine::{draw_solid_rect, global_anm, AnmManager, AnmVm};
+use crate::stage;
 use crate::core::button;
-use crate::game::{GameState, ItemKind, ShotType};
+use crate::gamemanager::{GameState, ItemKind, ShotType};
 use crate::sound::{global_sound, sfx};
-use crate::ui::{PLAYFIELD_H, PLAYFIELD_W, PLAYFIELD_X, PLAYFIELD_Y};
-pub use stage::Stage;
-pub use std_parser::StdFile;
+use crate::gui::{PLAYFIELD_H, PLAYFIELD_W, PLAYFIELD_X, PLAYFIELD_Y};
+pub use crate::stage::Stage;
+pub use crate::stage::std_parser::StdFile;
 
 /// `enum PlayerState` (`Player.hpp:15-22`).
 #[repr(i8)]
@@ -405,7 +403,7 @@ impl Player {
         state.replay_event_flags |= crate::replay::replay_event::BORDER_ACTIVATED;
         // `Player::ActivateBorder` (`Player.cpp:2103-2104`): both timers are
         // reset to the fixed 540-frame duration.
-        self.border_timer = crate::game::BORDER_DURATION_FRAMES;
+        self.border_timer = crate::gamemanager::BORDER_DURATION_FRAMES;
         self.invuln_timer = self.border_timer;
         state.border_timer = self.border_timer;
         state.pending_status_popup = Some((0, 2));
@@ -1445,7 +1443,7 @@ mod tests {
     #[test]
     fn fire_bullet_timer_resets_after_thirty_frames() {
         let mut p = player_with_sht();
-        let mut st = GameState::new(crate::game::Difficulty::Normal, ShotType::ReimuA, 1, false);
+        let mut st = GameState::new(crate::gamemanager::Difficulty::Normal, ShotType::ReimuA, 1, false);
         st.power = 0;
         if let Some(sht) = p.sht.as_mut() {
             sht.levels[0].entries[0].speed = 0.0;
@@ -2044,7 +2042,7 @@ mod tests {
     #[test]
     fn player_movement_and_bullets_stay_inside_playfield() {
         let mut p = player_with_sht();
-        let mut st = GameState::new(crate::game::Difficulty::Normal, ShotType::ReimuA, 1, false);
+        let mut st = GameState::new(crate::gamemanager::Difficulty::Normal, ShotType::ReimuA, 1, false);
         st.power = 128;
         if let Some(sht) = p.sht.as_mut() {
             sht.levels[2].entries[0].speed = 10.0;

@@ -12,8 +12,8 @@
 
 use std::path::Path;
 
-use crate::game::{Difficulty, ShotType};
-use crate::pbg4::lzss;
+use crate::gamemanager::{Difficulty, ShotType};
+use crate::lzss;
 
 pub const SCORE_MAGIC: [u8; 4] = *b"TH7K";
 pub const SPELLCARD_COUNT: usize = 141;

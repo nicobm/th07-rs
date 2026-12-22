@@ -15,13 +15,13 @@ pub mod item_manager {
     pub use crate::item::*;
 }
 
-use crate::anm::{global_anm, AnmManager, AnmVm};
+use crate::spriteengine::{global_anm, AnmManager, AnmVm};
 use crate::core::Rng;
-use crate::game::{GameState, Item, ItemKind, ItemState};
+use crate::gamemanager::{GameState, Item, ItemKind, ItemState};
 use crate::player::{BorderState, Player};
 use crate::sound::{global_sound, sfx};
-use crate::ui::ascii_manager::PopupRequest;
-use crate::ui::{PLAYFIELD_H, PLAYFIELD_W, PLAYFIELD_X, PLAYFIELD_Y};
+use crate::ascii::PopupRequest;
+use crate::gui::{PLAYFIELD_H, PLAYFIELD_W, PLAYFIELD_X, PLAYFIELD_Y};
 pub use ecl_parser::EclFile;
 
 /// `MAX_BULLETS` from `BulletManager.cpp`: the original stops spawning once
@@ -1109,7 +1109,7 @@ fn despawn_pool_items(
             let old_color = item.sprite.color;
             item.sprite = AnmVm::with_script(
                 "etama.anm",
-                crate::game::ITEM_ETAMA_SCRIPT_BASE + ItemKind::Cherry.id() as u32,
+                crate::gamemanager::ITEM_ETAMA_SCRIPT_BASE + ItemKind::Cherry.id() as u32,
             );
             item.sprite.z_write_disable = true;
             item.sprite.color = old_color;
@@ -1912,9 +1912,9 @@ impl CombatWorld {
             self.timeline_times.resize(tl_count, 0);
         }
         let character = match state.shot_type {
-            crate::game::ShotType::ReimuA | crate::game::ShotType::ReimuB => 0,
-            crate::game::ShotType::MarisaA | crate::game::ShotType::MarisaB => 1,
-            crate::game::ShotType::SakuyaA | crate::game::ShotType::SakuyaB => 2,
+            crate::gamemanager::ShotType::ReimuA | crate::gamemanager::ShotType::ReimuB => 0,
+            crate::gamemanager::ShotType::MarisaA | crate::gamemanager::ShotType::MarisaB => 1,
+            crate::gamemanager::ShotType::SakuyaA | crate::gamemanager::ShotType::SakuyaB => 2,
         };
 
         // Exact port of `EnemyManager.cpp:640-647`: run every timeline in
@@ -3410,7 +3410,7 @@ impl CombatWorld {
     }
 
     /// Raw EX-instruction arguments (`instr->args[0..7]`).
-    fn ex_args(ins: &crate::combat::ecl_parser::EclInstr) -> [i32; 8] {
+    fn ex_args(ins: &crate::enemyscript::EclInstr) -> [i32; 8] {
         let mut args = [0i32; 8];
         for (i, slot) in args.iter_mut().enumerate() {
             *slot = ins.arg_i32(i);
@@ -3424,7 +3424,7 @@ impl CombatWorld {
         player_y: f32,
         state: &GameState,
     ) -> crate::effect::EffectCtx {
-        let (cam_pos, cam_look) = crate::player::stage::global_camera();
+        let (cam_pos, cam_look) = crate::stage::global_camera();
         crate::effect::EffectCtx {
             cam_pos,
             cam_look,
@@ -3608,7 +3608,7 @@ impl CombatWorld {
         uid: u32,
         index: u8,
         args: &[i32; 8],
-        difficulty: crate::game::Difficulty,
+        difficulty: crate::gamemanager::Difficulty,
         player_x: f32,
         player_y: f32,
         mgr: Option<&AnmManager>,
@@ -3616,7 +3616,7 @@ impl CombatWorld {
         let Some(enemy_idx) = self.enemies.iter().position(|x| x.uid == uid) else {
             return;
         };
-        let lunatic = difficulty == crate::game::Difficulty::Lunatic;
+        let lunatic = difficulty == crate::gamemanager::Difficulty::Lunatic;
         match index {
             0 => {
                 // ExInsSetPosToBoss: copy the boss position/velocity/angle.
@@ -4071,11 +4071,11 @@ impl CombatWorld {
     fn ex_shoot_bullets_along_laser(
         &mut self,
         enemy_idx: usize,
-        difficulty: crate::game::Difficulty,
+        difficulty: crate::gamemanager::Difficulty,
         mgr: Option<&AnmManager>,
     ) {
         let timer = self.enemies[enemy_idx].timer;
-        let hard_plus = (difficulty as u8) >= (crate::game::Difficulty::Hard as u8);
+        let hard_plus = (difficulty as u8) >= (crate::gamemanager::Difficulty::Hard as u8);
         for (i, laser) in self.lasers.iter().enumerate() {
             if !laser.active || laser.state == LaserState::Despawning {
                 continue;
@@ -4134,7 +4134,7 @@ impl CombatWorld {
     fn ex_youmu_set_game_speed(&mut self, divisor: i32) {
         let denom = divisor.max(1) as f32;
         self.effective_framerate_multiplier = 1.0 / denom;
-        crate::player::stage::set_spellcard_vm_interrupts(2);
+        crate::stage::set_spellcard_vm_interrupts(2);
         let mul = self.effective_framerate_multiplier;
         for b in &mut self.bullets {
             if !b.active {
@@ -4164,7 +4164,7 @@ impl CombatWorld {
             }
         }
         self.effective_framerate_multiplier = 1.0;
-        crate::player::stage::set_spellcard_vm_interrupts(1);
+        crate::stage::set_spellcard_vm_interrupts(1);
     }
 
     /// `ExInsBurstLargeBullets` (EX 12): shatters large bullets near the enemy's
@@ -4173,19 +4173,19 @@ impl CombatWorld {
         &mut self,
         enemy_idx: usize,
         dir_arg: i32,
-        difficulty: crate::game::Difficulty,
+        difficulty: crate::gamemanager::Difficulty,
         player_x: f32,
         player_y: f32,
         mgr: Option<&AnmManager>,
     ) {
         self.register_pulse(8, 1, 0x50cf_cfff);
         let num_bullets = match difficulty {
-            crate::game::Difficulty::Easy => 10,
-            crate::game::Difficulty::Normal => 18,
-            crate::game::Difficulty::Hard => 22,
+            crate::gamemanager::Difficulty::Easy => 10,
+            crate::gamemanager::Difficulty::Normal => 18,
+            crate::gamemanager::Difficulty::Hard => 22,
             _ => 25,
         };
-        let band = if (difficulty as u8) < (crate::game::Difficulty::Hard as u8) {
+        let band = if (difficulty as u8) < (crate::gamemanager::Difficulty::Hard as u8) {
             64.0
         } else {
             48.0
@@ -4426,13 +4426,13 @@ impl CombatWorld {
         &mut self,
         enemy_idx: usize,
         dir_arg: i32,
-        difficulty: crate::game::Difficulty,
+        difficulty: crate::gamemanager::Difficulty,
         player_x: f32,
         player_y: f32,
         mgr: Option<&AnmManager>,
     ) {
         self.register_pulse(8, 1, 0x50cf_cfff);
-        let trigger_h = if difficulty == crate::game::Difficulty::Hard {
+        let trigger_h = if difficulty == crate::gamemanager::Difficulty::Hard {
             128.0
         } else {
             180.0
@@ -5241,7 +5241,7 @@ impl CombatWorld {
                 }
                 125 => {
                     // ECL_SET_SCRIPT_WAIT_TIME: `g_Stage.scriptWaitTime`.
-                    crate::player::stage::set_stage_script_wait(resolve_i(e, 0, rng));
+                    crate::stage::set_stage_script_wait(resolve_i(e, 0, rng));
                 }
                 41 => {
                     // ECL_SUB_CALL. `ECL_SET_NO_STACK_RET` (130) turns this into
@@ -5777,7 +5777,7 @@ impl CombatWorld {
                         g.spellcard_timer = 0;
                         g.graze_bonus_score = 0;
                     }
-                    crate::player::stage::begin_spellcard(mgr);
+                    crate::stage::begin_spellcard(mgr);
                     e.bullet_rank_speed = [-0.5, 0.5];
                     e.bullet_rank_amount1 = [0, 0];
                     e.bullet_rank_amount2 = [0, 0];
@@ -5831,7 +5831,7 @@ impl CombatWorld {
                             snd.play_sfx(sfx::ENEMY_SPELLCARD_END);
                         }
                     }
-                    crate::player::stage::end_spellcard();
+                    crate::stage::end_spellcard();
                 }
                 92 | 93 => {
                     // ECL_SPAWN_ENEMY_ABS / REL (`EclManager.cpp:1831-1859`).
@@ -6047,7 +6047,7 @@ impl CombatWorld {
                     // `BulletManager::RegisterChain` points `g_BulletColor`
                     // at `g_DefaultBulletColors`; ECL_SPAWN_EFFECT uses that
                     // runtime table (not `g_BulletColorsArray`).
-                    let color = crate::combat::bullet_manager::default_bullet_color(
+                    let color = crate::bullet::default_bullet_color(
                         resolve_i(e, 0, rng).rem_euclid(28) as usize,
                     );
                     let ctx = Self::effect_ctx(player_x, player_y, state);
@@ -6751,7 +6751,7 @@ impl CombatWorld {
                         (e.hitbox[0].max(1.0), e.hitbox[1].max(1.0))
                     }
                 };
-                let head_in = crate::game::is_in_bounds(
+                let head_in = crate::gamemanager::is_in_bounds(
                     e.x - PLAYFIELD_X,
                     e.y - PLAYFIELD_Y,
                     sw,
@@ -6769,7 +6769,7 @@ impl CombatWorld {
                             .saturating_sub(1)
                             .min(e.enemy_history.len() - 1);
                         let tail = e.enemy_history[tail_idx].pos;
-                        !crate::game::is_in_bounds(tail[0], tail[1], sw, sh)
+                        !crate::gamemanager::is_in_bounds(tail[0], tail[1], sw, sh)
                     } else {
                         false
                     }
@@ -7088,7 +7088,7 @@ impl CombatWorld {
             // Homing / Sakuya target selection (`EnemyManager.cpp:886-935`).
             let sakuya = matches!(
                 state.shot_type,
-                crate::game::ShotType::SakuyaA | crate::game::ShotType::SakuyaB
+                crate::gamemanager::ShotType::SakuyaA | crate::gamemanager::ShotType::SakuyaB
             );
             if is_boss {
                 let diff_x = player.position_of_last_enemy_hit[0] - player.x;
@@ -7141,7 +7141,7 @@ impl CombatWorld {
                 if cherry_gain == 0 && (!player.focused || (enemy_timer & 1) != 0) {
                     cherry_gain = 10;
                 }
-                if state.shot_type == crate::game::ShotType::ReimuA {
+                if state.shot_type == crate::gamemanager::ShotType::ReimuA {
                     if (cherry_gain == 20 || cherry_gain == 30) && (enemy_timer & 1) != 0 {
                         cherry_gain -= 10;
                     }
@@ -7382,7 +7382,7 @@ impl CombatWorld {
         let at_poc = (state.power >= 128
             || matches!(
                 state.difficulty,
-                crate::game::Difficulty::Extra | crate::game::Difficulty::Phantasm
+                crate::gamemanager::Difficulty::Extra | crate::gamemanager::Difficulty::Phantasm
             ))
             && player_local_y < poc_local_y;
         let player_spawning =
@@ -8402,8 +8402,8 @@ impl CombatWorld {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::combat::ecl_parser::EclInstr;
-    use crate::game::{Difficulty, ShotType};
+    use crate::enemyscript::EclInstr;
+    use crate::gamemanager::{Difficulty, ShotType};
     use crate::player::{PlayerBullet, PlayerState};
     use std::sync::mpsc;
     use std::time::Duration;
@@ -10728,7 +10728,7 @@ mod tests {
             let item = Item::new(kind, 0.0, 0.0);
             assert_eq!(
                 item.sprite.script_id,
-                crate::game::ITEM_ETAMA_SCRIPT_BASE + kind.id() as u32
+                crate::gamemanager::ITEM_ETAMA_SCRIPT_BASE + kind.id() as u32
             );
             assert!(item.sprite.z_write_disable);
         }
@@ -11763,7 +11763,7 @@ mod tests {
 
     #[test]
     fn stage_clears_when_timeline_finishes_and_boss_exits() {
-        use crate::combat::ecl_parser::EclTimelineInstr;
+        use crate::enemyscript::EclTimelineInstr;
 
         let mut world = world_with_sub(vec![ins(1, 0, 0, &[])]);
         if let Some(ecl) = world.ecl.as_mut() {
@@ -12206,7 +12206,7 @@ mod tests {
 
     #[test]
     fn timeline_opcode_10_does_not_freeze_and_opcode_12_waits_for_boss() {
-        use crate::combat::ecl_parser::EclTimelineInstr;
+        use crate::enemyscript::EclTimelineInstr;
         let mut world = CombatWorld::new(1);
         world.ecl = Some(EclFile {
             sub_count: 0,
@@ -12252,7 +12252,7 @@ mod tests {
 
     #[test]
     fn timeline_opcode_11_sets_player_power_from_arg0() {
-        use crate::combat::ecl_parser::EclTimelineInstr;
+        use crate::enemyscript::EclTimelineInstr;
         let mut world = world_with_sub(vec![]);
         if let Some(ecl) = world.ecl.as_mut() {
             ecl.timelines.push(vec![EclTimelineInstr {
@@ -12271,7 +12271,7 @@ mod tests {
 
     #[test]
     fn timeline_random_spawns_match_player_movement_area_and_consume_z_rng() {
-        use crate::combat::ecl_parser::EclTimelineInstr;
+        use crate::enemyscript::EclTimelineInstr;
         let mut world = world_with_sub(vec![]);
         if let Some(ecl) = world.ecl.as_mut() {
             ecl.timelines.push(vec![EclTimelineInstr {
@@ -12404,8 +12404,8 @@ mod tests {
 
     #[test]
     fn timeline_msgread_adds_character_dialogue_offset() {
-        use crate::combat::ecl_parser::EclTimelineInstr;
-        use crate::game::ShotType;
+        use crate::enemyscript::EclTimelineInstr;
+        use crate::gamemanager::ShotType;
 
         for (shot, expected) in [
             (ShotType::ReimuA, 0),
@@ -12629,7 +12629,7 @@ mod tests {
 
     #[test]
     fn bullet_templates_tick_normal_and_spawn_vms_like_added_callback() {
-        use crate::anm::{AnmInstr, LoadedAnm};
+        use crate::spriteengine::{AnmInstr, LoadedAnm};
         use std::collections::HashMap;
         fn instr(opcode: i16, time: i16, args: &[i32]) -> AnmInstr {
             let mut bytes = Vec::new();
@@ -12727,7 +12727,7 @@ mod tests {
         let mut props = CombatWorld::ex_bullet_props(None, 0, 1, 1, 1, 2.0, 0.0, 0.0, 1, 2);
         props.flags = 2; // BULLET_SPAWNING_FAST
         let mut spawned = Vec::new();
-        let anm_guard = crate::anm::global_anm().lock().ok();
+        let anm_guard = crate::spriteengine::global_anm().lock().ok();
         CombatWorld::emit_bullet_props_at(
             PLAYFIELD_X + 100.0,
             PLAYFIELD_Y + 100.0,
@@ -12784,7 +12784,7 @@ mod tests {
 
     #[test]
     fn screen_clear_time_suppresses_new_bullets_and_non_immune_lasers() {
-        use crate::combat::ecl_parser::EclInstr;
+        use crate::enemyscript::EclInstr;
 
         // ECL 67 spawns one bullet; with screenClearTime active it is dropped.
         let mut world = world_with_sub(vec![
@@ -12922,7 +12922,7 @@ mod tests {
 
     #[test]
     fn ecl_clear_lasers_134_only_unlinks_enemy_slots() {
-        use crate::combat::ecl_parser::EclInstr;
+        use crate::enemyscript::EclInstr;
         let mut world = world_with_subs(vec![vec![EclInstr {
             byte_offset: 0,
             time: 0,
@@ -13119,7 +13119,7 @@ mod tests {
             let effect = &fx.effects[slot];
             assert_eq!(
                 effect.vm.color,
-                crate::combat::bullet_manager::DEFAULT_BULLET_COLORS[5],
+                crate::bullet::DEFAULT_BULLET_COLORS[5],
                 "ECL_SPAWN_EFFECT uses g_BulletColor == g_DefaultBulletColors"
             );
             assert_eq!(effect.direction, [1.0, 0.0, 0.0]);

@@ -1,7 +1,8 @@
 //! Byte-exact binary format verification tests for Touhou 07 (`PBG4`, `LZSS`,
 //! `Th07.cfg`, `T7RP` replay headers, `thbgm.fmt` 52-byte records).
 
-use th07::pbg4::{compress, decompress, PBG4_MAGIC};
+use th07::archive::PBG4_MAGIC;
+use th07::lzss::{compress, decompress};
 use th07::replay::{
     decrypt_replay_payload, encrypt_replay_payload, replay_checksum, ReplayHeader, Th07Config,
     CFG_SIZE, REPLAY_HEADER_SIZE, REPLAY_MAGIC,

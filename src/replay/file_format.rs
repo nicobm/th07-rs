@@ -4,7 +4,7 @@
 //! - `Th07.cfg` (`GameConfiguration`, `0x38` bytes)
 //! - `score.dat` (`TH7K` header + obfuscation)
 
-use crate::pbg4::lzss;
+use crate::lzss;
 
 pub const REPLAY_MAGIC: [u8; 4] = *b"T7RP";
 pub const REPLAY_VERSION: u16 = 0x1100;

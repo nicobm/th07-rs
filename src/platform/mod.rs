@@ -2496,7 +2496,7 @@ mod tests {
 
     #[test]
     fn csd_font_supports_th07_window_title() {
-        let title = crate::system::WINDOW_TITLE;
+        let title = crate::app::WINDOW_TITLE;
         let font_path = find_cjk_latin_font(title)
             .expect("expected a system CJK+Latin font supporting th07 WINDOW_TITLE");
         assert!(
@@ -2508,7 +2508,7 @@ mod tests {
 
     #[test]
     fn csd_font_noto_cjk_vf_renders_kanji_and_latin() {
-        let title = crate::system::WINDOW_TITLE;
+        let title = crate::app::WINDOW_TITLE;
         let noto_vf =
             std::path::Path::new("/usr/share/fonts/google-noto-sans-cjk-vf-fonts/NotoSansCJK-VF.ttc");
         if noto_vf.is_file() {
@@ -2528,7 +2528,7 @@ mod tests {
 
     #[test]
     fn csd_fontconfig_override_resolves_cjk_font() {
-        let title = crate::system::WINDOW_TITLE;
+        let title = crate::app::WINDOW_TITLE;
         let font_path = find_cjk_latin_font(title).expect("expected system CJK font");
         let base = std::env::temp_dir().join(format!("th07-csd-font-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);

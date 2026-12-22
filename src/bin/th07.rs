@@ -16,7 +16,7 @@ fn print_usage() {
            th07 verify <DIR_OR_ZIP>           Check Th07.dat/Thbgm.dat hashes & BGM tracks\n\
            th07 --version                     Show version and build commit\n\
            th07 --help                        Show this help message",
-        th07::system::WINDOW_TITLE
+        th07::app::WINDOW_TITLE
     );
 }
 
@@ -88,7 +88,7 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    if let Err(e) = th07::system::run_game_loop() {
+    if let Err(e) = th07::app::run_game_loop() {
         eprintln!("Runtime error: {e}");
         return ExitCode::FAILURE;
     }

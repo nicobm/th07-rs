@@ -5,9 +5,9 @@
 pub mod dialogue;
 pub mod msg_parser;
 
-use crate::anm::{draw_colored_quad, global_anm, AnmManager, AnmVm};
+use crate::spriteengine::{draw_colored_quad, global_anm, AnmManager, AnmVm};
 use crate::ascii::draw_ascii_string;
-use crate::game::GameState;
+use crate::gamemanager::GameState;
 use crate::player::BorderState;
 use crate::sound::global_sound;
 
@@ -250,8 +250,8 @@ impl GuiHud {
 
     /// Selects the character face and stage-face ANM files used by
     /// `ShowBombNamePortrait` / `ShowSpellcard`.
-    pub fn configure_stage(&mut self, shot_type: crate::game::ShotType, stage: i32) {
-        use crate::game::ShotType;
+    pub fn configure_stage(&mut self, shot_type: crate::gamemanager::ShotType, stage: i32) {
+        use crate::gamemanager::ShotType;
         self.face_anm = match shot_type {
             ShotType::ReimuA | ShotType::ReimuB => "face_rm00.anm",
             ShotType::MarisaA | ShotType::MarisaB => "face_mr00.anm",
@@ -644,7 +644,7 @@ impl GuiHud {
                 score_bonus += state.lives * 2_000_000;
                 score_bonus += state.bombs * 400_000;
             }
-            use crate::game::Difficulty;
+            use crate::gamemanager::Difficulty;
             match state.difficulty {
                 Difficulty::Easy => score_bonus /= 2,
                 Difficulty::Hard => score_bonus = score_bonus * 12 / 10,
@@ -1393,7 +1393,7 @@ pub fn draw_hud(
             draw_ascii_string(&anm, &line, x, y, 1.0, 1.0, 14.0, 0xffff_ff80);
         }
         y += 32.0;
-        use crate::game::Difficulty;
+        use crate::gamemanager::Difficulty;
         let rank_line = match state.difficulty {
             Difficulty::Easy => "Easy Rank    *0.5",
             Difficulty::Normal => "Normal Rank  *1.0",
@@ -1444,7 +1444,7 @@ fn prepare_banner_text(slot: usize, text: &str) -> Option<(u32, u32)> {
         if text.is_empty() {
             guard[slot] = Cache::default();
         } else if let Some((w, h, rgba)) =
-            crate::ui::text_helper::TextHelper::render_text_to_texture_bold(
+            crate::gdisurface::TextHelper::render_text_to_texture_bold(
                 0,
                 0,
                 420,
@@ -1548,16 +1548,16 @@ mod tests {
     #[test]
     fn stage_clear_bonus_and_results_match_gui_cpp() {
         let mut hud = GuiHud::new();
-        let mut state = crate::game::GameState {
+        let mut state = crate::gamemanager::GameState {
             stage: 1,
-            difficulty: crate::game::Difficulty::Normal,
+            difficulty: crate::gamemanager::Difficulty::Normal,
             power: 64,
             lives: 3,
             bombs: 2,
             point_items_stage: 12,
             graze_in_stage: 240,
             cherry_max: 50_000,
-            ..crate::game::GameState::default()
+            ..crate::gamemanager::GameState::default()
         };
         hud.reset_for_stage(true, None);
         hud.begin_stage_results(&state);
@@ -1578,16 +1578,16 @@ mod tests {
 
         // Extra stage doubles and includes lives/bombs bonus.
         let mut hud = GuiHud::new();
-        let mut state = crate::game::GameState {
+        let mut state = crate::gamemanager::GameState {
             stage: 7,
-            difficulty: crate::game::Difficulty::Extra,
+            difficulty: crate::gamemanager::Difficulty::Extra,
             practice: false,
             lives: 2,
             bombs: 3,
             point_items_stage: 0,
             graze_in_stage: 0,
             cherry_max: 0,
-            ..crate::game::GameState::default()
+            ..crate::gamemanager::GameState::default()
         };
         hud.reset_for_stage(true, None);
         hud.begin_stage_results(&state);
@@ -1600,7 +1600,7 @@ mod tests {
     #[test]
     fn gui_formatted_text_slides_in_and_expires_like_gui_cpp() {
         let mut hud = GuiHud::new();
-        let mut state = crate::game::GameState::default();
+        let mut state = crate::gamemanager::GameState::default();
         hud.show_bonus_score(123_400);
         assert_eq!(hud.bonus_score.pos, [416.0, 48.0]);
         assert_eq!(hud.bonus_score.display_arg, 1);
@@ -1643,7 +1643,7 @@ mod tests {
     #[test]
     fn boss_bar_update_freezes_while_dialogue_is_active() {
         let mut hud = GuiHud::new();
-        let mut state = crate::game::GameState::default();
+        let mut state = crate::gamemanager::GameState::default();
         hud.reset_for_stage(false, None);
         hud.advance(&mut state, true, 0.5, 2, false, true);
         assert_eq!(hud.boss_bar_state, 0);
@@ -1696,7 +1696,7 @@ mod tests {
 
     #[test]
     fn spellcard_banner_show_and_end_methods_match_gui_cpp() {
-        use crate::game::ShotType;
+        use crate::gamemanager::ShotType;
 
         let mut hud = GuiHud::new();
         hud.configure_stage(ShotType::MarisaA, 4);
@@ -1735,7 +1735,7 @@ mod tests {
     #[test]
     fn stage_text_vms_and_music_banner_match_gui_cpp() {
         let mut hud = GuiHud::new();
-        hud.configure_stage(crate::game::ShotType::ReimuA, 3);
+        hud.configure_stage(crate::gamemanager::ShotType::ReimuA, 3);
         assert_eq!(hud.stage_text_anm, "std3txt.anm");
         hud.reset_for_stage(false, None);
         assert_eq!(hud.stage_text_vms.len(), 5);

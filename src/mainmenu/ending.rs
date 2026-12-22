@@ -3,14 +3,14 @@
 //! Japanese dialogue, `end*.jpg` / `staff00.jpg` backgrounds, `staff01.anm`
 //! scrolling credits, and `th07_19.wav` / `th07_20.wav` BGM.
 
-use crate::anm::{draw_solid_rect, global_anm};
+use crate::spriteengine::{draw_solid_rect, global_anm};
 use crate::core::button;
-use crate::game::{GameState, ShotType};
+use crate::gamemanager::{GameState, ShotType};
 use crate::ending::{
     parse_end_script, EndCommand, EndingFadeKind, NORMAL_ENDING_PATHS,
 };
 use crate::sound::global_sound;
-use crate::ui::ascii_manager::draw_text_centered;
+use crate::ascii::draw_text_centered;
 
 pub struct EndingScreen {
     pub frame: i32,
@@ -111,7 +111,7 @@ impl EndingScreen {
 
     fn upload_line(&mut self, slot: usize, text: &str) {
         if let Some((w, h, rgba)) =
-            crate::ui::text_helper::rasterize_line_rgba(text, 15.0, self.text_color, 560)
+            crate::gdisurface::rasterize_line_rgba(text, 15.0, self.text_color, 560)
         {
             if let Ok(mut anm) = global_anm().lock() {
                 anm.upload_dynamic_rgba(&format!("__end_line_{slot}"), w, h, rgba);

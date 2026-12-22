@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::game::{Difficulty, GameState, ShotType};
+use crate::gamemanager::{Difficulty, GameState, ShotType};
 use crate::replay::file_format::{
     parse_replay, serialize_replay, ReplayBundle, ReplayDataInput, ReplayStage, Th07Config,
     MAX_REPLAY_INPUTS, REPLAY_MAGIC, REPLAY_STAGE_COUNT, REPLAY_VERSION,

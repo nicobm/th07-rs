@@ -9,22 +9,22 @@ use std::time::Instant;
 #[cfg(feature = "vulkan")]
 use std::time::Duration;
 
-use crate::anm::draw_solid_rect;
-use crate::combat::CombatWorld;
+use crate::spriteengine::draw_solid_rect;
+use crate::enemy::CombatWorld;
 use crate::core::{button, Rng};
 use crate::screeneffect::{ScreenEffect, ScreenEffectType};
-use crate::game::{Difficulty, GameState, ShotType};
+use crate::gamemanager::{Difficulty, GameState, ShotType};
 use crate::player::{Player, Stage};
 use crate::replay::{ReplayController, Th07Config};
-use crate::screens::{
+use crate::mainmenu::{
     EndingScreen, MainMenu, MenuAction, ResultScreen, ResultScreenAction, ScoreData,
 };
 use crate::sound::{global_sound, sfx};
-use crate::ui::ascii_manager::{draw_text_centered, PopupManager};
-use crate::ui::dialogue::DialogueVm;
-use crate::ui::pause_menu::{PauseMenu, PauseMenuOutcome};
-use crate::ui::retry_menu::{RetryMenu, RetryMenuOutcome};
-use crate::ui::{draw_hud, GuiHud, SpellcardBannerStats};
+use crate::ascii::{draw_text_centered, PopupManager};
+use crate::gui::dialogue::DialogueVm;
+use crate::ascii::pause_menu::{PauseMenu, PauseMenuOutcome};
+use crate::ascii::retry_menu::{RetryMenu, RetryMenuOutcome};
+use crate::gui::{draw_hud, GuiHud, SpellcardBannerStats};
 
 /// Official Japanese window title (rendered natively via pure-Rust `ab_glyph`
 /// with automatic CJK+Latin font selection on GNOME/Adwaita Wayland CSD).
@@ -83,7 +83,7 @@ pub struct Supervisor {
     pub boss_name: &'static str,
     /// `g_GameManager.catkAgain` snapshot taken at run start; Slow Mode
     /// restores it instead of committing spellcard stats from that run.
-    run_start_spellcards: Vec<crate::screens::score_file::SpellcardStat>,
+    run_start_spellcards: Vec<crate::mainmenu::score_file::SpellcardStat>,
     /// Chain-level `ScreenEffect` instances (currently fullscreen fades).
     pub screen_effects: Vec<ScreenEffect>,
     /// Wall-clock marks backing `Supervisor::UpdateStartupTime` / `UpdateTime`.
@@ -184,7 +184,7 @@ impl Supervisor {
             snd.sfx_enabled = self.config.play_sounds != 0;
             snd.init();
         }
-        if let Ok(mut anm) = crate::anm::global_anm().lock() {
+        if let Ok(mut anm) = crate::spriteengine::global_anm().lock() {
             let _ = anm.load_anm("ascii.anm");
             let _ = anm.load_anm("front.anm");
             let _ = anm.load_anm("text.anm");
@@ -377,7 +377,7 @@ impl Supervisor {
         self.popups.clear();
         self.gui.configure_stage(shot_type, stage_num);
         {
-            let anm = crate::anm::global_anm().lock().ok();
+            let anm = crate::spriteengine::global_anm().lock().ok();
             self.gui.reset_for_stage(true, anm.as_deref());
         }
         self.replay.begin_recording(difficulty, shot_type, self.config);
@@ -439,7 +439,7 @@ impl Supervisor {
         self.popups.clear();
         self.gui.configure_stage(shot_type, stage_num);
         {
-            let anm = crate::anm::global_anm().lock().ok();
+            let anm = crate::spriteengine::global_anm().lock().ok();
             self.gui.reset_for_stage(true, anm.as_deref());
         }
         self.prev_game_input = 0;
@@ -451,18 +451,18 @@ impl Supervisor {
     /// per-stage effect ANM (plus `etama.anm`, which holds the effect scripts).
     fn reset_stage_effects(stage_num: i32) {
         // Lock order everywhere is ANM -> effects; keep it here too.
-        if let Ok(mut anm) = crate::anm::global_anm().lock() {
+        if let Ok(mut anm) = crate::spriteengine::global_anm().lock() {
             let _ = anm.load_anm(crate::effect::stage_effect_anm(stage_num));
             let _ = anm.load_anm("etama.anm");
             let _ = anm.load_anm(&format!("std{stage_num}txt.anm"));
-            for file in crate::player::stage::spellcard_anm_files(stage_num) {
+            for file in crate::stage::spellcard_anm_files(stage_num) {
                 let _ = anm.load_anm(file);
             }
         }
         if let Ok(mut fx) = crate::effect::global_effects().lock() {
             fx.reset_for_stage(stage_num);
         }
-        crate::player::stage::reset_spellcard_runtime(stage_num);
+        crate::stage::reset_spellcard_runtime(stage_num);
     }
 
     fn advance_next_stage(&mut self) {
@@ -543,7 +543,7 @@ impl Supervisor {
         self.popups.clear();
         self.gui.configure_stage(self.game.shot_type, next);
         {
-            let anm = crate::anm::global_anm().lock().ok();
+            let anm = crate::spriteengine::global_anm().lock().ok();
             self.gui.reset_for_stage(false, anm.as_deref());
         }
         self.stage_fade_frames = 45;
@@ -685,7 +685,7 @@ impl Supervisor {
                         self.game.total_play_time = self.game.total_play_time.saturating_add(1);
                     }
                     self.game.update_gui_score();
-                    if let Ok(anm) = crate::anm::global_anm().lock() {
+                    if let Ok(anm) = crate::spriteengine::global_anm().lock() {
                         self.gui.tick_ascii_vms(&anm);
                     }
                     if self.config.slow_mode != 0 {
@@ -739,7 +739,7 @@ impl Supervisor {
                         ));
                     }
                     if let Some(idx) = stage_music_text {
-                        let guard = crate::anm::global_anm().lock().ok();
+                        let guard = crate::spriteengine::global_anm().lock().ok();
                         self.gui.show_stage_music_text(
                             idx,
                             self.game.stage == 6,
@@ -780,7 +780,7 @@ impl Supervisor {
                         dialogue_active,
                     );
                     if let Some((sprite, name)) = self.player.pending_bomb_banner.take() {
-                        let guard = crate::anm::global_anm().lock().ok();
+                        let guard = crate::spriteengine::global_anm().lock().ok();
                         self.gui
                             .show_bomb_name_portrait(sprite, &name, guard.as_deref());
                     }
@@ -790,27 +790,27 @@ impl Supervisor {
                     }
                     self.prev_game_input = game_input;
                     self.gui.update_ui_fade(
-                        self.player.x - crate::ui::PLAYFIELD_X,
-                        self.player.y - crate::ui::PLAYFIELD_Y,
+                        self.player.x - crate::gui::PLAYFIELD_X,
+                        self.player.y - crate::gui::PLAYFIELD_Y,
                     );
                     if let Some(st) = &mut self.stage {
                         st.update();
                     }
                     // `EffectManager::OnUpdate` runs after the stage camera is
                     // published and before combat, so this frame's spawns draw.
-                    let (cam_pos, cam_look) = crate::player::stage::global_camera();
+                    let (cam_pos, cam_look) = crate::stage::global_camera();
                     let fx_ctx = crate::effect::EffectCtx {
                         cam_pos,
                         cam_look,
                         player_pos: [
-                            self.player.x - crate::ui::PLAYFIELD_X,
-                            self.player.y - crate::ui::PLAYFIELD_Y,
+                            self.player.x - crate::gui::PLAYFIELD_X,
+                            self.player.y - crate::gui::PLAYFIELD_Y,
                             0.0,
                         ],
                         cherry: self.game.cherry,
                         cherry_max: self.game.cherry_max,
                     };
-                    if let Ok(anm) = crate::anm::global_anm().lock()
+                    if let Ok(anm) = crate::spriteengine::global_anm().lock()
                         && let Ok(mut fx) = crate::effect::global_effects().lock() {
                             fx.framerate_multiplier = self
                                 .combat
@@ -857,9 +857,9 @@ impl Supervisor {
                             combat.clear_for_msg(&mut self.game);
                             popup_requests.extend(std::mem::take(&mut combat.pending_popups));
                             if msg_id % 10 == 0 && self.game.stage >= 6 {
-                                combat.bullet_item_type = crate::game::ItemKind::Star;
+                                combat.bullet_item_type = crate::gamemanager::ItemKind::Star;
                             }
-                            crate::player::stage::ack_msg_read(msg_id);
+                            crate::stage::ack_msg_read(msg_id);
                             if let Some(dlg) = &mut self.dialogue {
                                 dlg.start(msg_id);
                             }
@@ -896,7 +896,7 @@ impl Supervisor {
                                 shot_idx,
                             );
                         }
-                        let guard = crate::anm::global_anm().lock().ok();
+                        let guard = crate::spriteengine::global_anm().lock().ok();
                         self.gui.show_spellcard(portrait, &name, guard.as_deref());
                     }
                     if pending_end_spellcard_banner {
@@ -945,10 +945,10 @@ impl Supervisor {
                         let ops = std::mem::take(&mut combat.pending_boss_health_ops);
                         for op in ops {
                             match op {
-                                crate::combat::BossHealthOp::ClearSegments => {
+                                crate::enemy::BossHealthOp::ClearSegments => {
                                     self.gui.clear_boss_health();
                                 }
-                                crate::combat::BossHealthOp::Set {
+                                crate::enemy::BossHealthOp::Set {
                                     idx,
                                     eased,
                                     health,
@@ -988,7 +988,7 @@ impl Supervisor {
                     if !msg_active && (boss_present || self.gui.boss_bar_state > 0) {
                         self.gui.check_low_spell_time_warning();
                     }
-                    if let Ok(anm) = crate::anm::global_anm().lock() {
+                    if let Ok(anm) = crate::spriteengine::global_anm().lock() {
                         self.gui.tick_vms(&anm);
                     }
                     self.record_live_frame(game_input);
@@ -1012,7 +1012,7 @@ impl Supervisor {
                 }
             }
             SupervisorState::Paused => {
-                let anm_guard = crate::anm::global_anm().lock().ok();
+                let anm_guard = crate::spriteengine::global_anm().lock().ok();
                 let allow_audio_unpause = self.game.stage != 6 || self.gui.frame_counter >= 300;
                 let outcome = self.pause_menu.update(
                     input,
@@ -1050,7 +1050,7 @@ impl Supervisor {
                 }
             }
             SupervisorState::Retry => {
-                let anm_guard = crate::anm::global_anm().lock().ok();
+                let anm_guard = crate::spriteengine::global_anm().lock().ok();
                 let is_replay = self.replay.is_playing();
                 let life_count = self.current_life_count();
                 let initial_bombs = self.initial_bombs();
@@ -1093,7 +1093,7 @@ impl Supervisor {
                 self.update_startup_time();
                 if self.config.slow_mode != 0
                     && self.result_screen.state
-                        == crate::screens::result_screen::RESULT_STATE_ENTER_NAME
+                        == crate::resultscreen::RESULT_STATE_ENTER_NAME
                 {
                     self.scores
                         .spellcards
@@ -1139,7 +1139,7 @@ impl Supervisor {
         // `Supervisor::OnUpdate` (`Supervisor.cpp:150-160`) resets the ANM
         // global color to neutral `0x80808080` with color multiplication off
         // at the start of every frame.
-        if let Ok(anm) = crate::anm::global_anm().lock() {
+        if let Ok(anm) = crate::spriteengine::global_anm().lock() {
             anm.set_color(0x8080_8080);
             anm.set_offset([0.0, 0.0]);
         }
@@ -1158,25 +1158,25 @@ impl Supervisor {
                     .combat
                     .as_ref()
                     .map_or([0.0, 0.0], |c| c.shake_offset);
-                if let Ok(anm) = crate::anm::global_anm().lock() {
+                if let Ok(anm) = crate::spriteengine::global_anm().lock() {
                     anm.set_offset(shake);
                 }
                 if let Some(st) = &self.stage {
                     st.draw(self.frame);
                 }
-                if let Ok(anm) = crate::anm::global_anm().lock() {
+                if let Ok(anm) = crate::spriteengine::global_anm().lock() {
                     // `Stage.cpp:646-675`: DrawLayer1Effects then the
                     // spellcard transition square / background VMs.
-                    if crate::player::stage::spellcard_state()
-                        <= crate::player::stage::SPELLCARD_STATE_STARTING
+                    if crate::stage::spellcard_state()
+                        <= crate::stage::SPELLCARD_STATE_STARTING
                         && let Ok(fx) = crate::effect::global_effects().lock() {
                             fx.draw_layer1(&anm);
                         }
-                    crate::player::stage::draw_spellcard_phase(&anm);
+                    crate::stage::draw_spellcard_phase(&anm);
                     // `Stage::OnDrawLowPrio` tail (`Stage.cpp:684-688`):
                     // normal frames restore neutral ANM color before
                     // player/enemy/effect draws; bomb darkening keeps it set.
-                    if crate::player::stage::finish_stage_color() {
+                    if crate::stage::finish_stage_color() {
                         anm.set_color(0x8080_8080);
                     }
                     if let Ok(fx) = crate::effect::global_effects().lock() {
@@ -1192,8 +1192,8 @@ impl Supervisor {
                     self.player.draw(&self.game, self.frame);
                 }
                 self.popups.draw(
-                    self.player.x - crate::ui::PLAYFIELD_X,
-                    self.player.y - crate::ui::PLAYFIELD_Y,
+                    self.player.x - crate::gui::PLAYFIELD_X,
+                    self.player.y - crate::gui::PLAYFIELD_Y,
                 );
                 if let Some(dlg) = &self.dialogue {
                     dlg.draw();
@@ -1267,12 +1267,12 @@ impl Supervisor {
 
                 if self.state == SupervisorState::Paused {
                     draw_solid_rect(32.0, 16.0, 384.0, 448.0, 0xaa10_0818, false);
-                    if let Ok(anm) = crate::anm::global_anm().lock() {
+                    if let Ok(anm) = crate::spriteengine::global_anm().lock() {
                         self.pause_menu.draw(&anm);
                     }
                 } else if self.state == SupervisorState::Retry {
                     draw_solid_rect(32.0, 16.0, 384.0, 448.0, 0xaa10_0818, false);
-                    if let Ok(anm) = crate::anm::global_anm().lock() {
+                    if let Ok(anm) = crate::spriteengine::global_anm().lock() {
                         self.retry_menu.draw(&anm);
                     }
                 }
@@ -1509,7 +1509,7 @@ mod tests {
         assert_eq!(sup.state, SupervisorState::Result);
         assert_eq!(
             sup.result_screen.state,
-            crate::screens::result_screen::RESULT_STATE_INIT
+            crate::resultscreen::RESULT_STATE_INIT
         );
     }
 
@@ -1548,14 +1548,14 @@ mod tests {
         assert_eq!(practice.state, SupervisorState::Result);
         assert_eq!(
             practice.result_screen.state,
-            crate::screens::result_screen::RESULT_STATE_REPLAY_SAVE_PROMPT
+            crate::resultscreen::RESULT_STATE_REPLAY_SAVE_PROMPT
         );
         assert_eq!(practice.game.num_retries, 0);
     }
 
     #[test]
     fn supervisor_advances_stage_when_dialogue_reaches_next_level() {
-        use crate::ui::msg_parser::{MsgFile, MsgInstr};
+        use crate::gui::msg_parser::{MsgFile, MsgInstr};
 
         let mut sup = Supervisor::new();
         sup.state = SupervisorState::InGame;
@@ -1598,7 +1598,7 @@ mod tests {
 
     #[test]
     fn msg_fade_in_effect_registers_fullscreen_white_fade() {
-        use crate::ui::msg_parser::{MsgFile, MsgInstr};
+        use crate::gui::msg_parser::{MsgFile, MsgInstr};
 
         let mut sup = Supervisor::new();
         sup.state = SupervisorState::InGame;
@@ -1627,7 +1627,7 @@ mod tests {
 
     #[test]
     fn supervisor_stage_results_disables_point_extends_on_stage_six() {
-        use crate::ui::msg_parser::{MsgFile, MsgInstr};
+        use crate::gui::msg_parser::{MsgFile, MsgInstr};
 
         let mut sup = Supervisor::new();
         sup.state = SupervisorState::InGame;
@@ -1654,9 +1654,9 @@ mod tests {
 
     #[test]
     fn active_dialogue_breaks_border_naturally_and_recollects_items() {
-        use crate::game::{Item, ItemKind, ItemState};
+        use crate::gamemanager::{Item, ItemKind, ItemState};
         use crate::player::BorderState;
-        use crate::ui::msg_parser::{MsgFile, MsgInstr};
+        use crate::gui::msg_parser::{MsgFile, MsgInstr};
 
         let mut sup = Supervisor::new();
         sup.state = SupervisorState::InGame;

@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
-use crate::pbg4::Pbg4Archive;
+use crate::archive::Pbg4Archive;
 
 /// Canonical asset files for Touhou 07 v1.00b.
 pub const REQUIRED_DATA_ARCHIVE: &str = "Th07.dat";

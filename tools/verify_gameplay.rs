@@ -90,7 +90,7 @@ impl SandboxDir {
 
     fn for_unlocked_gameplay(assets_dir: &Path) -> Result<Self, String> {
         let sandbox = Self::for_assets(assets_dir)?;
-        let mut scores = th07::screens::ScoreData::default();
+        let mut scores = th07::mainmenu::ScoreData::default();
         for clear in &mut scores.clear_data {
             clear.difficulty_cleared_with_retries = [99; 6];
             clear.difficulty_cleared_without_retries = [99; 6];
@@ -118,7 +118,7 @@ impl SandboxDir {
 
     fn for_clean_scores(assets_dir: &Path, with_player_name: bool) -> Result<Self, String> {
         let sandbox = Self::for_assets(assets_dir)?;
-        let mut scores = th07::screens::ScoreData::default();
+        let mut scores = th07::mainmenu::ScoreData::default();
         for entry in &mut scores.high_scores {
             entry.score = 0;
         }
@@ -139,7 +139,7 @@ impl SandboxDir {
             let dat = index
                 .th07_dat
                 .ok_or_else(|| "Th07.dat missing for audio sandbox".to_owned())?;
-            let archive = th07::pbg4::Pbg4Archive::open(&dat)
+            let archive = th07::archive::Pbg4Archive::open(&dat)
                 .map_err(|e| format!("open archive for audio fmt: {e}"))?;
             let fmt_bytes = archive
                 .read_entry("thbgm.fmt")
@@ -183,13 +183,13 @@ impl SandboxDir {
             .map_err(|e| format!("create sandbox replay dir: {e}"))?;
         let mut recorder = th07::replay::ReplayController::new();
         recorder.begin_recording(
-            th07::game::Difficulty::Normal,
-            th07::game::ShotType::ReimuA,
+            th07::gamemanager::Difficulty::Normal,
+            th07::gamemanager::ShotType::ReimuA,
             th07::replay::Th07Config::default(),
         );
-        let state = th07::game::GameState::new(
-            th07::game::Difficulty::Normal,
-            th07::game::ShotType::ReimuA,
+        let state = th07::gamemanager::GameState::new(
+            th07::gamemanager::Difficulty::Normal,
+            th07::gamemanager::ShotType::ReimuA,
             1,
             false,
         );

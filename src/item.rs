@@ -7,7 +7,7 @@
 //! rules.
 
 use crate::unsorted::Rng;
-use crate::game::Difficulty;
+use crate::gamemanager::Difficulty;
 
 /// `ItemManager::items[0x44c]` (`item.h`): the last array entry
 /// (`items[0x44c]`) is the spare returned when all are taken.
@@ -370,7 +370,7 @@ mod tests {
     use super::{
         full_power_bonus, power_tier, should_poc_autocollect, ItemManager, ItemState, ItemType,
     };
-    use crate::game::Difficulty;
+    use crate::gamemanager::Difficulty;
     use crate::unsorted::Rng;
 
     #[test]

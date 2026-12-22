@@ -1,9 +1,9 @@
 //! `PauseMenu` from `Cirno-Labs/th07/src/ascii.cpp` (states, confirmation
 //! prompts, animation interrupts, input timings and sounds).
 
-use crate::anm::{AnmManager, AnmVm};
+use crate::spriteengine::{AnmManager, AnmVm};
 use crate::core::button;
-use crate::game::GameState;
+use crate::gamemanager::GameState;
 use crate::sound::{global_sound, sfx};
 
 const PAUSE_MENU_STATE_INIT: i32 = 0;
@@ -355,7 +355,7 @@ impl PauseMenu {
 mod tests {
     use super::{PauseMenu, PauseMenuOutcome};
     use crate::core::button;
-    use crate::game::GameState;
+    use crate::gamemanager::GameState;
 
     fn step(
         pm: &mut PauseMenu,

@@ -7,7 +7,7 @@ pub mod bgm;
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
-use crate::core::midi::MidiOutput;
+use crate::midi::MidiOutput;
 
 pub use bgm::{ThBgmFormat, THBGM_FMT_RECORD_SIZE};
 /// `BgmFormat` (`sound.h`): one `thbgm.fmt` record.

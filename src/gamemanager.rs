@@ -2,7 +2,7 @@
 //! game state (`GameManager`), Cherry & Supernatural Border mechanics, items,
 //! sakura petal effects and the 20-track Music Room.
 
-use crate::anm::AnmVm;
+use crate::spriteengine::AnmVm;
 use crate::unsorted::Rng;
 
 /// `GameManager::IsInPlayArea` arena bounds (`gamemanager.cpp`).

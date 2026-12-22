@@ -26,7 +26,7 @@ const STREAM_BUFFER_SECS: f32 = 0.08;
 /// `oxisound-pulse` native-protocol backend directly (no `oxisound` facade /
 /// `cpal`/`alsa`/`libpulse` path can ever be pulled in).
 fn pulse_output(config: StreamConfig) -> Result<Box<dyn OutputStream>, OxiSoundError> {
-    let device = PulseDevice::open_default(PulseDeviceRole::Sink, crate::system::WINDOW_TITLE)?;
+    let device = PulseDevice::open_default(PulseDeviceRole::Sink, crate::app::WINDOW_TITLE)?;
     let stream = device.open_output_concrete(config)?;
     Ok(Box::new(stream))
 }

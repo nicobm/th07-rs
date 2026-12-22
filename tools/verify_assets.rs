@@ -13,7 +13,7 @@ fn main() {
         .th07_dat
         .as_ref()
         .expect("Th07.dat not found in specified directory");
-    let arc = th07::pbg4::Pbg4Archive::open(dat).expect("open PBG4");
+    let arc = th07::archive::Pbg4Archive::open(dat).expect("open PBG4");
 
     let mut total = 0usize;
     let mut anm_ok = 0usize;
@@ -34,7 +34,7 @@ fn main() {
         total += 1;
         let lower = e.filename.to_ascii_lowercase();
         if lower.ends_with(".anm") {
-            let parsed = match th07::anm::AnmFile::parse(&data) {
+            let parsed = match th07::spriteengine::AnmFile::parse(&data) {
                 Ok(p) => p,
                 Err(err) => {
                     eprintln!("failed to parse {}: {err}", e.filename);
@@ -54,7 +54,7 @@ fn main() {
             assert!(!parsed.objects.is_empty(), "empty STD {}", e.filename);
             std_ok += 1;
         } else if lower.ends_with(".ecl") {
-            let parsed = match th07::combat::EclFile::parse(&data) {
+            let parsed = match th07::enemyscript::EclFile::parse(&data) {
                 Ok(p) => p,
                 Err(err) => {
                     eprintln!("failed to parse {}: {err}", e.filename);
@@ -64,7 +64,7 @@ fn main() {
             assert!(parsed.sub_count > 0, "empty ECL {}", e.filename);
             ecl_ok += 1;
         } else if lower.ends_with(".msg") || (lower.starts_with("msg") && lower.ends_with(".dat")) {
-            let parsed = match th07::ui::msg_parser::MsgFile::parse(&data) {
+            let parsed = match th07::gui::msg_parser::MsgFile::parse(&data) {
                 Ok(p) => p,
                 Err(err) => {
                     eprintln!("failed to parse {}: {err}", e.filename);

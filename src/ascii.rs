@@ -7,7 +7,7 @@
 pub mod pause_menu;
 pub mod retry_menu;
 
-use crate::anm::{draw_solid_rect, global_anm};
+use crate::spriteengine::{draw_solid_rect, global_anm};
 
 /// Minimal 5x7 bitmap glyph rows for printable ASCII `0x20..=0x7E`.
 fn glyph_5x7(c: char) -> [u8; 7] {
@@ -74,7 +74,7 @@ fn glyph_5x7(c: char) -> [u8; 7] {
 }
 
 fn draw_text_anm_impl(
-    anm: &crate::anm::AnmManager,
+    anm: &crate::spriteengine::AnmManager,
     text: &str,
     x: f32,
     y: f32,
@@ -140,7 +140,7 @@ fn draw_text_bitmap(text: &str, x: f32, y: f32, scale: f32, color: u32) {
 /// Lock-free variant of [`draw_text`] for callers that already hold the
 /// `global_anm()` mutex (avoids recursive `Mutex` deadlock).
 pub fn draw_text_with_anm(
-    anm: &crate::anm::AnmManager,
+    anm: &crate::spriteengine::AnmManager,
     text: &str,
     x: f32,
     y: f32,
@@ -154,7 +154,7 @@ pub fn draw_text_with_anm(
 
 /// Lock-free shadow variant of [`draw_text_shadow`].
 pub fn draw_text_shadow_with_anm(
-    anm: &crate::anm::AnmManager,
+    anm: &crate::spriteengine::AnmManager,
     text: &str,
     x: f32,
     y: f32,
@@ -200,7 +200,7 @@ pub const MAX_POPUP2: usize = 3;
 /// `(x, y)`, advancing by `font_spacing * scale_x` per character.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_ascii_string(
-    anm: &crate::anm::AnmManager,
+    anm: &crate::spriteengine::AnmManager,
     text: &str,
     x: f32,
     y: f32,
@@ -461,8 +461,8 @@ impl PopupManager {
         let popup = &mut self.popups[slot];
         popup.active = true;
         popup.timer = 0;
-        popup.x = x + crate::ui::PLAYFIELD_X;
-        popup.y = y + crate::ui::PLAYFIELD_Y;
+        popup.x = x + crate::gui::PLAYFIELD_X;
+        popup.y = y + crate::gui::PLAYFIELD_Y;
         popup.color = color;
         let mut count = 0usize;
         if value >= 0 {

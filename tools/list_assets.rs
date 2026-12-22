@@ -12,7 +12,7 @@ fn main() {
         .th07_dat
         .as_ref()
         .expect("Th07.dat not found in specified directory");
-    let arc = th07::pbg4::Pbg4Archive::open(dat).expect("open PBG4");
+    let arc = th07::archive::Pbg4Archive::open(dat).expect("open PBG4");
 
     println!(
         "Archive: {} ({} entries, table offset 0x{:x})",

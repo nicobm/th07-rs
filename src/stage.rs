@@ -7,14 +7,14 @@
 
 pub mod std_parser;
 
-use crate::anm::{draw_quad_3d, draw_solid_rect, global_anm, AnmManager, AnmVm};
+use crate::spriteengine::{draw_quad_3d, draw_solid_rect, global_anm, AnmManager, AnmVm};
 use crate::compat::{
     d3dx_matrix_look_at_lh, d3dx_matrix_multiply, d3dx_matrix_perspective_fov_lh,
     d3dx_vec3_cross, d3dx_vec3_normalize, D3DXVECTOR3,
 };
 use crate::sound::global_sound;
 use crate::stage::std_parser::StdFile;
-use crate::ui::{PLAYFIELD_H, PLAYFIELD_W, PLAYFIELD_X, PLAYFIELD_Y};
+use crate::gui::{PLAYFIELD_H, PLAYFIELD_W, PLAYFIELD_X, PLAYFIELD_Y};
 
 /// `HermiteInterpolate(p0, p1, m0, m1, t)` (`stage.cpp`): cubic Hermite
 /// curve from `p0` to `p1` with `m0` / `m1` as the start / end tangents.
@@ -818,7 +818,7 @@ impl Stage {
         }
     }
 
-    fn vec3(ins: &crate::player::std_parser::StdInstr) -> [f32; 3] {
+    fn vec3(ins: &crate::stage::std_parser::StdInstr) -> [f32; 3] {
         [ins.arg_f32(0), ins.arg_f32(1), ins.arg_f32(2)]
     }
 
@@ -1340,7 +1340,7 @@ mod tests {
         );
     }
     use super::*;
-    use crate::player::std_parser::{StdFile, StdInstr};
+    use crate::stage::std_parser::{StdFile, StdInstr};
 
     fn synth_std(script: Vec<StdInstr>) -> StdFile {
         StdFile {

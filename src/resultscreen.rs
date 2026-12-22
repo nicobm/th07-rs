@@ -4,11 +4,11 @@
 //! Title-menu score browser states (`Init`/`DifficultySelect`/score,
 //! spell-card list and overall-statistics pages) are also implemented here.
 
-use crate::anm::draw_solid_rect;
+use crate::spriteengine::draw_solid_rect;
 use crate::core::button;
-use crate::game::{Difficulty, GameState, ShotType};
+use crate::gamemanager::{Difficulty, GameState, ShotType};
 use crate::replay::parse_replay;
-use crate::screens::score_file::{current_mmdd, RESULT_ALPHABET, ScoreData};
+use crate::mainmenu::score_file::{current_mmdd, RESULT_ALPHABET, ScoreData};
 use crate::sound::{global_sound, sfx};
 
 pub const RESULT_STATE_INIT: i32 = 0;
@@ -183,7 +183,7 @@ impl ResultScreen {
         self.slow_rate_percent = 100.0;
         self.score_entry_inserted = false;
         self.replays = std::array::from_fn(|_| None);
-        if let Ok(mut anm) = crate::anm::global_anm().lock() {
+        if let Ok(mut anm) = crate::spriteengine::global_anm().lock() {
             let _ = anm.load_image("result.jpg");
             let _ = anm.load_anm("result00.anm");
         }
@@ -224,7 +224,7 @@ impl ResultScreen {
         self.default_score = 0;
         self.slow_rate_percent = 100.0;
         self.score_entry_inserted = false;
-        if let Ok(mut anm) = crate::anm::global_anm().lock() {
+        if let Ok(mut anm) = crate::spriteengine::global_anm().lock() {
             let _ = anm.load_image("result.jpg");
             let _ = anm.load_anm("result00.anm");
         }
@@ -841,7 +841,7 @@ impl ResultScreen {
 
     fn draw_background() {
         let mut drew = false;
-        if let Ok(anm) = crate::anm::global_anm().lock() {
+        if let Ok(anm) = crate::spriteengine::global_anm().lock() {
             drew = anm.draw_full_texture("result.jpg", 0, 0xffff_ffff);
         }
         if !drew {
@@ -850,7 +850,7 @@ impl ResultScreen {
     }
 
     fn draw_score_table(&self, scores: &ScoreData) {
-        use crate::ui::ascii_manager::{draw_text, draw_text_shadow};
+        use crate::ascii::{draw_text, draw_text_shadow};
         let diff = Difficulty::ALL
             .get(self.diff_played.max(0) as usize)
             .copied()
@@ -861,7 +861,7 @@ impl ResultScreen {
             .unwrap_or(ShotType::ReimuA);
         let entries = scores.top_for(diff, shot);
         let mut drew_header = false;
-        if let Ok(anm) = crate::anm::global_anm().lock() {
+        if let Ok(anm) = crate::spriteengine::global_anm().lock() {
             drew_header = anm.draw_entry_sprite(
                 "result00.anm",
                 0,
@@ -932,7 +932,7 @@ impl ResultScreen {
     }
 
     fn draw_alphabet_grid(&self) {
-        use crate::ui::ascii_manager::draw_text;
+        use crate::ascii::draw_text;
         let selected = self.selected_char.clamp(0, 95) as usize;
         let mut py = 356.0f32;
         for row in 0..6usize {
@@ -967,8 +967,8 @@ impl ResultScreen {
     }
 
     fn draw_final_stats(&self, game: &GameState) {
-        use crate::screens::score_file::DIFFICULTY_NAME_TABLE;
-        use crate::ui::ascii_manager::draw_text;
+        use crate::mainmenu::score_file::DIFFICULTY_NAME_TABLE;
+        use crate::ascii::draw_text;
         draw_solid_rect(64.0, 92.0, 512.0, 314.0, 0xdd14_0a22, false);
         draw_solid_rect(64.0, 92.0, 512.0, 2.0, 0xffff_ccff, false);
         let total_time = game.total_play_time.max(0) as f32;
@@ -1006,7 +1006,7 @@ impl ResultScreen {
     }
 
     fn draw_replay_overlay(&self, game: &GameState) {
-        use crate::ui::ascii_manager::draw_text;
+        use crate::ascii::draw_text;
         if !(RESULT_STATE_REPLAY_SAVE_PROMPT..=RESULT_STATE_REPLAY_OVERWRITE)
             .contains(&self.state)
         {
@@ -1115,9 +1115,9 @@ impl ResultScreen {
     }
 
     fn draw_difficulty_select(&self, scores: &ScoreData) {
-        use crate::ui::ascii_manager::draw_text;
+        use crate::ascii::draw_text;
         let mut drew_header = false;
-        if let Ok(anm) = crate::anm::global_anm().lock() {
+        if let Ok(anm) = crate::spriteengine::global_anm().lock() {
             drew_header = anm.draw_entry_sprite(
                 "result00.anm",
                 0,
@@ -1166,7 +1166,7 @@ impl ResultScreen {
     }
 
     fn draw_spellcard_list(&self, scores: &ScoreData) {
-        use crate::ui::ascii_manager::draw_text;
+        use crate::ascii::draw_text;
         let page = self.prev_spellcard_list_page.clamp(0, 6) as usize;
         let group = self.last_spellcard_selected.max(0) as usize;
         let page_label = CHARACTER_SHOT_LABELS
@@ -1247,7 +1247,7 @@ impl ResultScreen {
     }
 
     fn draw_overall_stats(&self, scores: &ScoreData) {
-        use crate::ui::ascii_manager::draw_text;
+        use crate::ascii::draw_text;
         draw_text("OVERALL STATISTICS", 190.0, 22.0, 2.2, 0xffff_ccff);
         let lines = [
             format!(
@@ -1328,7 +1328,7 @@ impl ResultScreen {
         {
             self.draw_score_table(scores);
             if (RESULT_STATE_SCORE_EASY..=RESULT_STATE_SCORE_PHANTASM).contains(&self.state) {
-                use crate::ui::ascii_manager::draw_text;
+                use crate::ascii::draw_text;
                 let shot = ShotType::ALL
                     .get(self.char_used.max(0) as usize)
                     .copied()
@@ -1343,7 +1343,7 @@ impl ResultScreen {
             }
         }
         if self.state == RESULT_STATE_ENTER_NAME {
-            use crate::ui::ascii_manager::draw_text;
+            use crate::ascii::draw_text;
             let mut chars: Vec<u8> = b"        ".to_vec();
             let cursor = self.cursor.clamp(0, 7) as usize;
             for (slot, b) in chars.iter_mut().zip(self.cur_name.iter()) {
@@ -1378,7 +1378,7 @@ enum AlphabetTarget {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::game::{Difficulty, GameState, ShotType};
+    use crate::gamemanager::{Difficulty, GameState, ShotType};
 
     fn no_input(rs: &mut ResultScreen, game: &mut GameState, scores: &mut ScoreData) -> ResultScreenAction {
         rs.update(0, 0, game, scores, false)

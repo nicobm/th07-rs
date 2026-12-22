@@ -5,14 +5,14 @@
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 
-use crate::anm::{AnmManager, AnmVm};
+use crate::spriteengine::{AnmManager, AnmVm};
 use crate::core::zun_math::{reduce_angle, reduce_angle_add, ZUN_PI};
 use crate::core::global::with_rng;
 use crate::effect::EffectCtx;
-use crate::game::{Difficulty, GameState, ShotType};
+use crate::gamemanager::{Difficulty, GameState, ShotType};
 use crate::player::Player;
 use crate::sound::{global_sound, sfx};
-use crate::ui::{PLAYFIELD_X, PLAYFIELD_Y};
+use crate::gui::{PLAYFIELD_X, PLAYFIELD_Y};
 
 /// Official timing and cherry-drain parameters for one player spellcard.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -286,7 +286,7 @@ fn player_local(player: &Player) -> [f32; 2] {
 }
 
 fn effect_ctx(player: &Player, state: &GameState) -> EffectCtx {
-    let (cam_pos, cam_look) = crate::player::stage::global_camera();
+    let (cam_pos, cam_look) = crate::stage::global_camera();
     EffectCtx {
         cam_pos,
         cam_look,
@@ -1147,7 +1147,7 @@ fn bomb_sakuya_a_calc(
                 }
             }
             let pos = bomb.projectiles[i].pos;
-            if !crate::game::is_in_bounds(pos[0], pos[1], 64.0, 64.0) {
+            if !crate::gamemanager::is_in_bounds(pos[0], pos[1], 64.0, 64.0) {
                 bomb.projectiles[i].state = 0;
             }
             tick_projectile_vms(&mut bomb.projectiles[i].vms[0..1], mgr);
@@ -1461,7 +1461,7 @@ impl ActiveBombState {
     /// Per-shot `BombData::Bomb*Draw` projectile drawing. Each original draw
     /// function begins with `BombData::DarkenViewport(player)`.
     pub(crate) fn draw(&self, player: &Player, anm: &AnmManager) {
-        crate::player::stage::darken_viewport(anm, self.darken_viewport_argb());
+        crate::stage::darken_viewport(anm, self.darken_viewport_argb());
         match (self.shot_type, self.focused) {
             (ShotType::ReimuA, false) => {
                 for i in 0..8 {
@@ -1697,7 +1697,7 @@ mod tests {
         compute_bomb_cherry_drain, darken_viewport_gray, reimu_a_orb_angle, ActiveBombState,
         BombSpec,
     };
-    use crate::game::{Difficulty, GameState, ShotType};
+    use crate::gamemanager::{Difficulty, GameState, ShotType};
     use crate::player::Player;
     use std::f32::consts::FRAC_PI_2;
 
@@ -1864,9 +1864,9 @@ mod tests {
 
     #[test]
     fn reimu_b_nonfocus_only_ticks_vms0_like_cpp() {
-        use crate::anm::LoadedAnm;
+        use crate::spriteengine::LoadedAnm;
         use std::collections::HashMap;
-        let mut mgr = crate::anm::AnmManager::new();
+        let mut mgr = crate::spriteengine::AnmManager::new();
         let mut scripts = HashMap::new();
         for id in [0u32, 137, 138, 139, 140] {
             scripts.insert(id, Vec::new());

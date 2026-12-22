@@ -2,14 +2,14 @@
 //! `face_*.anm` character portraits and pure-Rust `ab_glyph` Japanese
 //! TrueType text rasterization.
 
-use crate::anm::{draw_solid_rect, global_anm};
+use crate::spriteengine::{draw_solid_rect, global_anm};
 use crate::core::button;
-use crate::game::ShotType;
+use crate::gamemanager::ShotType;
 use crate::sound::global_sound;
-use crate::ui::ascii_manager::{draw_text_shadow, draw_text_shadow_with_anm};
-use crate::ui::msg_parser::MsgFile;
-use crate::ui::text_helper::{rasterize_line_centered_rgba, rasterize_line_rgba};
-use crate::ui::{PLAYFIELD_H, PLAYFIELD_W, PLAYFIELD_X, PLAYFIELD_Y};
+use crate::ascii::{draw_text_shadow, draw_text_shadow_with_anm};
+use crate::gui::msg_parser::MsgFile;
+use crate::gdisurface::{rasterize_line_centered_rgba, rasterize_line_rgba};
+use crate::gui::{PLAYFIELD_H, PLAYFIELD_W, PLAYFIELD_X, PLAYFIELD_Y};
 
 pub struct DialogueVm {
     pub msg_file: Option<MsgFile>,
@@ -69,7 +69,7 @@ impl DialogueVm {
         }
         let bgm_paths = crate::assets::read_game_file(&format!("stage{stage}.std"))
             .ok()
-            .and_then(|b| crate::player::std_parser::StdFile::parse(&b).ok())
+            .and_then(|b| crate::stage::std_parser::StdFile::parse(&b).ok())
             .map_or_else(Default::default, |std| std.bgm_paths);
 
         Self {
@@ -503,7 +503,7 @@ impl DialogueVm {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::msg_parser::MsgInstr;
+    use crate::gui::msg_parser::MsgInstr;
 
     fn msg_instr(time: u16, opcode: u8, args: Vec<u8>) -> MsgInstr {
         MsgInstr { time, opcode, args }

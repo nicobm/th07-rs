@@ -14,9 +14,9 @@
 pub use crate::screeneffect as screen_effect;
 pub use crate::screeneffect::{ScreenEffect, ScreenEffectKind, ScreenEffectType};
 
-use crate::anm::{AnmManager, AnmVm};
+use crate::spriteengine::{AnmManager, AnmVm};
 use crate::core::{zun_math, Rng};
-use crate::ui::{PLAYFIELD_H, PLAYFIELD_W, PLAYFIELD_X, PLAYFIELD_Y};
+use crate::gui::{PLAYFIELD_H, PLAYFIELD_W, PLAYFIELD_X, PLAYFIELD_Y};
 
 pub const MAX_NORMAL_EFFECTS: usize = 400;
 pub const MAX_SPECIAL_EFFECTS: usize = 8;
@@ -679,7 +679,7 @@ impl EffectManager {
         cam_pos: [f32; 3],
         cam_look: [f32; 3],
     ) -> Option<(f32, f32, f32)> {
-        use crate::ui::{PLAYFIELD_H, PLAYFIELD_W};
+        use crate::gui::{PLAYFIELD_H, PLAYFIELD_W};
         let fwd = normalize3(cam_look);
         let fwd = if fwd[0] == 0.0 && fwd[1] == 0.0 && fwd[2] == 0.0 {
             [0.0, 0.0, 1.0]
@@ -751,7 +751,7 @@ impl EffectManager {
     /// - `drawType == 3` via `AnmManager::DrawProjected`.
     pub fn draw_layer1(&self, mgr: &AnmManager) {
         let (cam_pos, cam_look, cam_up, cam_fov) =
-            crate::player::stage::global_camera_full();
+            crate::stage::global_camera_full();
         for &i in &self.layer[1] {
             let e = &self.effects[i];
             if e.vm.active_sprite_id < 0 || !e.vm.visible || !e.vm.active {
@@ -796,7 +796,7 @@ impl EffectManager {
         }
         if !self.layer[2].is_empty() {
             let (cam_pos, cam_look, cam_up, cam_fov) =
-                crate::player::stage::global_camera_full();
+                crate::stage::global_camera_full();
             for &i in &self.layer[2] {
                 let e = &self.effects[i];
                 if e.vm.active_sprite_id < 0 || !e.vm.visible || !e.vm.active {
@@ -955,7 +955,7 @@ fn draw_billboard_effect(
     let u1 = sp.u1 + e.vm.uv_scroll[0];
     let v1 = sp.v1 + e.vm.uv_scroll[1];
     let uvs = [[u0, v0], [u1, v0], [u0, v1], [u1, v1]];
-    crate::anm::draw_textured_quad_corners(sp.texture_id, corners, uvs, color, e.vm.additive);
+    crate::spriteengine::draw_textured_quad_corners(sp.texture_id, corners, uvs, color, e.vm.additive);
 }
 
 /// `AnmManager::DrawProjected` / `CalcProjectedTransform`: projects the
@@ -1046,7 +1046,7 @@ fn draw_projected_effect(
         [sp.u0, sp.v1],
         [sp.u1, sp.v1],
     ];
-    crate::anm::draw_textured_quad_corners(sp.texture_id, corners, uvs, color, e.vm.additive);
+    crate::spriteengine::draw_textured_quad_corners(sp.texture_id, corners, uvs, color, e.vm.additive);
 }
 
 fn normalize3(v: [f32; 3]) -> [f32; 3] {
@@ -1359,7 +1359,7 @@ pub fn global_effects() -> &'static std::sync::Mutex<EffectManager> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::anm::{AnmInstr, LoadedAnm};
+    use crate::spriteengine::{AnmInstr, LoadedAnm};
     use std::collections::HashMap;
 
     fn instr(opcode: i16, time: i16, args: &[i32]) -> AnmInstr {

@@ -1,24 +1,20 @@
 //! `Cirno-Labs/th07/src/mainmenu.cpp` / `mainmenu.h`: Title / MainMenu,
 //! Difficulty Select, Character/Shot Select, Practice Select, Replay Browser,
-//! Options and Key Config. Related screens submodules hold Result Screen
-//! (`score.dat`), Music Room and Ending UI. Legacy `screens` paths re-export
-//! this module.
+//! Options and Key Config. Ending UI and score-file helpers are submodules
+//! used by the menu and supervisor.
 
-pub mod end_script;
 pub mod ending;
-pub mod music_room;
-pub mod result_screen;
 pub mod score_file;
 
-use crate::anm::{draw_solid_rect, global_anm, AnmVm};
+use crate::spriteengine::{draw_solid_rect, global_anm, AnmVm};
 use crate::core::button;
-use crate::game::{Difficulty, ShotType, MUSIC_ROOM_TRACKS};
+use crate::gamemanager::{Difficulty, ShotType, MUSIC_ROOM_TRACKS};
 use crate::replay::Th07Config;
 use crate::sound::{global_sound, sfx};
-use crate::ui::ascii_manager::{draw_text_centered, draw_text_shadow};
+use crate::ascii::{draw_text_centered, draw_text_shadow};
+pub use crate::musicscreen::TrackComment;
+pub use crate::resultscreen::{ResultScreen, ResultScreenAction};
 pub use ending::EndingScreen;
-pub use music_room::TrackComment;
-pub use result_screen::{ResultScreen, ResultScreenAction};
 pub use score_file::ScoreData;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -188,7 +184,7 @@ impl MainMenu {
                 let _ = anm.load_anm("result00.anm");
             }
             if let Ok(raw) = crate::assets::read_game_file("musiccmt.txt") {
-                self.music_comments = music_room::parse_music_comments(&raw);
+                self.music_comments = crate::musicscreen::parse_music_comments(&raw);
                 self.music_cmt_uploaded = None;
                 self.music_titles_uploaded = false;
                 self.music_title_dims.clear();
@@ -889,7 +885,7 @@ impl MainMenu {
         for idx in 0..track_count {
             let display = format!("{:2}. {}", idx + 1, self.music_track_title(idx));
             if let Some((w, h, rgba)) =
-                crate::ui::text_helper::rasterize_line_rgba(&display, 13.0, 0xffff_ffff, 496)
+                crate::gdisurface::rasterize_line_rgba(&display, 13.0, 0xffff_ffff, 496)
             {
                 if let Ok(mut anm) = global_anm().lock() {
                     anm.upload_dynamic_rgba(&format!("__music_title_{idx}"), w, h, rgba);
@@ -915,13 +911,13 @@ impl MainMenu {
         };
         // The original descriptionSprites show only the eight comment lines;
         // the title is a separate title sprite.
-        for (i, line) in cmt.lines.iter().take(music_room::MAX_COMMENT_LINES).enumerate() {
+        for (i, line) in cmt.lines.iter().take(crate::musicscreen::MAX_COMMENT_LINES).enumerate() {
             // `UpdateList`: empty rows clear the sprite's visible flag instead
             // of rendering text, keeping the row slot (comment[0] is empty).
             if line.is_empty() {
                 self.music_cmt_dims.push((0, 0));
             } else if let Some((w, h, rgba)) =
-                crate::ui::text_helper::rasterize_line_rgba(line, 13.0, 0xffee_e6ff, 496)
+                crate::gdisurface::rasterize_line_rgba(line, 13.0, 0xffee_e6ff, 496)
             {
                 if let Ok(mut anm) = global_anm().lock() {
                     anm.upload_dynamic_rgba(&format!("__music_cmt_{i}"), w, h, rgba);
