@@ -2,16 +2,14 @@
 //! backed by pure-Rust `oxisound-pulse`, reading `thbgm.fmt` + `Thbgm.dat`
 //! for lossless looping music and `se_*.wav` from `Th07.dat` for effects.
 
-pub mod bgm;
-
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 use crate::midi::MidiOutput;
 
-pub use bgm::{ThBgmFormat, THBGM_FMT_RECORD_SIZE};
+pub use crate::dsutil::{ThBgmFormat, THBGM_FMT_RECORD_SIZE};
 /// `BgmFormat` (`sound.h`): one `thbgm.fmt` record.
-pub type BgmFormat = bgm::ThBgmFormat;
+pub type BgmFormat = crate::dsutil::ThBgmFormat;
 
 /// Canonical TH07 sound effect indices (`SoundIdx` in `SoundPlayer.hpp`).
 pub mod sfx {

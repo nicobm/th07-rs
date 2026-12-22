@@ -19,6 +19,7 @@ pub mod chain;
 pub mod compat;
 pub mod core;
 pub mod debugprint;
+pub mod dsutil;
 pub mod effect;
 pub mod enemy;
 pub mod ending;

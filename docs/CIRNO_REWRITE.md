@@ -59,7 +59,7 @@ clean-room matching decompilation
 | `src/resultscreen.cpp`, `src/resultscreen.h` | `src/resultscreen.rs` | top-level module; result-screen flows/tests retained |
 | `src/mainmenu.cpp`, `src/mainmenu.h` | `src/mainmenu.rs`, `src/mainmenu/score_file.rs`, `src/mainmenu/ending.rs` | top-level mainmenu module |
 | `src/ending.cpp`, `src/ending.h` | `src/ending.rs`, `src/mainmenu/ending.rs` | `.end` parser, exact `data/end*.end` tables, fade curves and `@F`->`@R` fallthrough aligned; UI screen reuses them |
-| `src/sound.cpp`, `src/sound.h`, `src/dsutil.cpp`, `src/dsutil.h`, `src/midi.cpp`, `src/midi.h` | `src/sound.rs`, `src/sound/bgm.rs`, `src/midi.rs`, `src/audio/*` | sound and midi top-level with `BgmFormat`/`FindTrackIndex`/`QueueSound`/`PlayQueuedSounds`, `MidiShortMsg`/`MidiChunk`/`SwapBytes16`/`ReadVarLen`/`MidiPlayer`; DSound/MIDI backends reused, remaining helpers pending |
+| `src/sound.cpp`, `src/sound.h`, `src/dsutil.cpp`, `src/dsutil.h`, `src/midi.cpp`, `src/midi.h` | `src/sound.rs`, `src/dsutil.rs`, `src/midi.rs`, `src/audio/*` | sound, streaming/BgmFormat and midi top-level with `BgmFormat`/`FindTrackIndex`/`QueueSound`/`PlayQueuedSounds`, `MidiShortMsg`/`MidiChunk`/`SwapBytes16`/`ReadVarLen`/`MidiPlayer`; DSound/MIDI backends reused, remaining helpers pending |
 | `src/app.h`, `src/unsorted437903.cpp` (`App`), `src/input_globals.cpp`, `src/renderer_globals.cpp`, `src/debugprint.cpp`, `src/common.h` | `src/app.rs`, `src/app/controller.rs`, `src/platform/mod.rs`, `src/core/*` | app/supervisor top-level; Linux Wayland/winit/Vulkan/GL and oxisound backends reused |
 
 ## Cutover checklist

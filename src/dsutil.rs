@@ -1,5 +1,5 @@
-//! Byte-exact parser for Touhou 07's `thbgm.fmt` and PCM track reader for
-//! `Thbgm.dat`, matching `some100/th07/src/th07/dsutil.hpp` (`ThBgmFormat`,
+//! `Cirno-Labs/th07/src/dsutil.cpp` / `dsutil.h` / `sound.h` (`BgmFormat`):
+//! `thbgm.fmt` parser and PCM track reader for `Thbgm.dat` (`ThBgmFormat`,
 //! `sizeof == 0x34`).
 
 use std::fs::File;

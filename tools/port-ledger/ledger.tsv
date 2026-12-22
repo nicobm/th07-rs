@@ -20,11 +20,11 @@ Player	src/player.rs;src/player/shots.rs;src/player/sht_parser.rs	verified	Playe
 ReplayManager	src/replay/controller.rs;src/replay/file_format.rs	verified	Replay recording/playback control, RNG sync and T7RP save/validation
 ResultScreen	src/resultscreen.rs;src/mainmenu/score_file.rs	verified	Result screen input/drawing, score.dat encryption/checksum and high-score persistence
 ScreenEffect	src/screeneffect.rs;src/effect.rs	verified	Fade, pulse, fullscreen/playfield colors and screen-shake effects
-SoundPlayer	src/sound.rs;src/sound/bgm.rs;src/audio/output.rs	verified	Sound effect queue, BGM track lookup/preload and playback control over oxisound-pulse
+SoundPlayer	src/sound.rs;src/dsutil.rs;src/audio/output.rs	verified	Sound effect queue, BGM track lookup/preload and playback control over oxisound-pulse
 Stage	src/stage.rs;src/stage/std_parser.rs	verified	Stage std/background script VM, camera/fog interpolation, object update and 3D stage drawing
 Supervisor	src/app.rs	verified	Supervisor state machine, timing/config/audio orchestration, FPS counter and main loop
 TextHelper	src/gdisurface.rs;src/gui/dialogue.rs;src/ascii.rs	verified	Win32 GDI TextOut is replaced by a pure-Rust ab_glyph rasterizer writing into TextHelper DIB buffers; format table, fallback allocation, pixel formats, alpha inversion, scratch surface copy and the 2x supersampled RenderTextToTextureBold pipeline are implemented and tested
-DSound	src/audio/output.rs;src/sound/bgm.rs	verified	DirectSound manager/buffer/streaming WAV classes replaced by pure-Rust oxisound-pulse mixer and WAV/PCM decoders; WAV parsing, streaming loop/restart, fade-out, SFX voice pool and millibel gain verified by Rust tests
+DSound	src/audio/output.rs;src/dsutil.rs	verified	DirectSound manager/buffer/streaming WAV classes replaced by pure-Rust oxisound-pulse mixer and WAV/PCM decoders; WAV parsing, streaming loop/restart, fade-out, SFX voice pool and millibel gain verified by Rust tests
 Pbg4Archive	src/archive.rs	verified	PBG4 archive open/lookup/decompress lifecycle and entry metadata
 Pbg4File	src/archive.rs	verified	PBG4 file reader wrapper and in-memory archive access
 Lzss	src/lzss.rs	verified	PBG4 LZSS compress/decompress and dictionary tree
