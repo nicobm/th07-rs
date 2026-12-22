@@ -4,7 +4,130 @@
 //! unsorted.cpp helpers (logging/file helpers) will land here as the rewrite
 //! progresses.
 
+use std::io::Write as _;
+
 use crate::compat::D3DXVECTOR3;
+
+/// `struct Log` buffer size (`unsorted.h`).
+pub const LOG_BUFFER_CAPACITY: usize = 0x2000;
+
+/// Safe version of `unsorted.h`'s `Log`.
+#[derive(Clone, Debug)]
+pub struct Log {
+    pub buffer: Vec<u8>,
+    pub has_error: bool,
+}
+
+impl Default for Log {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Log {
+    #[must_use]
+    pub fn new() -> Self {
+        let mut log = Self {
+            buffer: Vec::with_capacity(LOG_BUFFER_CAPACITY),
+            has_error: false,
+        };
+        log.print("東方動作記録 --------------------------------------------- \r\n");
+        log
+    }
+
+    /// `LogPrintf`: appends while the buffer still has room for a NUL byte.
+    pub fn print(&mut self, text: &str) -> usize {
+        if self.buffer.len() + text.len() < LOG_BUFFER_CAPACITY - 1 {
+            self.buffer.extend_from_slice(text.as_bytes());
+        }
+        text.len()
+    }
+
+    /// `LogError`: appends and sets `has_error`.
+    pub fn error(&mut self, text: &str) -> usize {
+        self.has_error = true;
+        self.print(text)
+    }
+
+    /// `Log::Flush`: writes `./log.txt` after appending the closing line when
+    /// anything was logged.
+    pub fn flush(&mut self) {
+        if !self.buffer.is_empty() {
+            self.print("---------------------------------------------------------- \r\n");
+            let _ = std::fs::write("./log.txt", &self.buffer);
+        }
+    }
+}
+
+/// `FileExists`: returns 1 when `path` can be opened for reading.
+#[must_use]
+pub fn file_exists(path: &str) -> i32 {
+    i32::from(std::fs::File::open(path).is_ok())
+}
+
+/// `WriteToFile`: 0 on success, -1 when creation fails, -2 when writing fails.
+pub fn write_to_file(path: &str, data: &[u8]) -> i32 {
+    let Ok(mut file) = std::fs::File::create(path) else {
+        return -1;
+    };
+    match file.write_all(data) {
+        Ok(()) => 0,
+        Err(_) => -2,
+    }
+}
+
+/// `LoadFileData`: archive lookup when `is_external == 0`, otherwise a loose
+/// file read. Returns the decoded bytes or `None` on failure.
+#[must_use]
+pub fn load_file_data(path: &str, is_external: i32) -> Option<Vec<u8>> {
+    if is_external == 0 {
+        crate::assets::read_game_file(path).ok()
+    } else {
+        std::fs::read(path).ok()
+    }
+}
+
+/// `SetButtonFromDirectInput`: ORs `bit` into `buttons` when byte `button`
+/// has bit 0x80 set; negative buttons are unmapped.
+pub fn set_button_from_direct_input(
+    buttons: &mut u16,
+    button: i16,
+    bit: u16,
+    rgb_buttons: &[u8],
+) -> i32 {
+    if button < 0 {
+        return 0;
+    }
+    let down = rgb_buttons
+        .get(button as usize)
+        .is_some_and(|state| (state & 0x80) != 0);
+    if down {
+        *buttons |= bit;
+        i32::from(bit)
+    } else {
+        0
+    }
+}
+
+/// `SetButtonFromJoystick`: ORs `bit` into `buttons` when `joy_buttons` has
+/// bit `button` set; negative buttons are unmapped.
+pub fn set_button_from_joystick(
+    buttons: &mut u16,
+    button: i16,
+    bit: u16,
+    joy_buttons: u32,
+) -> i32 {
+    if button < 0 {
+        return 0;
+    }
+    let mask = 1u32.checked_shl(button as u32).unwrap_or(0);
+    if (joy_buttons & mask) != 0 {
+        *buttons |= bit;
+        i32::from(bit)
+    } else {
+        0
+    }
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -163,5 +286,26 @@ mod tests {
         assert!(out.x.abs() < 1e-6);
         assert!((out.y + 1.0).abs() < 1e-6);
         assert_eq!(out.z, 5.0);
+    }
+
+    #[test]
+    fn input_helpers_and_log_match_unsorted_cpp() {
+        let mut buttons = 0u16;
+        let pad = [0x00, 0x80, 0x7f];
+        assert_eq!(set_button_from_direct_input(&mut buttons, 1, 0x2, &pad), 2);
+        assert_eq!(buttons, 0x2);
+        assert_eq!(set_button_from_direct_input(&mut buttons, 2, 0x4, &pad), 0);
+        assert_eq!(set_button_from_direct_input(&mut buttons, -1, 0x8, &pad), 0);
+        assert_eq!(set_button_from_joystick(&mut buttons, 3, 0x10, 0b1000), 0x10);
+        assert_eq!(buttons, 0x12);
+        assert_eq!(set_button_from_joystick(&mut buttons, 4, 0x20, 0b1000), 0);
+
+        let mut log = Log::new();
+        let initial = log.buffer.len();
+        assert_eq!(log.print("hello"), 5);
+        assert_eq!(log.buffer.len(), initial + 5);
+        assert_eq!(log.error("bad"), 3);
+        assert!(log.has_error);
+        assert!(log.buffer.ends_with(b"hellobad"));
     }
 }
