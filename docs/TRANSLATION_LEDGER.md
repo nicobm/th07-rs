@@ -117,7 +117,7 @@ aggregated by module using the same rules), adjust
 | `Player` | `src/player.rs`<br>`src/player/shots.rs`<br>`src/player/sht_parser.rs` | verified | 53 | 29,808 | Player movement, options, shooting/ShtData, collisions, death/respawn, bombs and Border state |
 | `MainMenu` | `src/screens/mod.rs` | verified | 23 | 29,371 | Title menu, difficulty/shot/practice/replay select, options and key config screens |
 | `BombData` | `src/player/bomb_data.rs` | verified | 27 | 24,624 | Supernatural Border bomb calculations and draws for all six shot types |
-| `ResultScreen` | `src/screens/result_screen.rs`<br>`src/screens/score_file.rs` | verified | 29 | 23,532 | Result screen input/drawing, score.dat encryption/checksum and high-score persistence |
+| `ResultScreen` | `src/resultscreen.rs`<br>`src/screens/score_file.rs` | verified | 29 | 23,532 | Result screen input/drawing, score.dat encryption/checksum and high-score persistence |
 | `Gui` | `src/ui/mod.rs`<br>`src/ui/dialogue.rs`<br>`src/ui/msg_parser.rs` | verified | 31 | 23,168 | HUD, spellcard/boss gauges, dialogue VM (MSG) and dialogue rendering |
 | `EnemyManager` | `src/combat/mod.rs` | verified | 26 | 18,880 | Enemy pool, synchronous SpawnEnemy/SpawnEnemyEx, despawn, ECL timeline, callbacks, collision and boss drawing |
 | `BulletManager` | `src/combat/bullet_manager.rs`<br>`src/combat/mod.rs` | verified | 37 | 18,544 | Bullet pools, enemy bullet commands/shooters, lasers, spawn/cancel/update/draw |

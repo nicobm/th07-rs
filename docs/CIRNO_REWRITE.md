@@ -49,7 +49,8 @@ clean-room matching decompilation
 | `src/gui.cpp`, `src/gui.h` | `src/ui/mod.rs`, `src/ui/dialogue.rs`, `src/ui/msg_parser.rs` | pending |
 | `src/ascii.cpp`, `src/ascii.h` | `src/ui/ascii_manager.rs`, `src/ui/pause_menu.rs`, `src/ui/retry_menu.rs` | pending |
 | `src/musicscreen.cpp`, `src/musicscreen.h` | `src/musicscreen.rs` | parser, Added/Deleted callbacks, UpdateIntro/UpdateList and OnUpdate state aligned; legacy `screens::music_room` shim kept |
-| `src/mainmenu.cpp`, `src/mainmenu.h`, `src/resultscreen.cpp`, `src/resultscreen.h` | `src/screens/*` | pending |
+| `src/resultscreen.cpp`, `src/resultscreen.h` | `src/resultscreen.rs` | moved to top-level; result-screen flows/tests retained, legacy `screens::result_screen` shim kept |
+| `src/mainmenu.cpp`, `src/mainmenu.h` | `src/screens/mod.rs` | pending |
 | `src/ending.cpp`, `src/ending.h` | `src/ending.rs`, `src/screens/ending.rs` | `.end` parser, exact `data/end*.end` tables, fade curves and `@F`->`@R` fallthrough aligned; legacy `screens::end_script` shim kept; UI screen reuses them |
 | `src/sound.cpp`, `src/sound.h`, `src/dsutil.cpp`, `src/dsutil.h`, `src/midi.cpp`, `src/midi.h` | `src/sound.rs`, `src/sound/bgm.rs`, `src/audio/*`, `src/core/midi.rs` | sound moved to top-level with `BgmFormat`/`FindTrackIndex`/`QueueSound`/`PlayQueuedSounds` names; DSound/MIDI backends reused, remaining helpers pending |
 | `src/app.h`, `src/input_globals.cpp`, `src/renderer_globals.cpp`, `src/debugprint.cpp`, `src/common.h` | `src/system/mod.rs`, `src/platform/mod.rs`, `src/core/*` | pending |

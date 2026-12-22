@@ -18,7 +18,7 @@ MidiOutput	src/core/midi.rs;src/audio/output.rs;src/sound.rs	verified	SMF parsin
 MusicRoom	src/musicscreen.rs;src/screens/mod.rs	verified	Music Room track title/comment parsing, CJK title/comment textures and menu interaction
 Player	src/player.rs;src/player/shots.rs;src/player/sht_parser.rs	verified	Player movement, options, shooting/ShtData, collisions, death/respawn, bombs and Border state
 ReplayManager	src/replay/controller.rs;src/replay/file_format.rs	verified	Replay recording/playback control, RNG sync and T7RP save/validation
-ResultScreen	src/screens/result_screen.rs;src/screens/score_file.rs	verified	Result screen input/drawing, score.dat encryption/checksum and high-score persistence
+ResultScreen	src/resultscreen.rs;src/screens/score_file.rs	verified	Result screen input/drawing, score.dat encryption/checksum and high-score persistence
 ScreenEffect	src/screeneffect.rs;src/effect.rs	verified	Fade, pulse, fullscreen/playfield colors and screen-shake effects
 SoundPlayer	src/sound.rs;src/sound/bgm.rs;src/audio/output.rs	verified	Sound effect queue, BGM track lookup/preload and playback control over oxisound-pulse
 Stage	src/stage.rs;src/stage/std_parser.rs	verified	Stage std/background script VM, camera/fog interpolation, object update and 3D stage drawing

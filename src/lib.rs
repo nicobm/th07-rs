@@ -29,6 +29,7 @@ pub mod pbg4;
 pub mod platform;
 pub mod player;
 pub mod replay;
+pub mod resultscreen;
 pub mod screens;
 pub mod screeneffect;
 pub mod sound;
