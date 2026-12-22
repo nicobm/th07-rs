@@ -5,20 +5,20 @@ BombData	src/bomb.rs	verified	Supernatural Border bomb calculations and draws fo
 BulletManager	src/combat/bullet_manager.rs;src/combat/mod.rs	verified	Bullet pools, enemy bullet commands/shooters, lasers, spawn/cancel/update/draw
 EclManager	src/combat/ecl_parser.rs;src/combat/mod.rs	verified	ECL VM: variables, interpolation, spellcard start/end, synchronous spawn cores and RunEcl instruction dispatch
 EffectManager	src/effect.rs	verified	Effect pool, weather/particle init and update physics, effect drawing
-Ending	src/ending.rs;src/screens/ending.rs	verified	Ending script parsing, epilogue/staff-roll screen and fade helpers
+Ending	src/ending.rs;src/mainmenu/ending.rs	verified	Ending script parsing, epilogue/staff-roll screen and fade helpers
 EnemyEclInstr	src/combat/mod.rs	verified	24-entry EX instruction table (Alice, Youmu, Yuyuko, Prismriver and generic behaviors)
 EnemyManager	src/combat/mod.rs	verified	Enemy pool, synchronous SpawnEnemy/SpawnEnemyEx, despawn, ECL timeline, callbacks, collision and boss drawing
-GameManager	src/gamemanager.rs;src/system/mod.rs;src/screens/score_file.rs	verified	Stage/game session state, score/cherry/rank rules, integrity checks and run progression
+GameManager	src/gamemanager.rs;src/system/mod.rs;src/mainmenu/score_file.rs	verified	Stage/game session state, score/cherry/rank rules, integrity checks and run progression
 Global	src/core/global.rs;src/chain.rs;src/timer.rs;src/unsorted.rs;src/core/zun_math.rs;src/debugprint.rs;src/core/memory.rs;src/system/controller.rs;src/assets/mod.rs	verified	Chain, timer, controller/file-system globals, error log, RNG, math helpers and no-op debug print
 Gui	src/gui.rs;src/gui/dialogue.rs;src/gui/msg_parser.rs	verified	HUD, spellcard/boss gauges, dialogue VM (MSG) and dialogue rendering
 ItemManager	src/item.rs;src/gamemanager.rs;src/combat/mod.rs	verified	Item spawn, gravity, collection, cancel and draw
 Main	src/bin/th07.rs;src/version.rs;build.rs;src/platform/mod.rs	verified	Win32 entry point, game window procedure and D3D8 presentation replaced by Wayland/winit + wgpu Vulkan/GL facade; CLI (including --version/-V/version with SemVer label and embedded git commit plus --help), input/key binding, window defaults, render-state defaults, vertex layout, ARGB decode, backend order and CSD font handling verified by Rust tests
-MainMenu	src/screens/mod.rs	verified	Title menu, difficulty/shot/practice/replay select, options and key config screens
+MainMenu	src/mainmenu.rs	verified	Title menu, difficulty/shot/practice/replay select, options and key config screens
 MidiOutput	src/midi.rs;src/audio/output.rs;src/sound.rs	verified	SMF parsing, per-track sequencing, running status, tempo/loops, fade-out and channel state verified by tests; Windows MIDI device replaced by pure-Rust software synth backend
-MusicRoom	src/musicscreen.rs;src/screens/mod.rs	verified	Music Room track title/comment parsing, CJK title/comment textures and menu interaction
+MusicRoom	src/musicscreen.rs;src/mainmenu.rs	verified	Music Room track title/comment parsing, CJK title/comment textures and menu interaction
 Player	src/player.rs;src/player/shots.rs;src/player/sht_parser.rs	verified	Player movement, options, shooting/ShtData, collisions, death/respawn, bombs and Border state
 ReplayManager	src/replay/controller.rs;src/replay/file_format.rs	verified	Replay recording/playback control, RNG sync and T7RP save/validation
-ResultScreen	src/resultscreen.rs;src/screens/score_file.rs	verified	Result screen input/drawing, score.dat encryption/checksum and high-score persistence
+ResultScreen	src/resultscreen.rs;src/mainmenu/score_file.rs	verified	Result screen input/drawing, score.dat encryption/checksum and high-score persistence
 ScreenEffect	src/screeneffect.rs;src/effect.rs	verified	Fade, pulse, fullscreen/playfield colors and screen-shake effects
 SoundPlayer	src/sound.rs;src/sound/bgm.rs;src/audio/output.rs	verified	Sound effect queue, BGM track lookup/preload and playback control over oxisound-pulse
 Stage	src/stage.rs;src/stage/std_parser.rs	verified	Stage std/background script VM, camera/fog interpolation, object update and 3D stage drawing

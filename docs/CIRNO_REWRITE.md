@@ -50,7 +50,7 @@ clean-room matching decompilation
 | `src/ascii.cpp`, `src/ascii.h` | `src/ascii.rs`, `src/ascii/pause_menu.rs`, `src/ascii/retry_menu.rs` | moved to top-level ascii module; text/popup/PauseMenu/RetryMenu behavior retained; legacy `ui::ascii_manager`/`pause_menu`/`retry_menu` shims kept |
 | `src/musicscreen.cpp`, `src/musicscreen.h` | `src/musicscreen.rs` | parser, Added/Deleted callbacks, UpdateIntro/UpdateList and OnUpdate state aligned; legacy `screens::music_room` shim kept |
 | `src/resultscreen.cpp`, `src/resultscreen.h` | `src/resultscreen.rs` | moved to top-level; result-screen flows/tests retained, legacy `screens::result_screen` shim kept |
-| `src/mainmenu.cpp`, `src/mainmenu.h` | `src/screens/mod.rs` | pending |
+| `src/mainmenu.cpp`, `src/mainmenu.h` | `src/mainmenu.rs`, `src/mainmenu/score_file.rs`, `src/mainmenu/ending.rs` | moved menus/screens to top-level mainmenu module; legacy `crate::screens` shim kept |
 | `src/ending.cpp`, `src/ending.h` | `src/ending.rs`, `src/screens/ending.rs` | `.end` parser, exact `data/end*.end` tables, fade curves and `@F`->`@R` fallthrough aligned; legacy `screens::end_script` shim kept; UI screen reuses them |
 | `src/sound.cpp`, `src/sound.h`, `src/dsutil.cpp`, `src/dsutil.h`, `src/midi.cpp`, `src/midi.h` | `src/sound.rs`, `src/sound/bgm.rs`, `src/midi.rs`, `src/audio/*` | sound and midi moved to top-level with `BgmFormat`/`FindTrackIndex`/`QueueSound`/`PlayQueuedSounds`, `MidiShortMsg`/`MidiChunk`/`SwapBytes16`/`ReadVarLen`/`MidiPlayer`; DSound/MIDI backends reused, remaining helpers pending |
 | `src/app.h`, `src/input_globals.cpp`, `src/renderer_globals.cpp`, `src/debugprint.cpp`, `src/common.h` | `src/system/mod.rs`, `src/platform/mod.rs`, `src/core/*` | pending |

@@ -1,6 +1,6 @@
 scenario	kind	evidence	notes
 config_roundtrip	headless	test:src/replay/file_format.rs::config_roundtrip_56_bytes	Th07.cfg 0x38-byte layout round-trip validation
-score_dat_serialization	headless	test:src/screens/score_file.rs::score_dat_th7k_roundtrip	TH7K score table serialization and parse round-trip
+score_dat_serialization	headless	test:src/mainmenu/score_file.rs::score_dat_th7k_roundtrip	TH7K score table serialization and parse round-trip
 replay_validation	headless	test:src/replay/file_format.rs::corrupted_replay_fails_the_checksum	Corrupted replay checksum rejection
 midi_playback	headless	test:src/midi.rs::playback_delivers_note_messages_and_loops	SMF parsing, looping and software-synth note delivery
 wav_dsound_streaming	headless	test:src/audio/output.rs::streaming_bgm_loops_after_intro_and_stops_when_not_looping	WAV/PCM staging, loop restart and non-loop stop

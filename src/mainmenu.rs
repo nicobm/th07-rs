@@ -1,6 +1,8 @@
-//! Touhou 07 screens: Title / MainMenu, Difficulty Select, Character/Shot Select,
-//! Practice Select, Replay Browser, Result Screen (`score.dat`), Music Room (20 tracks),
-//! Options (persisted to `Th07.cfg`), and Ending / Staff Roll.
+//! `Cirno-Labs/th07/src/mainmenu.cpp` / `mainmenu.h`: Title / MainMenu,
+//! Difficulty Select, Character/Shot Select, Practice Select, Replay Browser,
+//! Options and Key Config. Related screens submodules hold Result Screen
+//! (`score.dat`), Music Room and Ending UI. Legacy `screens` paths re-export
+//! this module.
 
 pub mod end_script;
 pub mod ending;

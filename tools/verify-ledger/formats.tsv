@@ -13,8 +13,8 @@ ANM bytecode VM	anm	test:src/spriteengine.rs::anm_jump_uses_the_byte_offset_and_
 SHT shot-data parsing	player	test:src/player/sht_parser.rs::parses_synthetic_sht_header_and_levels	SHT header, shot levels and bullet entries
 STD stage-script execution	stage	test:src/stage.rs::jump_uses_instruction_index_and_time	STD script instruction indexing and jump timing
 Shift-JIS/CP932 decoder	text	test:src/compat/shift_jis.rs::decodes_fullwidth_music_note_and_kanji	CP932 fullwidth/kanji and music-note decoding
-score.dat TH7K container	score	test:src/screens/score_file.rs::score_dat_th7k_roundtrip	TH7K high-score container serialization and parse round-trip
-score.dat checksum and CLRD/PSCR	score	test:src/screens/score_file.rs::decode_official_score_dat_computes_rotl3_checksum	ROTL3 official score.dat checksum, CLRD/PSCR state and unlock flags
+score.dat TH7K container	score	test:src/mainmenu/score_file.rs::score_dat_th7k_roundtrip	TH7K high-score container serialization and parse round-trip
+score.dat checksum and CLRD/PSCR	score	test:src/mainmenu/score_file.rs::decode_official_score_dat_computes_rotl3_checksum	ROTL3 official score.dat checksum, CLRD/PSCR state and unlock flags
 Ending .end script parser	ending	test:src/ending.rs::parses_core_end_script_directives_and_text	Shift-JIS .end directive and dialogue parser
 Ending fade curve	ending	test:src/ending.rs::fade_overlay_matches_ending_cpp_bounds	Fade-out/in black/white curve and completion bounds
 ZUN trig helper	math	test:src/core/zun_math.rs::sincosmul_uses_cos_x_and_sin_y	Inline sincosf/trig helper semantics

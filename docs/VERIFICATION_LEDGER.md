@@ -193,8 +193,8 @@ Guardrails passing: 3 / 3 (100.00%).
 | SHT shot-data parsing | player | `test:src/player/sht_parser.rs::parses_synthetic_sht_header_and_levels` | covered | SHT header, shot levels and bullet entries |
 | STD stage-script execution | stage | `test:src/stage.rs::jump_uses_instruction_index_and_time` | covered | STD script instruction indexing and jump timing |
 | Shift-JIS/CP932 decoder | text | `test:src/compat/shift_jis.rs::decodes_fullwidth_music_note_and_kanji` | covered | CP932 fullwidth/kanji and music-note decoding |
-| score.dat TH7K container | score | `test:src/screens/score_file.rs::score_dat_th7k_roundtrip` | covered | TH7K high-score container serialization and parse round-trip |
-| score.dat checksum and CLRD/PSCR | score | `test:src/screens/score_file.rs::decode_official_score_dat_computes_rotl3_checksum` | covered | ROTL3 official score.dat checksum, CLRD/PSCR state and unlock flags |
+| score.dat TH7K container | score | `test:src/mainmenu/score_file.rs::score_dat_th7k_roundtrip` | covered | TH7K high-score container serialization and parse round-trip |
+| score.dat checksum and CLRD/PSCR | score | `test:src/mainmenu/score_file.rs::decode_official_score_dat_computes_rotl3_checksum` | covered | ROTL3 official score.dat checksum, CLRD/PSCR state and unlock flags |
 | Ending .end script parser | ending | `test:src/ending.rs::parses_core_end_script_directives_and_text` | covered | Shift-JIS .end directive and dialogue parser |
 | Ending fade curve | ending | `test:src/ending.rs::fade_overlay_matches_ending_cpp_bounds` | covered | Fade-out/in black/white curve and completion bounds |
 | ZUN trig helper | math | `test:src/core/zun_math.rs::sincosmul_uses_cos_x_and_sin_y` | covered | Inline sincosf/trig helper semantics |
@@ -208,7 +208,7 @@ Guardrails passing: 3 / 3 (100.00%).
 | Scenario | Kind | Evidence | Status | Notes |
 | :--- | :--- | :--- | :--- | :--- |
 | config_roundtrip | headless | `test:src/replay/file_format.rs::config_roundtrip_56_bytes` | covered | Th07.cfg 0x38-byte layout round-trip validation |
-| score_dat_serialization | headless | `test:src/screens/score_file.rs::score_dat_th7k_roundtrip` | covered | TH7K score table serialization and parse round-trip |
+| score_dat_serialization | headless | `test:src/mainmenu/score_file.rs::score_dat_th7k_roundtrip` | covered | TH7K score table serialization and parse round-trip |
 | replay_validation | headless | `test:src/replay/file_format.rs::corrupted_replay_fails_the_checksum` | covered | Corrupted replay checksum rejection |
 | midi_playback | headless | `test:src/midi.rs::playback_delivers_note_messages_and_loops` | covered | SMF parsing, looping and software-synth note delivery |
 | wav_dsound_streaming | headless | `test:src/audio/output.rs::streaming_bgm_loops_after_intro_and_stops_when_not_looping` | covered | WAV/PCM staging, loop restart and non-loop stop |
