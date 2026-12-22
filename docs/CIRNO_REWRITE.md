@@ -17,6 +17,10 @@ clean-room matching decompilation
   modules are replaced. The final cutover to `main` happens only after all
   modules compile, pass tests/clippy, and the ledgers are regenerated for the
   Cirno-Labs module layout.
+- Rust source layout mirrors the Cirno-Labs top-level `src/` files
+  (`lzss.rs`, `archive.rs`, `timer.rs`, `chain.rs`, `unsorted.rs`,
+  `spriteengine.rs`, `enemy.rs`, `enemyscript.rs`, ...). Legacy module paths
+  are kept only as thin re-export shims until the final cutover.
 - Platform-specific Windows APIs in the C++ reference are mapped to the
   existing pure-Rust Linux backends rather than copied literally.
 
@@ -24,11 +28,11 @@ clean-room matching decompilation
 
 | Cirno-Labs C++ source(s) | Rust target(s) | Rewrite status |
 | :--- | :--- | :--- |
-| `src/lzss.cpp`, `src/lzss.h` | `src/pbg4/lzss.rs` | ported from Cirno-Labs exact tree codec |
-| `src/archive.cpp`, `src/archive.h`, `src/file.cpp`, `src/file_globals.cpp`, `src/filemodes.cpp` | `src/pbg4/archive.rs`, `src/assets/mod.rs`, `src/installer/mod.rs` | archive reader/order aligned; Linux file backend reused |
-| `src/timer.h`, `src/unsorted437903.cpp` (`Timer::Add/Sub`), `src/unsorted.h` (`Tick`), `src/ascii.cpp` (`NextTick`) | `src/core/timer.rs` | ported from Cirno-Labs Timer + App::TickTimer |
-| `src/chain.cpp`, `src/chain.h` | `src/core/chain.rs` | semantics aligned (restart count reset, calc/draw added-callback quirk); legacy layout retained |
-| `src/unsorted.cpp`, `src/unsorted*.cpp` (math/globals/helpers, `Rng`) | `src/core/*`, `src/compat/*` | RNG aligned with Cirno-Labs (float divisor, `SetSeed`/`GetGenerated`); other helpers pending |
+| `src/lzss.cpp`, `src/lzss.h` | `src/lzss.rs` | ported from Cirno-Labs exact tree codec |
+| `src/archive.cpp`, `src/archive.h`, `src/file.cpp`, `src/file_globals.cpp`, `src/filemodes.cpp` | `src/archive.rs`, `src/assets/mod.rs`, `src/installer/mod.rs` | archive reader/order aligned; Linux file backend reused |
+| `src/timer.h`, `src/unsorted437903.cpp` (`Timer::Add/Sub`), `src/unsorted.h` (`Tick`), `src/ascii.cpp` (`NextTick`) | `src/timer.rs` | ported from Cirno-Labs Timer + App::TickTimer |
+| `src/chain.cpp`, `src/chain.h` | `src/chain.rs` | semantics aligned (restart count reset, calc/draw added-callback quirk); legacy layout retained |
+| `src/unsorted.cpp`, `src/unsorted*.cpp` (math/globals/helpers, `Rng`) | `src/unsorted.rs`, `src/core/*`, `src/compat/*` | RNG aligned with Cirno-Labs (float divisor, `SetSeed`/`GetGenerated`); other helpers pending |
 | `src/spriteengine.cpp`, `src/sprite.h` | `src/anm/mod.rs`, `src/anm/parser.rs` | pending |
 | `src/enemy.cpp`, `src/enemy.h`, `src/enemyscript.cpp`, `src/enemyscript.h` | `src/combat/mod.rs`, `src/combat/ecl_parser.rs` | pending |
 | `src/bullet.cpp`, `src/bullet.h` | `src/combat/bullet_manager.rs`, `src/player/shots.rs` | pending |

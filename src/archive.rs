@@ -5,7 +5,7 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use super::lzss;
+use crate::lzss;
 
 pub const PBG4_MAGIC: [u8; 4] = *b"PBG4";
 

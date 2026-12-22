@@ -1,18 +1,24 @@
 //! 100% pure-Rust translation of Touhou 07 (`東方妖々夢　～ Perfect Cherry Blossom.`,
-//! v1.00b), based on the matching C++ decompilation `some100/th07`.
+//! v1.00b), based on the matching C++ decompilation `Cirno-Labs/th07`.
+//!
+//! Rewritten modules mirror Cirno-Labs' top-level `src/` source layout; the
+//! legacy module paths remain as re-export shims until the cutover.
 
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::panic)]
 
 pub mod anm;
+pub mod archive;
 pub mod assets;
 pub mod audio;
+pub mod chain;
 pub mod combat;
 pub mod compat;
 pub mod core;
 pub mod effect;
 pub mod game;
 pub mod installer;
+pub mod lzss;
 pub mod pbg4;
 #[cfg(feature = "vulkan")]
 pub mod platform;
@@ -21,5 +27,7 @@ pub mod replay;
 pub mod screens;
 pub mod sound;
 pub mod system;
+pub mod timer;
 pub mod ui;
+pub mod unsorted;
 pub mod version;

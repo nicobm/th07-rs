@@ -1,4 +1,7 @@
-//! `Rng` from `Cirno-Labs/th07/src/unsorted.h` / `unsorted.cpp`.
+//! `Cirno-Labs/th07/src/unsorted.h` / `unsorted.cpp` helpers.
+//!
+//! Currently contains `Rng`; more unsorted.cpp helpers (angle normalization,
+//! rotation, logging) will land here as the rewrite progresses.
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
