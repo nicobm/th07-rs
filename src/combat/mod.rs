@@ -989,9 +989,25 @@ pub enum BossHealthOp {
     },
 }
 
-/// Deferred `ECL_SPAWN_ENEMY_*` (92/93) spawn: sub id, screen position,
-/// life, item drop, score, and the parent context's `eclContextArgs` copy.
-type PendingEnemySpawn = (usize, f32, f32, f32, i32, i32, u64, Option<EclArgsSnapshot>);
+/// `EnemyManager::SpawnEnemy` / `SpawnEnemyEx` request: sub id, screen
+/// position, explicit life/score, item drop, mirror flags, and the parent
+/// context's `eclContextArgs` copy (op92/93 only).
+#[derive(Clone, Debug)]
+struct PendingEnemySpawn {
+    sub_id: usize,
+    x: f32,
+    y: f32,
+    z: f32,
+    life: Option<i32>,
+    item_drop: i32,
+    score: Option<u64>,
+    mirror: bool,
+    mirror_after_core: bool,
+    /// `SpawnEnemyEx` re-applies an explicit `life` after the synchronous
+    /// initial ECL core; timeline `SpawnEnemy` keeps a t0 `ECL_SET_LIFE`.
+    reapply_life: bool,
+    args: Option<EclArgsSnapshot>,
+}
 
 #[derive(Clone, Debug, Default)]
 struct SpellcardEndInfo {
@@ -1860,11 +1876,19 @@ impl CombatWorld {
         }
     }
 
-    fn step_ecl_timeline(
+    #[allow(clippy::too_many_arguments)]
+    fn step_ecl_timeline_from(
         &mut self,
         msg_wait: bool,
         state: &mut GameState,
         mgr: Option<&AnmManager>,
+        player_x: f32,
+        player_y: f32,
+        player_z: f32,
+        out: &mut EclStepOutputs,
+        boss_views: &mut Vec<Option<EclVarsView>>,
+        bomb_in_use: bool,
+        framerate_mul: f32,
     ) {
         // Borrow the timelines out of `self.ecl` instead of deep-cloning the
         // whole `.ecl` file every frame (that clone dominated the update cost).
@@ -1879,7 +1903,6 @@ impl CombatWorld {
             self.timeline_indices.resize(tl_count, 0);
             self.timeline_times.resize(tl_count, 0);
         }
-        let boss_present = self.enemies.iter().any(|e| e.active && e.is_boss);
         let character = match state.shot_type {
             crate::game::ShotType::ReimuA | crate::game::ShotType::ReimuB => 0,
             crate::game::ShotType::MarisaA | crate::game::ShotType::MarisaB => 1,
@@ -1910,7 +1933,7 @@ impl CombatWorld {
                     0..=7 => {
                         // `EnemyManager.cpp`: every timeline spawn is skipped
                         // while a boss is present (`g_Gui.BossPresent()`).
-                        if boss_present {
+                        if self.enemies.iter().any(|e| e.active && e.is_boss) {
                             idx += 1;
                             continue;
                         }
@@ -1932,34 +1955,43 @@ impl CombatWorld {
                                 ez = self.rng.get_random_f32_in_range(800.0);
                             }
                         }
-                        // `EnemyManager::SpawnEnemy`: negative life/score keep
-                        // the template defaults (`life=1`, `score=100`), while
-                        // `itemDrop` is always truncated to i8.
-                        let (life, item_drop, score) = if ins.opcode % 2 == 0 {
-                            let life_arg = ins.arg_i32(3);
-                            let score_arg = ins.arg_i32(5);
-                            (
-                                if life_arg >= 0 { life_arg } else { 1 },
-                                ins.arg_i32(4) as i8 as i32,
-                                if score_arg >= 0 { score_arg as u64 } else { 100 },
-                            )
+                        let even = ins.opcode % 2 == 0;
+                        let life_arg = if even { ins.arg_i32(3) } else { -1 };
+                        let item_drop = if even {
+                            ins.arg_i32(4) as i8 as i32
                         } else {
-                            (1, -1, 100)
+                            -1
                         };
-                        let mut enemy = Self::make_enemy(
+                        let score_arg = if even { ins.arg_i32(5) } else { -1 };
+                        Self::spawn_enemy_now(
+                            &mut self.enemies,
+                            Some(ecl),
                             &self.enm_anm,
                             mgr,
-                            sub_id,
-                            PLAYFIELD_X + ex,
-                            PLAYFIELD_Y + ey,
-                            life,
-                            item_drop,
-                            score,
+                            &mut self.rng,
+                            &self.ecl_globals,
+                            state,
+                            player_x,
+                            player_y,
+                            player_z,
+                            out,
+                            boss_views,
+                            bomb_in_use,
+                            framerate_mul,
+                            PendingEnemySpawn {
+                                sub_id,
+                                x: PLAYFIELD_X + ex,
+                                y: PLAYFIELD_Y + ey,
+                                z: ez,
+                                life: (life_arg >= 0).then_some(life_arg),
+                                item_drop,
+                                score: (score_arg >= 0).then_some(score_arg as u64),
+                                mirror: matches!(ins.opcode, 2 | 3),
+                                mirror_after_core: matches!(ins.opcode, 6 | 7),
+                                reapply_life: false,
+                                args: None,
+                            },
                         );
-                        enemy.z = ez;
-                        enemy.mirror = matches!(ins.opcode, 2 | 3 | 6 | 7);
-                        enemy.ecl_globals = self.ecl_globals.clone();
-                        self.enemies.push(enemy);
                     }
                     8 => {
                         // `EnemyManager.cpp`: MsgRead(arg0 + character * 10)
@@ -2013,6 +2045,153 @@ impl CombatWorld {
         }
         self.timeline_idx = self.timeline_indices[0];
         self.timeline_time = self.timeline_times[0];
+    }
+
+    #[cfg(test)]
+    fn step_ecl_timeline(&mut self, msg_wait: bool, state: &mut GameState, mgr: Option<&AnmManager>) {
+        let mut out = EclStepOutputs::default();
+        let mut boss_views = Vec::new();
+        self.step_ecl_timeline_from(
+            msg_wait,
+            state,
+            mgr,
+            0.0,
+            0.0,
+            0.0,
+            &mut out,
+            &mut boss_views,
+            false,
+            self.effective_framerate_multiplier,
+        );
+    }
+
+    /// Applies queued `ECL_SET_BOSS_RUN_INTERRUPT` (145) writes to the live
+    /// boss list immediately, as C++ writes `bosses[slot]->runInterrupt`
+    /// during the instruction.
+    fn apply_boss_run_interrupts(enemies: &mut [Enemy], out: &mut EclStepOutputs) {
+        for (boss_id, value) in std::mem::take(&mut out.boss_run_interrupts) {
+            for e in enemies.iter_mut() {
+                if e.is_boss && e.boss_id == boss_id {
+                    e.run_interrupt = value;
+                }
+            }
+        }
+    }
+
+    fn refresh_boss_view(slots: &mut Vec<Option<EclVarsView>>, e: &Enemy) {
+        if e.is_boss && e.boss_id >= 0 {
+            let idx = e.boss_id as usize;
+            if slots.len() <= idx {
+                slots.resize(idx + 1, None);
+            }
+            slots[idx] = Some(EclVarsView::of(e));
+        }
+    }
+
+    /// `EnemyManager::SpawnEnemy` / `SpawnEnemyEx`: allocates an enemy,
+    /// executes its initial t=0 ECL core synchronously (so op99/op145/op108
+    /// setup is visible to the spawning context and the rest of the frame),
+    /// then applies the allocator's post-core life/item/score overrides.
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_enemy_now(
+        enemies: &mut Vec<Enemy>,
+        ecl: Option<&EclFile>,
+        enm_anm: &str,
+        mgr: Option<&AnmManager>,
+        rng: &mut Rng,
+        ecl_globals: &EclGlobalsHandle,
+        state: &mut GameState,
+        player_x: f32,
+        player_y: f32,
+        player_z: f32,
+        out: &mut EclStepOutputs,
+        boss_views: &mut Vec<Option<EclVarsView>>,
+        bomb_in_use: bool,
+        framerate_mul: f32,
+        spawn: PendingEnemySpawn,
+    ) {
+        let template_life = spawn.life.unwrap_or(1);
+        let mut enemy = Self::make_enemy(
+            enm_anm,
+            mgr,
+            spawn.sub_id,
+            spawn.x,
+            spawn.y,
+            template_life,
+            0,
+            100,
+        );
+        enemy.z = spawn.z;
+        enemy.mirror = spawn.mirror;
+        enemy.ecl_globals = ecl_globals.clone();
+        if let Some(args) = spawn.args {
+            Self::apply_ecl_args(&mut enemy, args);
+        }
+        let idx = enemies.len();
+        enemies.push(enemy);
+
+        if let Some(ecl) = ecl {
+            let mut resume = false;
+            loop {
+                Self::run_enemy_ecl_from(
+                    &mut enemies[idx],
+                    ecl,
+                    enm_anm,
+                    mgr,
+                    player_x,
+                    player_y,
+                    state,
+                    rng,
+                    out,
+                    boss_views,
+                    bomb_in_use,
+                    framerate_mul,
+                    player_z,
+                    resume,
+                );
+                Self::apply_boss_run_interrupts(enemies, out);
+                if out.new_enemies.is_empty() {
+                    break;
+                }
+                let pending = std::mem::take(&mut out.new_enemies);
+                for child in pending {
+                    Self::spawn_enemy_now(
+                        enemies,
+                        Some(ecl),
+                        enm_anm,
+                        mgr,
+                        rng,
+                        ecl_globals,
+                        state,
+                        player_x,
+                        player_y,
+                        player_z,
+                        out,
+                        boss_views,
+                        bomb_in_use,
+                        framerate_mul,
+                        child,
+                    );
+                }
+                resume = true;
+            }
+        }
+        Self::refresh_boss_view(boss_views, &enemies[idx]);
+        if enemies[idx].active {
+            enemies[idx].item_drop = spawn.item_drop;
+            if spawn.reapply_life
+                && let Some(life) = spawn.life
+            {
+                enemies[idx].hp = life;
+            }
+            if let Some(score) = spawn.score {
+                enemies[idx].score_value = score;
+            }
+            enemies[idx].max_hp = enemies[idx].hp;
+        }
+        if spawn.mirror_after_core {
+            enemies[idx].mirror = true;
+        }
     }
 
     /// `GET_INT_PTR` destination for `EclManager::GetVar`
@@ -4550,6 +4729,7 @@ impl CombatWorld {
     }
 
     /// Executes one frame of an enemy's `.ecl` subroutine instructions.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     fn run_enemy_ecl(
         e: &mut Enemy,
@@ -4566,6 +4746,45 @@ impl CombatWorld {
         framerate_mul: f32,
         player_z: f32,
     ) {
+        Self::run_enemy_ecl_from(
+            e,
+            ecl,
+            enm_anm,
+            mgr,
+            player_x,
+            player_y,
+            state,
+            rng,
+            out,
+            boss_views,
+            bomb_in_use,
+            framerate_mul,
+            player_z,
+            false,
+        );
+    }
+
+    /// `run_enemy_ecl` with `resume = true` when continuing a context paused
+    /// at `ECL_SPAWN_ENEMY_ABS/REL` so the child core can run synchronously
+    /// before the parent resumes (C++ `SpawnEnemyEx` calls `RunEcl` inline).
+    #[allow(clippy::too_many_arguments)]
+    fn run_enemy_ecl_from(
+        e: &mut Enemy,
+        ecl: &EclFile,
+        enm_anm: &str,
+        mgr: Option<&AnmManager>,
+        player_x: f32,
+        player_y: f32,
+        state: &mut GameState,
+        rng: &mut Rng,
+        out: &mut EclStepOutputs,
+        boss_views: &[Option<EclVarsView>],
+        bomb_in_use: bool,
+        framerate_mul: f32,
+        player_z: f32,
+        resume: bool,
+    ) {
+        if !resume {
         // `currentContext.func` (`ECL_SET_EX_INS`) runs once per frame for as
         // long as it is registered.
         if let Some((index, args)) = e.persistent_ex {
@@ -4702,6 +4921,8 @@ impl CombatWorld {
             e.sub_id = Some(sub);
             e.pc = 0;
             e.ecl_time = 0;
+        }
+
         }
 
         // `g_GameManager.difficultyMask` is `1 << difficulty` and an instruction
@@ -5607,7 +5828,9 @@ impl CombatWorld {
                 92 | 93 => {
                     // ECL_SPAWN_ENEMY_ABS / REL (`EclManager.cpp:1831-1859`).
                     if e.hp > 0 {
-                        let child_sub = resolve_i(e, 0, rng).max(0) as usize;
+                        // `absSpawnInstrArgs[0].i` / `relSpawnInstrArgs[0].i`
+                        // are read raw (no plain-argument value lookup).
+                        let child_sub = ins.arg_i32(0).max(0) as usize;
                         let cx = resolve_f(e, 1, rng);
                         let cy = resolve_f(e, 2, rng);
                         let cz = resolve_f(e, 3, rng);
@@ -5619,17 +5842,25 @@ impl CombatWorld {
                         let life = resolve_i(e, 4, rng);
                         let drop = (resolve_i(e, 5, rng) as i8) as i32;
                         let score = resolve_i(e, 6, rng);
-                        let score_value = if score >= 0 { score as u64 } else { 100 };
-                        out.new_enemies.push((
-                            child_sub,
-                            sx,
-                            sy,
-                            sz,
-                            if life >= 0 { life } else { 1 },
-                            drop,
-                            score_value,
-                            Some(Self::snapshot_ecl_args(e)),
-                        ));
+                        out.new_enemies.push(PendingEnemySpawn {
+                            sub_id: child_sub,
+                            x: sx,
+                            y: sy,
+                            z: sz,
+                            life: (life >= 0).then_some(life),
+                            item_drop: drop,
+                            score: (score >= 0).then_some(score as u64),
+                            mirror: false,
+                            mirror_after_core: false,
+                            reapply_life: true,
+                            args: Some(Self::snapshot_ecl_args(e)),
+                        });
+                        // C++ `SpawnEnemyEx` calls the child's `RunEcl`
+                        // inline and only then returns to the parent's next
+                        // instruction. Pause here; the caller spawns the
+                        // child and resumes this context at `pc`.
+                        e.pc += 1;
+                        return;
                     }
                 }
                 94 => out.remove_non_boss_enemies = true,
@@ -6184,11 +6415,9 @@ impl CombatWorld {
             }
         }
 
-        self.step_ecl_timeline(msg_wait, state, mgr);
-
         // `ECL_GET_BOSS_INT` / `_FLOAT` (43/44) read another enemy's variables;
         // snapshot the bosses once per frame so the VM can consult them.
-        let boss_views: Vec<Option<EclVarsView>> = {
+        let mut boss_views: Vec<Option<EclVarsView>> = {
             let mut slots: Vec<Option<EclVarsView>> = Vec::new();
             for e in &self.enemies {
                 if e.is_boss && e.boss_id >= 0 {
@@ -6203,6 +6432,19 @@ impl CombatWorld {
         };
 
         let enemy_framerate_mul = self.effective_framerate_multiplier;
+        self.step_ecl_timeline_from(
+            msg_wait,
+            state,
+            mgr,
+            player.x,
+            player.y,
+            player.z,
+            &mut out,
+            &mut boss_views,
+            player.is_bomb_in_use(),
+            enemy_framerate_mul,
+        );
+
         let mut frozen_enemies: Vec<u32> = Vec::new();
         {
             // Borrow the ECL script without deep-cloning it every frame.
@@ -6214,40 +6456,74 @@ impl CombatWorld {
                 ecl_globals,
                 ..
             } = self;
-            for e in enemies.iter_mut() {
-                if !e.active {
+            let mut enemy_idx = 0usize;
+            while enemy_idx < enemies.len() {
+                if !enemies[enemy_idx].active {
+                    enemy_idx += 1;
                     continue;
                 }
                 // `ECL_FREEZE_ECL_DURING_BOMB` (161): while a bomb runs the
                 // original skips this enemy's script, movement, collisions and
                 // timer increment (`EnemyManager.cpp:655-664`).
-                if e.freeze_ecl_during_bombs
+                if enemies[enemy_idx].freeze_ecl_during_bombs
                     && (player.bomb_timer > 0
                         || player.player_state != crate::player::PlayerState::Alive)
                 {
-                    frozen_enemies.push(e.uid);
+                    frozen_enemies.push(enemies[enemy_idx].uid);
                     // `goto LAB_00421da7` still reaches `Enemy::UpdateEffects`
                     // (EnemyManager.cpp:1091) before the loop continues.
-                    Self::update_enemy_effects(e);
+                    Self::update_enemy_effects(&mut enemies[enemy_idx]);
+                    enemy_idx += 1;
                     continue;
                 }
-                if let Some(ecl) = ecl.as_ref() {
-                    Self::run_enemy_ecl(
-                        e,
-                        ecl,
-                        enm_anm.as_str(),
-                        mgr,
-                        player.x,
-                        player.y,
-                        state,
-                        rng,
-                        &mut out,
-                        &boss_views,
-                        player.is_bomb_in_use(),
-                        enemy_framerate_mul,
-                        player.z,
-                    );
+                if let Some(ecl_ref) = ecl.as_ref() {
+                    let mut resume = false;
+                    loop {
+                        Self::run_enemy_ecl_from(
+                            &mut enemies[enemy_idx],
+                            ecl_ref,
+                            enm_anm.as_str(),
+                            mgr,
+                            player.x,
+                            player.y,
+                            state,
+                            rng,
+                            &mut out,
+                            &boss_views,
+                            player.is_bomb_in_use(),
+                            enemy_framerate_mul,
+                            player.z,
+                            resume,
+                        );
+                        Self::apply_boss_run_interrupts(enemies, &mut out);
+                        if out.new_enemies.is_empty() {
+                            break;
+                        }
+                        let pending = std::mem::take(&mut out.new_enemies);
+                        for child in pending {
+                            Self::spawn_enemy_now(
+                                enemies,
+                                Some(ecl_ref),
+                                enm_anm.as_str(),
+                                mgr,
+                                rng,
+                                ecl_globals,
+                                state,
+                                player.x,
+                                player.y,
+                                player.z,
+                                &mut out,
+                                &mut boss_views,
+                                player.is_bomb_in_use(),
+                                enemy_framerate_mul,
+                                child,
+                            );
+                        }
+                        resume = true;
+                    }
                 }
+                'enemy_body: {
+                let e = &mut enemies[enemy_idx];
                 if let Some(mgr) = mgr {
                     e.vm.tick(mgr);
                     // `ECL_SET_SUB_ANM` VMs: a finished script clears the slot
@@ -6499,7 +6775,7 @@ impl CombatWorld {
                         out.boss_present = Some(false);
                     }
                     Self::reset_enemy_effects(e);
-                    continue;
+                    break 'enemy_body;
                 }
 
                 // Enemy body contact damage (`Enemy::CheckBulletPlayerCollision`,
@@ -6563,7 +6839,8 @@ impl CombatWorld {
                         }
                     }
                 }
-
+                }
+                enemy_idx += 1;
             }
         }
 
@@ -6664,14 +6941,6 @@ impl CombatWorld {
                 self.items.push(Self::make_auto_item(ItemKind::PointBullet, x, y));
             }
         }
-        // `ECL_SET_BOSS_RUN_INTERRUPT` (145): arm a matching boss's interrupt.
-        for (boss_id, value) in out.boss_run_interrupts {
-            for e in &mut self.enemies {
-                if e.is_boss && e.boss_id == boss_id {
-                    e.run_interrupt = value;
-                }
-            }
-        }
         if let Some(present) = out.boss_present.take() {
             self.boss_spawned = present;
         }
@@ -6695,18 +6964,6 @@ impl CombatWorld {
                         fx.clear_effect(slot);
                     }
             }
-        }
-        for (sub, sx, sy, sz, life, drop_id, sc, args) in out.new_enemies {
-            let mut enemy = Self::make_enemy(&self.enm_anm, mgr, sub, sx, sy, life, drop_id, sc);
-            enemy.z = sz;
-            enemy.ecl_globals = self.ecl_globals.clone();
-            // `EnemyManager::SpawnEnemyEx`: the child starts with a copy of
-            // the spawning enemy's `eclContextArgs` (int1/2, float1/2 and the
-            // local `globalVars` copy).
-            if let Some(args) = args {
-                Self::apply_ecl_args(&mut enemy, args);
-            }
-            self.enemies.push(enemy);
         }
         // `SpawnSingleBullet` (`BulletManager.cpp:335-338`): bullets spawned
         // while `screenClearTime != 0` are immediately put into despawn unless
@@ -9341,6 +9598,129 @@ mod tests {
         assert_eq!(child.hp, 7, "ECL 93 arg4 is the child's life");
         assert_eq!(child.item_drop, 2, "ECL 93 arg5 is itemDrop");
         assert_eq!(child.score_value, 555, "ECL 93 arg6 is score");
+    }
+
+    #[test]
+    fn prismriver_children_spawn_synchronously_and_share_damage_before_trio() {
+        // Stage 4 sub42: register controller slot 0, spawn the three sister
+        // entities (slots 1..3), and immediately broadcast run_interrupt 0 to
+        // them in the same frame. Each sister's t0 script registers its boss
+        // slot and installs interrupt 0 -> entrance sub (4/5/6), which clears
+        // has_no_collision. The controller then polls slot 1..3 ECL var 10061
+        // (lastDamage) at t1 to mirror shot damage onto its shared HP.
+        let mut poll = ins(43, 1, 72, &[10000, 10061, 1]);
+        poll.param_mask = 0x0003;
+        let mut sub_hp = ins(13, 1, 84, &[10027, 10027, 10000]);
+        sub_hp.param_mask = 0x0007;
+        let mut world = world_with_subs(vec![
+            vec![
+                ins(99, 0, 0, &[0]),
+                ins(132, 0, 12, &[1]),
+                ins(
+                    92,
+                    0,
+                    24,
+                    &[
+                        1,
+                        192.0f32.to_bits() as i32,
+                        100.0f32.to_bits() as i32,
+                        0,
+                        20000,
+                        -2,
+                        1000,
+                    ],
+                ),
+                ins(
+                    92,
+                    0,
+                    36,
+                    &[
+                        2,
+                        250.0f32.to_bits() as i32,
+                        100.0f32.to_bits() as i32,
+                        0,
+                        20000,
+                        -2,
+                        1000,
+                    ],
+                ),
+                ins(
+                    92,
+                    0,
+                    48,
+                    &[
+                        3,
+                        310.0f32.to_bits() as i32,
+                        100.0f32.to_bits() as i32,
+                        0,
+                        20000,
+                        -2,
+                        1000,
+                    ],
+                ),
+                ins(145, 0, 60, &[1, 0]),
+                ins(145, 0, 72, &[2, 0]),
+                ins(145, 0, 84, &[3, 0]),
+                poll,
+                sub_hp,
+            ],
+            vec![
+                ins(99, 0, 0, &[1]),
+                ins(132, 0, 12, &[1]),
+                ins(110, 0, 24, &[999999]),
+                ins(108, 0, 36, &[4, 0]),
+            ],
+            vec![
+                ins(99, 0, 0, &[2]),
+                ins(132, 0, 12, &[1]),
+                ins(110, 0, 24, &[999999]),
+                ins(108, 0, 36, &[5, 0]),
+            ],
+            vec![
+                ins(99, 0, 0, &[3]),
+                ins(132, 0, 12, &[1]),
+                ins(110, 0, 24, &[999999]),
+                ins(108, 0, 36, &[6, 0]),
+            ],
+            vec![ins(132, 0, 0, &[0]), ins(103, 0, 12, &[1])],
+            vec![ins(132, 0, 0, &[0]), ins(103, 0, 12, &[1])],
+            vec![ins(132, 0, 0, &[0]), ins(103, 0, 12, &[1])],
+        ]);
+        let mut controller = enemy_running(0);
+        controller.hp = 22000;
+        controller.max_hp = 22000;
+        world.enemies.push(controller);
+
+        let mut player = Player::new(ShotType::ReimuA);
+        player.player_state = PlayerState::Alive;
+        player.invuln_timer = 0;
+        player.x = 1000.0;
+        player.y = 1000.0;
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+
+        assert_eq!(world.enemies.len(), 4, "three Sister scripts spawned");
+        for (i, slot) in [1, 2, 3].into_iter().enumerate() {
+            let sister = &world.enemies[i + 1];
+            assert!(sister.is_boss, "sister registered as boss");
+            assert_eq!(sister.boss_id, slot);
+            assert!(
+                !sister.has_no_collision,
+                "t0 broadcast interrupt ran the entrance sub in the same frame"
+            );
+            assert_eq!(
+                sister.hp, 20000,
+                "SpawnEnemyEx reapplied explicit life after t0 op110"
+            );
+        }
+        assert_eq!(world.enemies[0].hp, 22000, "damage sharing polls t1");
+
+        // Next frame the controller's op43/op13 loop applies slot 1's
+        // lastDamage to the shared HP even though only one sister is active.
+        // A real shot on the now-collidable sister sets exactly this value.
+        world.enemies[1].last_damage = 10.0;
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(world.enemies[0].hp, 21990);
     }
 
     #[test]

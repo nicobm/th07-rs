@@ -66,6 +66,8 @@ pub struct MainMenu {
     pub music_comments: Vec<TrackComment>,
     music_cmt_uploaded: Option<usize>,
     music_cmt_dims: Vec<(u32, u32)>,
+    music_titles_uploaded: bool,
+    music_title_dims: Vec<(u32, u32)>,
     pub replay_files: Vec<(String, String)>,
     /// Title screen ANM VMs (`MainMenu::vms`): `[0]` is the `title02.png`
     /// logo script (entry 0), `[1..=8]` are the `title01.anm` entry 1 scripts
@@ -151,6 +153,8 @@ impl MainMenu {
             music_comments: Vec::new(),
             music_cmt_uploaded: None,
             music_cmt_dims: Vec::new(),
+            music_titles_uploaded: false,
+            music_title_dims: Vec::new(),
             replay_files: Vec::new(),
             title_vms: Vec::new(),
             frame: 0,
@@ -184,6 +188,8 @@ impl MainMenu {
             if let Ok(raw) = crate::assets::read_game_file("musiccmt.txt") {
                 self.music_comments = music_room::parse_music_comments(&raw);
                 self.music_cmt_uploaded = None;
+                self.music_titles_uploaded = false;
+                self.music_title_dims.clear();
             }
             self.anm_loaded = true;
         }
@@ -844,7 +850,59 @@ impl MainMenu {
         self.cursor = 7;
     }
 
+    /// English fallback title without the `NN. ` prefix baked into the list.
+    fn music_track_fallback_title(idx: usize) -> String {
+        let fallback = MUSIC_ROOM_TRACKS.get(idx).map_or("", |(_, title)| *title);
+        fallback
+            .split_once(". ")
+            .filter(|(prefix, _)| prefix.chars().all(|c| c.is_ascii_digit()))
+            .map_or(fallback, |(_, name)| name)
+            .to_owned()
+    }
+
+    /// Track title without the `NN. ` prefix baked into the fallback list.
+    fn music_track_title(&self, idx: usize) -> String {
+        if let Some(cmt) = self.music_comments.get(idx)
+            && !cmt.title.trim().is_empty()
+        {
+            return cmt.title.clone();
+        }
+        Self::music_track_fallback_title(idx)
+    }
+
+    /// Rasterizes the Japanese track titles with the CJK font, matching the
+    /// original `DrawVmTextFmt` on `titleSprites` (the ASCII bitmap font used
+    /// by `draw_text_shadow` cannot render `musiccmt.txt` titles).
+    fn sync_music_title_textures(&mut self) {
+        if self.music_titles_uploaded {
+            return;
+        }
+        self.music_title_dims.clear();
+        let track_count = if self.music_comments.is_empty() {
+            MUSIC_ROOM_TRACKS.len()
+        } else {
+            self.music_comments.len()
+        };
+        let mut all_ok = true;
+        for idx in 0..track_count {
+            let display = format!("{:2}. {}", idx + 1, self.music_track_title(idx));
+            if let Some((w, h, rgba)) =
+                crate::ui::text_helper::rasterize_line_rgba(&display, 13.0, 0xffff_ffff, 496)
+            {
+                if let Ok(mut anm) = global_anm().lock() {
+                    anm.upload_dynamic_rgba(&format!("__music_title_{idx}"), w, h, rgba);
+                }
+                self.music_title_dims.push((w, h));
+            } else {
+                all_ok = false;
+                self.music_title_dims.push((0, 0));
+            }
+        }
+        self.music_titles_uploaded = all_ok;
+    }
+
     fn sync_music_comment_textures(&mut self) {
+        self.sync_music_title_textures();
         if self.music_cmt_uploaded == Some(self.music_selected_idx) {
             return;
         }
@@ -1260,19 +1318,35 @@ impl MainMenu {
                 let start = self.music_listing_offset.min(track_count);
                 let end = (start + 10).min(track_count);
                 for (row, idx) in (start..end).enumerate() {
-                    let fallback_title = MUSIC_ROOM_TRACKS
-                        .get(idx)
-                        .map_or("", |(_, title)| *title);
-                    let title = self
-                        .music_comments
-                        .get(idx)
-                        .map_or(fallback_title, |c| c.title.as_str());
                     let y = 86.0 + row as f32 * 18.0;
                     let col = if idx == self.music_cursor { 0xffff_ee66 } else { 0xffdd_ccee };
                     if idx == self.music_cursor {
                         draw_text_shadow(">", 52.0, y, 1.1, col);
                     }
-                    draw_text_shadow(&format!("{:2}. {}", idx + 1, title), 76.0, y, 1.1, col);
+                    let dims = self.music_title_dims.get(idx).copied().unwrap_or((0, 0));
+                    let drew_title = dims.0 > 0
+                        && dims.1 > 0
+                        && global_anm().lock().is_ok_and(|anm| {
+                            anm.draw_texture_rect(
+                                &format!("__music_title_{idx}"),
+                                0,
+                                72.0,
+                                y - 2.0,
+                                dims.0 as f32,
+                                dims.1 as f32,
+                                col,
+                            )
+                        });
+                    if !drew_title {
+                        let fallback = Self::music_track_fallback_title(idx);
+                        draw_text_shadow(
+                            &format!("{:2}. {}", idx + 1, fallback),
+                            76.0,
+                            y,
+                            1.1,
+                            col,
+                        );
+                    }
                 }
                 if !self.music_cmt_dims.is_empty() {
                     draw_solid_rect(68.0, 286.0, 504.0, 138.0, 0x880c_0614, false);
@@ -1426,6 +1500,38 @@ mod tests {
         menu.update(button::TH_BUTTON_SHOOT, 0, &scores, Difficulty::Normal, &mut cfg);
         assert_eq!(menu.music_selected_idx, 10);
         assert_eq!(menu.music_cmt_uploaded, Some(10));
+    }
+
+    #[test]
+    fn music_room_rasterizes_japanese_track_titles() {
+        let mut menu = MainMenu::new();
+        menu.music_comments = vec![
+            TrackComment {
+                path: "th07_01.wav".to_owned(),
+                title: "妖々夢 ～ Snow or Cherry Petal".to_owned(),
+                lines: vec!["comment".to_owned()],
+            },
+            TrackComment {
+                path: "th07_02.wav".to_owned(),
+                title: "無何有の郷 ～ Deep Mountain".to_owned(),
+                lines: Vec::new(),
+            },
+        ];
+        assert_eq!(menu.music_track_title(0), "妖々夢 ～ Snow or Cherry Petal");
+        menu.sync_music_title_textures();
+        assert_eq!(menu.music_title_dims.len(), 2);
+        if menu.music_titles_uploaded {
+            assert!(menu.music_title_dims.iter().all(|&(w, h)| w > 0 && h > 0));
+        }
+
+        // Without musiccmt.txt, fallback titles drop their baked-in number so
+        // the per-row prefix is not duplicated.
+        menu.music_comments.clear();
+        menu.music_titles_uploaded = false;
+        menu.music_title_dims.clear();
+        assert_eq!(menu.music_track_title(0), "Mystic Dream ~ Snow or Cherry Petal");
+        menu.sync_music_title_textures();
+        assert_eq!(menu.music_title_dims.len(), MUSIC_ROOM_TRACKS.len());
     }
 
     #[test]
