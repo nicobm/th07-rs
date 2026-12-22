@@ -87,6 +87,28 @@ pub fn load_file_data(path: &str, is_external: i32) -> Option<Vec<u8>> {
     }
 }
 
+/// `struct Vector2` with `SetPolar` from `item.cpp`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Vector2 {
+    pub x: f32,
+    pub y: f32,
+}
+
+impl Vector2 {
+    #[must_use]
+    pub const fn new(x: f32, y: f32) -> Self {
+        Self { x, y }
+    }
+
+    /// `Vector2::SetPolar(angle, radius)` using one `sin_cos`.
+    pub fn set_polar(&mut self, angle: f32, radius: f32) {
+        let (sin, cos) = angle.sin_cos();
+        self.x = cos * radius;
+        self.y = sin * radius;
+    }
+}
+
 /// `SetButtonFromDirectInput`: ORs `bit` into `buttons` when byte `button`
 /// has bit 0x80 set; negative buttons are unmapped.
 pub fn set_button_from_direct_input(
@@ -307,5 +329,10 @@ mod tests {
         assert_eq!(log.error("bad"), 3);
         assert!(log.has_error);
         assert!(log.buffer.ends_with(b"hellobad"));
+
+        let mut v = Vector2::new(0.0, 0.0);
+        v.set_polar(std::f32::consts::FRAC_PI_2, 3.0);
+        assert!(v.x.abs() < 1e-5);
+        assert!((v.y - 3.0).abs() < 1e-5);
     }
 }
