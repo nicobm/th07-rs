@@ -374,13 +374,18 @@ impl TextHelper {
         font_height: i32,
         font_width: i32,
         text_color: u32,
-        _outline_type: u32,
+        outline_type: u32,
         string: &str,
     ) -> Option<(u32, u32, Vec<u8>)> {
         let width = sprite_width.max(sprite_height).max(1) as u32;
         let px_size = f32::from(font_height.max(font_width).max(1) as i16);
         let _ = (x_pos, y_pos);
-        rasterize_line_rgba(string, px_size, text_color, width)
+        let outline = if outline_type == 0xffff_ffff {
+            None
+        } else {
+            Some(0xff00_0000u32)
+        };
+        rasterize_line_bold_rgba(string, px_size, text_color, outline, width)
     }
 }
 
@@ -417,7 +422,20 @@ pub(crate) fn rasterize_line_rgba(
     color: u32,
     width: u32,
 ) -> Option<(u32, u32, Vec<u8>)> {
-    rasterize_line_impl(text, px_size, color, width, false)
+    let (width, height, mask) = rasterize_alpha_mask(text, px_size, width, false, 0.0, 0.0)?;
+    let mut rgba = vec![0u8; mask.len() * 4];
+    let cr = ((color >> 16) & 0xff) as u8;
+    let cg = ((color >> 8) & 0xff) as u8;
+    let cb = (color & 0xff) as u8;
+    for (i, &a) in mask.iter().enumerate() {
+        if a != 0 {
+            rgba[i * 4] = cr;
+            rgba[i * 4 + 1] = cg;
+            rgba[i * 4 + 2] = cb;
+            rgba[i * 4 + 3] = a;
+        }
+    }
+    Some((width, height, rgba))
 }
 
 /// Rasterizes a line horizontally centered inside `width` (used by the boss
@@ -428,26 +446,102 @@ pub(crate) fn rasterize_line_centered_rgba(
     color: u32,
     width: u32,
 ) -> Option<(u32, u32, Vec<u8>)> {
-    rasterize_line_impl(text, px_size, color, width, true)
+    let (width, height, mask) = rasterize_alpha_mask(text, px_size, width, true, 0.0, 0.0)?;
+    let mut rgba = vec![0u8; mask.len() * 4];
+    let cr = ((color >> 16) & 0xff) as u8;
+    let cg = ((color >> 8) & 0xff) as u8;
+    let cb = (color & 0xff) as u8;
+    for (i, &a) in mask.iter().enumerate() {
+        if a != 0 {
+            rgba[i * 4] = cr;
+            rgba[i * 4 + 1] = cg;
+            rgba[i * 4 + 2] = cb;
+            rgba[i * 4 + 3] = a;
+        }
+    }
+    Some((width, height, rgba))
 }
 
-fn rasterize_line_impl(
+/// Rasterizes bold text with the black outline pass used by
+/// `TextHelper::RenderTextToTextureBold` (`TextHelper.cpp:379-441`).
+pub(crate) fn rasterize_line_bold_rgba(
     text: &str,
     px_size: f32,
     color: u32,
+    outline_color: Option<u32>,
+    width: u32,
+) -> Option<(u32, u32, Vec<u8>)> {
+    let (width, height, mut main_mask) =
+        rasterize_alpha_mask(text, px_size, width, false, 0.0, 0.0)?;
+    // Synthetic bold pass: a half-pixel horizontal smear matches the GDI
+    // `FW_BOLD` weight closely enough for the 15px bitmap-font UI style.
+    if let Some((_, _, bold_mask)) =
+        rasterize_alpha_mask(text, px_size, width, false, 0.5, 0.0)
+    {
+        for (dst, src) in main_mask.iter_mut().zip(bold_mask) {
+            *dst = (*dst).max(src);
+        }
+    }
+    let mut outline_mask = vec![0u8; main_mask.len()];
+    if let Some(outline_color) = outline_color {
+        let _ = outline_color;
+        for (dx, dy) in [(-1.0f32, 0.0f32), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
+            if let Some((_, _, pass)) =
+                rasterize_alpha_mask(text, px_size, width, false, dx, dy)
+            {
+                for (dst, src) in outline_mask.iter_mut().zip(pass) {
+                    *dst = (*dst).max(src);
+                }
+            }
+        }
+    }
+    let main_rgb = (
+        ((color >> 16) & 0xff) as u8,
+        ((color >> 8) & 0xff) as u8,
+        (color & 0xff) as u8,
+    );
+    let outline_rgb = outline_color.map(|c| {
+        (
+            ((c >> 16) & 0xff) as u8,
+            ((c >> 8) & 0xff) as u8,
+            (c & 0xff) as u8,
+        )
+    });
+    let mut rgba = vec![0u8; main_mask.len() * 4];
+    for i in 0..main_mask.len() {
+        let idx = i * 4;
+        if main_mask[i] != 0 {
+            rgba[idx] = main_rgb.0;
+            rgba[idx + 1] = main_rgb.1;
+            rgba[idx + 2] = main_rgb.2;
+            rgba[idx + 3] = main_mask[i].max(outline_mask[i]);
+        } else if outline_mask[i] != 0
+            && let Some(rgb) = outline_rgb
+        {
+            rgba[idx] = rgb.0;
+            rgba[idx + 1] = rgb.1;
+            rgba[idx + 2] = rgb.2;
+            rgba[idx + 3] = outline_mask[i];
+        }
+    }
+    Some((width, height, rgba))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rasterize_alpha_mask(
+    text: &str,
+    px_size: f32,
     width: u32,
     centered: bool,
+    dx: f32,
+    dy: f32,
 ) -> Option<(u32, u32, Vec<u8>)> {
     let bytes = jp_font_bytes()?;
     let font = FontRef::try_from_slice(bytes).ok()?;
     let scaled = font.as_scaled(PxScale::from(px_size));
 
     let height = (px_size.ceil() as u32 + 8).max(20);
-    let mut rgba = vec![0u8; (width * height * 4) as usize];
-
-    let cr = ((color >> 16) & 0xff) as u8;
-    let cg = ((color >> 8) & 0xff) as u8;
-    let cb = (color & 0xff) as u8;
+    let mut mask = vec![0u8; (width * height) as usize];
 
     let start_x = if centered {
         let total: f32 = text
@@ -467,7 +561,7 @@ fn rasterize_line_impl(
             continue;
         }
         let mut glyph = scaled.scaled_glyph(ch);
-        glyph.position = ab_glyph::point(caret_x, baseline_y);
+        glyph.position = ab_glyph::point(caret_x + dx, baseline_y + dy);
         let adv = scaled.h_advance(glyph.id);
         if let Some(outline) = scaled.outline_glyph(glyph) {
             let bounds = outline.px_bounds();
@@ -477,13 +571,10 @@ fn rasterize_line_impl(
                 let px = left + gx as i32;
                 let py = top + gy as i32;
                 if px >= 0 && py >= 0 && px < width as i32 && py < height as i32 {
-                    let idx = ((py as u32 * width + px as u32) * 4) as usize;
+                    let idx = (py as u32 * width + px as u32) as usize;
                     let a = (cov.clamp(0.0, 1.0) * 255.0) as u8;
-                    if a > rgba[idx + 3] {
-                        rgba[idx] = cr;
-                        rgba[idx + 1] = cg;
-                        rgba[idx + 2] = cb;
-                        rgba[idx + 3] = a;
+                    if a > mask[idx] {
+                        mask[idx] = a;
                     }
                 }
             });
@@ -494,7 +585,7 @@ fn rasterize_line_impl(
         }
     }
 
-    Some((width, height, rgba))
+    Some((width, height, mask))
 }
 
 #[cfg(test)]
@@ -566,6 +657,29 @@ mod tests {
         assert_eq!(&dst[10..18], &[8, 9, 10, 11, 12, 13, 14, 15]);
         assert!(helper.copy_text_to_surface(&mut dst, 10, D3DFMT_X8R8G8B8));
         assert!(!helper.copy_text_to_surface(&mut dst, 1, D3DFMT_A8R8G8B8));
+    }
+
+    #[test]
+    fn bold_text_rasterizer_produces_main_and_outline_pixels() {
+        let Some((width, height, rgba)) =
+            TextHelper::render_text_to_texture_bold(0, 0, 120, 20, 15, 15, 0xffff_ffff, 0, "A")
+        else {
+            return;
+        };
+        assert_eq!(width, 120);
+        assert!(height >= 20);
+        let white = rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|p| p[0] == 255 && p[1] == 255 && p[2] == 255 && p[3] != 0);
+        let black = rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|p| p[0] == 0 && p[1] == 0 && p[2] == 0 && p[3] != 0);
+        assert!(white, "main glyph pass should produce white pixels");
+        assert!(black, "outline pass should produce black pixels");
     }
 
     #[test]

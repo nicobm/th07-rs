@@ -1,5 +1,5 @@
 cxx_module	rust_targets	status	notes
-AnmManager	src/anm/mod.rs;src/anm/parser.rs	verified	ANM VM execution, script opcodes, sprites/textures, 2D/3D transforms and rendering
+AnmManager	src/anm/mod.rs;src/anm/parser.rs	verified	ANM VM execution, script opcodes, sprites/textures, 2D/3D transforms, rendering and VM group helpers
 AsciiManager	src/ui/ascii_manager.rs;src/ui/pause_menu.rs;src/ui/retry_menu.rs	verified	ASCII glyph/text queues, popups, pause and retry menus (PauseMenu/RetryMenu live in AsciiManager.cpp)
 BombData	src/player/bomb_data.rs	verified	Supernatural Border bomb calculations and draws for all six shot types
 BulletManager	src/combat/bullet_manager.rs;src/combat/mod.rs	verified	Bullet pools, enemy bullet commands/shooters, lasers, spawn/cancel/update/draw
@@ -23,7 +23,7 @@ ScreenEffect	src/effect/screen_effect.rs;src/effect/mod.rs	verified	Fade, pulse,
 SoundPlayer	src/sound/mod.rs;src/sound/bgm.rs;src/audio/output.rs	verified	Sound effect queue, BGM track lookup/preload and playback control over oxisound-pulse
 Stage	src/player/stage.rs;src/player/std_parser.rs	verified	Stage std/background script VM, camera/fog interpolation, object update and 3D stage drawing
 Supervisor	src/system/mod.rs	verified	Supervisor state machine, timing/config/audio orchestration, FPS counter and main loop
-TextHelper	src/ui/text_helper.rs;src/ui/dialogue.rs;src/ui/ascii_manager.rs	partial	D3D/GDI pixel buffer, format table, alpha inversion, text-surface copy and scratch surface ported and tested; glyph rasterization uses pure-Rust ab_glyph CJK fonts instead of Windows GDI MS Gothic
+TextHelper	src/ui/text_helper.rs;src/ui/dialogue.rs;src/ui/ascii_manager.rs	partial	D3D/GDI pixel buffer, format table, alpha inversion, text-surface copy, scratch surface and bold/outline rasterization ported and tested; glyph rasterization uses pure-Rust ab_glyph CJK fonts instead of Windows GDI MS Gothic
 DSound	src/audio/output.rs;src/sound/bgm.rs	ported	DirectSound buffer/streaming WAV classes replaced by pure-Rust oxisound-pulse mixer and WAV parser
 Pbg4Archive	src/pbg4/archive.rs	verified	PBG4 archive open/lookup/decompress lifecycle and entry metadata
 Pbg4File	src/pbg4/archive.rs	verified	PBG4 file reader wrapper and in-memory archive access

@@ -103,7 +103,7 @@ aggregated by module using the same rules), adjust
 | C++ module | Rust target(s) | Status | Functions | Bytes | Notes |
 | :--- | :--- | :--- | ---: | ---: | :--- |
 | `EclManager` | `src/combat/ecl_parser.rs`<br>`src/combat/mod.rs` | verified | 14 | 38,608 | ECL VM: variables, interpolation, spellcard start/end and RunEcl instruction dispatch |
-| `AnmManager` | `src/anm/mod.rs`<br>`src/anm/parser.rs` | verified | 56 | 33,729 | ANM VM execution, script opcodes, sprites/textures, 2D/3D transforms and rendering |
+| `AnmManager` | `src/anm/mod.rs`<br>`src/anm/parser.rs` | verified | 56 | 33,729 | ANM VM execution, script opcodes, sprites/textures, 2D/3D transforms, rendering and VM group helpers |
 | `Player` | `src/player/mod.rs`<br>`src/player/shots.rs`<br>`src/player/sht_parser.rs` | verified | 53 | 29,808 | Player movement, options, shooting/ShtData, collisions, death/respawn, bombs and Border state |
 | `MainMenu` | `src/screens/mod.rs` | verified | 23 | 29,371 | Title menu, difficulty/shot/practice/replay select, options and key config screens |
 | `BombData` | `src/player/bomb_data.rs` | verified | 27 | 24,624 | Supernatural Border bomb calculations and draws for all six shot types |
@@ -127,7 +127,7 @@ aggregated by module using the same rules), adjust
 | `Ending` | `src/screens/ending.rs`<br>`src/screens/end_script.rs` | verified | 10 | 6,048 | Ending script parsing, epilogue/staff-roll screen and fade helpers |
 | `ScreenEffect` | `src/effect/screen_effect.rs`<br>`src/effect/mod.rs` | verified | 14 | 4,272 | Fade, pulse, fullscreen/playfield colors and screen-shake effects |
 | `MusicRoom` | `src/screens/music_room.rs`<br>`src/screens/mod.rs` | verified | 8 | 3,877 | Music Room track comments/parsing and menu interaction |
-| `TextHelper` | `src/ui/text_helper.rs`<br>`src/ui/dialogue.rs`<br>`src/ui/ascii_manager.rs` | partial | 11 | 2,993 | D3D/GDI pixel buffer, format table, alpha inversion, text-surface copy and scratch surface ported and tested; glyph rasterization uses pure-Rust ab_glyph CJK fonts instead of Windows GDI MS Gothic |
+| `TextHelper` | `src/ui/text_helper.rs`<br>`src/ui/dialogue.rs`<br>`src/ui/ascii_manager.rs` | partial | 11 | 2,993 | D3D/GDI pixel buffer, format table, alpha inversion, text-surface copy, scratch surface and bold/outline rasterization ported and tested; glyph rasterization uses pure-Rust ab_glyph CJK fonts instead of Windows GDI MS Gothic |
 | `Lzss` | `src/pbg4/lzss.rs` | verified | 9 | 2,992 | PBG4 LZSS compress/decompress and dictionary tree |
 | `Pbg4Archive` | `src/pbg4/archive.rs` | verified | 12 | 2,432 | PBG4 archive open/lookup/decompress lifecycle and entry metadata |
 | `Pbg4File` | `src/pbg4/archive.rs` | verified | 14 | 1,488 | PBG4 file reader wrapper and in-memory archive access |

@@ -1446,7 +1446,17 @@ fn prepare_banner_text(slot: usize, text: &str) -> Option<(u32, u32)> {
         if text.is_empty() {
             guard[slot] = Cache::default();
         } else if let Some((w, h, rgba)) =
-            text_helper::rasterize_line_rgba(text, 15.0, 0xffff_ffff, 420)
+            text_helper::TextHelper::render_text_to_texture_bold(
+                0,
+                0,
+                420,
+                20,
+                15,
+                15,
+                0xffff_ffff,
+                0,
+                text,
+            )
         {
             let key = if slot == 0 {
                 "__bomb_spellcard_name"

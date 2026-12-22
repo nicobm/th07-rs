@@ -54,6 +54,12 @@ pub struct AnmVm {
     pub sprite_anm_key: Option<String>,
     pub script_id: u32,
     pub active_sprite_id: i32,
+    /// `AnmVm::baseSpriteIdx`: saved by `ExecuteVmsAnms` after selecting the
+    /// initial script sprite.
+    pub base_sprite_id: i32,
+    /// `AnmVm::fontWidth` / `fontHeight` (default 15 after `ExecuteAnmIdx`).
+    pub font_width: u8,
+    pub font_height: u8,
     pub pc: usize,
     pub time: i32,
     pub pos: [f32; 3],
@@ -115,6 +121,9 @@ impl Default for AnmVm {
             sprite_anm_key: None,
             script_id: 0,
             active_sprite_id: -1,
+            base_sprite_id: -1,
+            font_width: 0,
+            font_height: 0,
             pc: 0,
             time: 0,
             pos: [0.0, 0.0, 0.0],
@@ -162,6 +171,8 @@ impl AnmVm {
         Self {
             anm_key: anm_key.to_owned(),
             script_id,
+            font_width: 15,
+            font_height: 15,
             // `AnmManager::SetAndExecuteScript` calls `AnmVm::Initialize`
             // (`flags = 7` -> visible) and then clears `vm->visible = 0`
             // before executing the script. Scripts reveal the VM with
@@ -177,6 +188,9 @@ impl AnmVm {
         Self {
             anm_key: anm_key.to_owned(),
             active_sprite_id: sprite_id,
+            base_sprite_id: sprite_id,
+            font_width: 15,
+            font_height: 15,
             visible: true,
             ..Self::default()
         }
@@ -1318,8 +1332,8 @@ impl AnmManager {
             let (sin_z, cos_z) = rot_z.sin_cos();
             let local = [(-hw, -hh), (hw, -hh), (-hw, hh), (hw, hh)];
             for (i, (lx, ly)) in local.iter().enumerate() {
-                let mut px = lx * cos_z - ly * sin_z + x;
-                let mut py = lx * sin_z + ly * cos_z + y;
+                let [mut px, mut py] =
+                    Self::translate_rotation(*lx, *ly, sin_z, cos_z, x, y);
                 if vm.anchor & 1 != 0 {
                     px += hw;
                 }
@@ -1331,6 +1345,54 @@ impl AnmManager {
         }
         draw_textured_quad_corners(sp.texture_id, corners, uvs, color, vm.additive);
         true
+    }
+
+    /// `AnmManager::TranslateRotation`: rotates a local quad vertex around
+    /// `(x_offset, y_offset)` (`AnmManager.cpp:1050-1056`).
+    #[must_use]
+    pub fn translate_rotation(
+        width: f32,
+        height: f32,
+        sine: f32,
+        cosine: f32,
+        x_offset: f32,
+        y_offset: f32,
+    ) -> [f32; 2] {
+        [
+            width * cosine - height * sine + x_offset,
+            width * sine + height * cosine + y_offset,
+        ]
+    }
+
+    /// `AnmManager::SetInterruptActiveVms`: arm `interrupt` on every VM
+    /// whose active sprite resolves to a loaded texture.
+    pub fn set_interrupt_active_vms(&self, vms: &mut [AnmVm], interrupt: i16) {
+        for vm in vms {
+            let sprite_key = vm.sprite_anm_key.as_deref().unwrap_or(&vm.anm_key);
+            let has_sprite = vm.active_sprite_id >= 0
+                && self.get_sprite(sprite_key, vm.active_sprite_id).is_some();
+            if has_sprite {
+                vm.pending_interrupt = i32::from(interrupt);
+            }
+        }
+    }
+
+    /// `AnmManager::ExecuteScripts`: tick every VM with a bound ANM file.
+    pub fn execute_scripts(&self, vms: &mut [AnmVm]) {
+        for vm in vms {
+            if !vm.anm_key.is_empty() {
+                vm.tick(self);
+            }
+        }
+    }
+
+    /// `AnmManager::ExecuteVmsAnms`: bind consecutive scripts `start..` of
+    /// `anm_key` to the VMs and save each selected `baseSpriteIdx`.
+    pub fn execute_vms_anms(&self, vms: &mut [AnmVm], anm_key: &str, start_script: u32) {
+        for (i, vm) in vms.iter_mut().enumerate() {
+            *vm = AnmVm::with_script(anm_key, start_script + i as u32);
+            vm.base_sprite_id = vm.active_sprite_id;
+        }
     }
 
     /// Draws an `AnmVm` at `(x, y)` matching `AnmManager::Draw` /
@@ -1628,6 +1690,51 @@ mod tests {
         anm.scripts.insert(0, script);
         mgr.loaded.insert("test.anm".to_owned(), anm);
         mgr
+    }
+
+    #[test]
+    fn anm_vm_group_helpers_match_cpp_contract() {
+        let mut mgr = manager_with_script(vec![instr_at(0, 0, 3, 0, &[0])]);
+        let script = vec![
+            instr_at(0, 0, 3, 0, &[0]),
+            instr_at(12, 0, 28, 0, &[1]),
+            instr_at(24, 0, 20, 0, &[]),
+        ];
+        if let Some(anm) = mgr.loaded.get_mut("test.anm") {
+            anm.scripts.insert(0, script.clone());
+            anm.scripts.insert(1, script.clone());
+            anm.scripts.insert(2, script);
+            let sp = LoadedSprite {
+                texture_id: 1,
+                u0: 0.0,
+                v0: 0.0,
+                u1: 1.0,
+                v1: 1.0,
+                width: 16.0,
+                height: 16.0,
+            };
+            anm.sprites.insert(0, sp);
+        }
+        let mut vms = vec![AnmVm::default(), AnmVm::default(), AnmVm::default()];
+        mgr.execute_vms_anms(&mut vms, "test.anm", 0);
+        assert_eq!(vms[0].script_id, 0);
+        assert_eq!(vms[2].script_id, 2);
+        assert_eq!(vms[0].font_width, 15);
+        assert_eq!(vms[0].font_height, 15);
+        assert_eq!(vms[0].base_sprite_id, -1);
+
+        mgr.execute_scripts(&mut vms);
+        // Frame 0 runs ANM_SET_ACTIVE_SPRITE 0 and reveals each VM.
+        assert!(vms.iter().all(|vm| vm.visible && vm.active_sprite_id == 0));
+        mgr.set_interrupt_active_vms(&mut vms, 7);
+        assert!(vms.iter().all(|vm| vm.pending_interrupt == 7));
+
+        let [x, y] = AnmManager::translate_rotation(2.0, 0.0, 1.0, 0.0, 10.0, 20.0);
+        assert!((x - 10.0).abs() < 1e-6);
+        assert!((y - 22.0).abs() < 1e-6);
+        let [x, y] = AnmManager::translate_rotation(0.0, 2.0, 1.0, 0.0, 10.0, 20.0);
+        assert!((x - 8.0).abs() < 1e-6);
+        assert!((y - 20.0).abs() < 1e-6);
     }
 
     #[test]

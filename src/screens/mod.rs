@@ -208,24 +208,16 @@ impl MainMenu {
             && let Some(title_anm) = anm.get("title01.anm") {
                 let logo_base = title_anm.entries.first().map_or(0, |e| e.script_offset);
                 let item_base = title_anm.entries.get(1).map_or(0, |e| e.script_offset);
-                // `ExecuteVmsAnms`: execute every script once at setup.
-                let mut logo = AnmVm::with_script("title01.anm", logo_base);
-                logo.tick(&anm);
-                vms.push(logo);
+                // `ExecuteVmsAnms` + `ExecuteScripts` + `SetInterruptActiveVms`.
+                vms.push(AnmVm::with_script("title01.anm", logo_base));
                 if title_anm.entries.get(1).is_some() {
                     for i in 0..TITLE_ITEMS.len() as u32 {
-                        let mut vm = AnmVm::with_script("title01.anm", item_base + i);
-                        vm.tick(&anm);
-                        vms.push(vm);
+                        vms.push(AnmVm::with_script("title01.anm", item_base + i));
                     }
                 }
+                anm.execute_scripts(&mut vms);
+                anm.set_interrupt_active_vms(&mut vms, 2);
             }
-        // `SetInterruptActiveVms(this->vms, this->vmCount, 2)`.
-        for vm in &mut vms {
-            if vm.active_sprite_id >= 0 {
-                vm.pending_interrupt = 2;
-            }
-        }
         self.title_vms = vms;
     }
 

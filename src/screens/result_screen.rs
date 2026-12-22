@@ -2,8 +2,8 @@
 //! `some100/th07/src/th07/ResultScreen.cpp`:
 //! name entry alphabet grid, final stats confirmation, replay save prompt,
 //! 15-slot replay selection/overwrite/name entry, and the 60-frame exit.
-//! The full title-menu score browser (`Init`/`DifficultySelect`/score/spellcard
-//! pages) remains in the `MainMenu` Result page for now.
+//! Title-menu score browser states (`Init`/`DifficultySelect`/score,
+//! spell-card list and overall-statistics pages) are also translated here.
 
 use crate::anm::draw_solid_rect;
 use crate::core::button;
