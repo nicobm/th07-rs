@@ -218,6 +218,31 @@ pub fn normalize_bgm_name(path: &str) -> Option<String> {
 pub const AUDIO_SLOT_COUNT: usize = 16;
 
 pub const SFX_QUEUE_CAPACITY: usize = 5;
+/// `SoundPlayer::commands[0x20]` (`sound.h`), with 31 usable slots.
+pub const SOUND_COMMAND_COUNT: usize = 0x20;
+/// `SoundPlayer::QueueSoundCommand` scans `0..0x1f`.
+pub const SOUND_COMMAND_USABLE: usize = 0x1f;
+
+/// `struct SoundCommand` (`sound.h`): queued BGM command and its path.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SoundCommand {
+    pub r#type: i32,
+    pub arg: i32,
+    pub stage: i32,
+    pub path: [u8; 0x100],
+}
+
+impl Default for SoundCommand {
+    fn default() -> Self {
+        Self {
+            r#type: 0,
+            arg: 0,
+            stage: 0,
+            path: [0; 0x100],
+        }
+    }
+}
 
 pub struct SoundPlayer {
     pub tracks: Vec<ThBgmFormat>,
@@ -233,6 +258,8 @@ pub struct SoundPlayer {
     midi_last_tick: Option<Instant>,
     /// `SoundPlayer::soundQueue[5]`: one deduplicated batch of SFX per frame.
     sfx_queue: std::cell::RefCell<[Option<usize>; SFX_QUEUE_CAPACITY]>,
+    /// `SoundPlayer::commands[0x20]`: queued BGM/stream commands.
+    pub commands: [SoundCommand; SOUND_COMMAND_COUNT],
 }
 
 impl Default for SoundPlayer {
@@ -254,6 +281,7 @@ impl SoundPlayer {
             midi_output: MidiOutput::new(),
             midi_last_tick: None,
             sfx_queue: std::cell::RefCell::new([None; SFX_QUEUE_CAPACITY]),
+            commands: [SoundCommand::default(); SOUND_COMMAND_COUNT],
         }
     }
 
@@ -469,11 +497,59 @@ impl SoundPlayer {
         self.play_sfx(idx);
     }
 
-    /// `SoundPlayer::PlayQueuedSounds`: flushes the sound-effect queue and
-    /// returns the first command type (0 when no SoundCommand is pending).
-    pub fn play_queued_sounds(&self) -> i32 {
+    /// `SoundPlayer::QueueSoundCommand` (`sound.cpp`): stores a command in
+    /// the first empty slot among the first 31 entries.
+    pub fn queue_sound_command(&mut self, command_type: i32, arg: i32, path: &str) {
+        for command in self.commands.iter_mut().take(SOUND_COMMAND_USABLE) {
+            if command.r#type != 0 {
+                continue;
+            }
+            command.r#type = command_type;
+            command.arg = arg;
+            command.stage = 0;
+            command.path.fill(0);
+            let bytes = path.as_bytes();
+            let len = bytes.len().min(command.path.len() - 1);
+            command.path[..len].copy_from_slice(&bytes[..len]);
+            break;
+        }
+    }
+
+    fn consume_first_command(&mut self) {
+        for i in 0..SOUND_COMMAND_COUNT - 1 {
+            self.commands[i] = self.commands[i + 1];
+        }
+        self.commands[SOUND_COMMAND_COUNT - 1] = SoundCommand::default();
+    }
+
+    /// `SoundPlayer::PlayQueuedSounds`: flushes the sound-effect queue,
+    /// advances simple fade/pause/resume BGM commands, and returns the first
+    /// pending command type (0 when idle).
+    pub fn play_queued_sounds(&mut self) -> i32 {
         self.process_sfx_queue();
-        0
+        let first_type = self.commands[0].r#type;
+        match first_type {
+            0 => 0,
+            5 => {
+                self.fade_out_bgm(self.commands[0].arg as f32);
+                self.consume_first_command();
+                5
+            }
+            6 => {
+                self.pause_bgm();
+                self.consume_first_command();
+                6
+            }
+            7 => {
+                self.unpause_bgm();
+                self.consume_first_command();
+                7
+            }
+            other => {
+                self.commands[0].stage += 1;
+                other
+            }
+        }
     }
 
     /// `SoundPlayer::PlaySoundByIdx` (`SoundPlayer.cpp:602-627`): queues one
@@ -658,5 +734,24 @@ mod tests {
             unk_6: 0,
         };
         assert_eq!((info.buffer, info.volume), (0, -2000));
+    }
+
+    #[test]
+    fn sound_command_queue_matches_sound_cpp() {
+        let mut snd = SoundPlayer::new();
+        snd.queue_sound_command(5, 2, "data/test");
+        assert_eq!(snd.commands[0].r#type, 5);
+        assert_eq!(snd.commands[0].arg, 2);
+        assert_eq!(snd.commands[0].stage, 0);
+        assert_eq!(&snd.commands[0].path[..9], b"data/test");
+        assert_eq!(snd.play_queued_sounds(), 5);
+        assert_eq!(snd.commands[0].r#type, 0);
+        // Fill the 31 usable slots; the 32nd is never written.
+        for i in 0..SOUND_COMMAND_USABLE as i32 {
+            snd.queue_sound_command(1, i, "");
+        }
+        snd.queue_sound_command(2, 99, "");
+        assert_eq!(snd.commands[SOUND_COMMAND_USABLE].r#type, 0);
+        assert_eq!(snd.commands[SOUND_COMMAND_USABLE - 1].arg, 30);
     }
 }

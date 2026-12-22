@@ -163,7 +163,7 @@ them.
 | All required scenarios | 36 | 36 | 100.00% |
 | Engineering guardrails | 3 | 3 | 100.00% |
 
-Detected Rust `#[test]` functions: 393.
+Detected Rust `#[test]` functions: 394.
 
 ### Engineering guardrails
 
