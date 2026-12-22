@@ -84,7 +84,6 @@ required runtime scenario rows and repository guardrails.
 
 - [Cirno-Labs/th07](https://github.com/Cirno-Labs/th07) for the matching C++ decompilation (GPL-3.0-only).
 - [some100/th07](https://github.com/some100/th07) for the earlier decompilation used by the original port.
-- [GensokyoClub/th06](https://github.com/GensokyoClub/th06) for the decompilation foundation and Rust architecture.
 - Team Shanghai Alice (ZUN) for *東方妖々夢　～ Perfect Cherry Blossom.*
 
 ## Contributing

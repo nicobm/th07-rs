@@ -26,7 +26,7 @@ const STAFF_CREDITS: &[&str] = &[
     "TH07-RS (WAYLAND / VULKAN / OXISOUND)",
     "",
     "THANK YOU FOR PLAYING!",
-    "SPRING HAS FINALLY ARRIVED IN GENSOKYO.",
+    "SPRING HAS FINALLY ARRIVED.",
 ];
 
 pub struct EndingScreen {
