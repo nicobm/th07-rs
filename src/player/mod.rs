@@ -46,6 +46,8 @@ pub enum BorderState {
 pub struct Player {
     pub x: f32,
     pub y: f32,
+    /// `Player::pos.z` (0.49 normally, 0.2 after the death respawn reset).
+    pub z: f32,
     pub focused: bool,
     pub move_dir: i8,
     pub anim_tick: i32,
@@ -193,6 +195,7 @@ impl Player {
         Self {
             x,
             y,
+            z: 0.49,
             focused: false,
             move_dir: 0,
             anim_tick: 0,
@@ -264,6 +267,7 @@ impl Player {
         // re-centers it at `(384/2, 448-64)` in playfield-local coordinates.
         self.x = PLAYFIELD_X + PLAYFIELD_W * 0.5;
         self.y = PLAYFIELD_Y + PLAYFIELD_H - 64.0;
+        self.z = 0.49;
         self.focused = false;
         self.move_dir = 0;
         self.anim_tick = 0;
@@ -793,6 +797,7 @@ impl Player {
                 self.player_state = PlayerState::Spawning;
                 self.x = PLAYFIELD_X + PLAYFIELD_W * 0.5;
                 self.y = PLAYFIELD_Y + PLAYFIELD_H - 64.0;
+                self.z = 0.2;
                 self.invuln_timer = 0;
                 self.player_vm.scale = [3.0, 3.0];
                 self.set_player_anim_script(0);
@@ -1585,6 +1590,7 @@ mod tests {
         p.player_state = PlayerState::Alive;
         p.invuln_timer = 0;
         p.respawn_timer = 15;
+        assert_eq!(p.z, 0.49, "AddedCallback starts the player at z=0.49");
         p.die();
         assert_eq!(p.player_state, PlayerState::Dead);
         assert!(p.pending_death_fx);
@@ -1612,6 +1618,7 @@ mod tests {
             guard += 1;
         }
         assert_eq!(p.player_state, PlayerState::Spawning);
+        assert_eq!(p.z, 0.2, "UpdateDeath respawn reset sets z=0.2");
         assert_eq!(st.lives, 1);
         assert_eq!(st.bombs, p.sht_header.as_ref().map_or(0, |h| h.initial_bombs.round() as i32));
 

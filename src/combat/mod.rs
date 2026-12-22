@@ -269,8 +269,14 @@ struct EclVarsView {
     vars_f3: [f32; 4],
     x: f32,
     y: f32,
+    z: f32,
     angle: f32,
+    angular_vel: f32,
     speed: f32,
+    accel: f32,
+    orbit_radius: f32,
+    orbit_angle: f32,
+    orbit_angle_vel: f32,
     timer: i32,
     hp: i32,
     boss_id: i32,
@@ -299,8 +305,14 @@ impl EclVarsView {
             vars_f3: e.vars_f3,
             x: e.x,
             y: e.y,
+            z: e.z,
             angle: e.angle,
+            angular_vel: e.angular_vel,
             speed: e.speed,
+            accel: e.accel,
+            orbit_radius: e.orbit_radius,
+            orbit_angle: e.orbit_angle,
+            orbit_angle_vel: e.orbit_angle_vel,
             timer: e.timer,
             hp: e.hp,
             boss_id: e.boss_id,
@@ -325,6 +337,7 @@ impl EclVarsView {
         rng: &mut Rng,
         player_x: f32,
         player_y: f32,
+        player_z: f32,
     ) -> i32 {
         match var_id {
             10000..=10003 => self.vars_i[(var_id - 10000) as usize],
@@ -339,21 +352,25 @@ impl EclVarsView {
             10017 => state.rank,
             10018 => (self.x - PLAYFIELD_X) as i32,
             10019 => (self.y - PLAYFIELD_Y) as i32,
-            10020 => 0,
+            10020 => self.z as i32,
             10021 => (player_x - PLAYFIELD_X) as i32,
             10022 => (player_y - PLAYFIELD_Y) as i32,
-            10023 => 0,
+            10023 => player_z as i32,
             10024 => (player_y - self.y).atan2(player_x - self.x) as i32,
             10025 => self.timer,
             10026 => ((player_x - self.x).powi(2) + (player_y - self.y).powi(2)).sqrt() as i32,
             10027 => self.hp,
             10028 => state.shot_type as i32,
             10045 => self.angle as i32,
+            10046 => self.angular_vel as i32,
             10047 => self.speed as i32,
+            10048 => self.accel as i32,
+            10049 => self.orbit_radius as i32,
             10050 => (self.move_interp_start_pos[0] - PLAYFIELD_X) as i32,
             10051 => (self.move_interp_start_pos[1] - PLAYFIELD_Y) as i32,
             10052 => self.move_interp_start_pos[2] as i32,
-            10053 => self.angle as i32,
+            10053 => self.orbit_angle as i32,
+            10054 => self.orbit_angle_vel as i32,
             10055 => rng.get_random_u32() as i32,
             10056 => {
                 let range = self.vars_i3[0].max(0) as u32;
@@ -381,7 +398,15 @@ impl EclVarsView {
     }
 
     /// `EclManager::GetFloatVarValue` for the snapshotted enemy.
-    fn float_var(&self, var_id: i32, state: &GameState, player_x: f32, player_y: f32, rng: &mut Rng) -> f32 {
+    fn float_var(
+        &self,
+        var_id: i32,
+        state: &GameState,
+        player_x: f32,
+        player_y: f32,
+        player_z: f32,
+        rng: &mut Rng,
+    ) -> f32 {
         match var_id {
             10000..=10003 => self.vars_i[(var_id - 10000) as usize] as f32,
             10012..=10015 => self.vars_i[(var_id - 10012 + 4) as usize] as f32,
@@ -395,20 +420,25 @@ impl EclVarsView {
             10017 => state.rank as f32,
             10018 => self.x - PLAYFIELD_X,
             10019 => self.y - PLAYFIELD_Y,
-            10020 => 0.0,
+            10020 => self.z,
             10021 => player_x - PLAYFIELD_X,
             10022 => player_y - PLAYFIELD_Y,
-            10023 => 0.0,
+            10023 => player_z,
             10024 => (player_y - self.y).atan2(player_x - self.x),
             10025 => self.timer as f32,
             10026 => ((player_x - self.x).powi(2) + (player_y - self.y).powi(2)).sqrt(),
             10027 => self.hp as f32,
             10028 => state.shot_type as i32 as f32,
             10045 => self.angle,
+            10046 => self.angular_vel,
             10047 => self.speed,
+            10048 => self.accel,
+            10049 => self.orbit_radius,
             10050 => self.move_interp_start_pos[0] - PLAYFIELD_X,
             10051 => self.move_interp_start_pos[1] - PLAYFIELD_Y,
             10052 => self.move_interp_start_pos[2],
+            10053 => self.orbit_angle,
+            10054 => self.orbit_angle_vel,
             10057 => self.move_interp[0] - PLAYFIELD_X,
             10058 => self.move_interp[1] - PLAYFIELD_Y,
             10059 => self.move_interp[2],
@@ -687,8 +717,12 @@ impl EnemyHistory {
 pub struct Enemy {
     pub x: f32,
     pub y: f32,
+    /// `Enemy::pos.z` (playfield-local Z, matching C++ `pos.z`).
+    pub z: f32,
     pub vx: f32,
     pub vy: f32,
+    /// `Enemy::velocity.z`.
+    pub vz: f32,
     pub speed: f32,
     pub angle: f32,
     pub angular_vel: f32,
@@ -712,7 +746,7 @@ pub struct Enemy {
     pub lower_move_limit: [f32; 2],
     pub upper_move_limit: [f32; 2],
     /// `Enemy::shootOffset` (`ECL_SET_SHOOT_OFFSET`, 78).
-    pub shoot_offset: [f32; 2],
+    pub shoot_offset: [f32; 3],
     /// `Enemy::disableBullets` (`ECL_DISABLE_BULLETS` / `ECL_ENABLE_BULLETS`).
     pub bullets_disabled: bool,
     /// `Enemy::bulletRankSpeed{Low,High}` (`ECL_SET_BULLET_RANK_PARAMS`, 131).
@@ -957,7 +991,7 @@ pub enum BossHealthOp {
 
 /// Deferred `ECL_SPAWN_ENEMY_*` (92/93) spawn: sub id, screen position,
 /// life, item drop, score, and the parent context's `eclContextArgs` copy.
-type PendingEnemySpawn = (usize, f32, f32, i32, i32, u64, Option<EclArgsSnapshot>);
+type PendingEnemySpawn = (usize, f32, f32, f32, i32, i32, u64, Option<EclArgsSnapshot>);
 
 #[derive(Clone, Debug, Default)]
 struct SpellcardEndInfo {
@@ -1294,8 +1328,10 @@ impl CombatWorld {
         Enemy {
             x: screen_x,
             y: screen_y,
+            z: 0.0,
             vx: 0.0,
             vy: 0.0,
+            vz: 0.0,
             speed: 0.0,
             angle: 0.0,
             angular_vel: 0.0,
@@ -1313,7 +1349,7 @@ impl CombatWorld {
             has_move_bounds: false,
             lower_move_limit: [0.0, 0.0],
             upper_move_limit: [0.0, 0.0],
-            shoot_offset: [0.0, 0.0],
+            shoot_offset: [0.0, 0.0, 0.0],
             bullets_disabled: false,
             // `EnemyManager::Initialize` template defaults.
             bullet_rank_speed: [-0.15, 0.15],
@@ -1881,10 +1917,10 @@ impl CombatWorld {
                         let sub_id = ins.arg0.max(0) as usize;
                         let mut ex = ins.arg_f32(0);
                         let mut ey = ins.arg_f32(1);
+                        let mut ez = ins.arg_f32(2);
                         // Opcodes 4..7 randomize off-screen sentinel coordinates
                         // within `playerMovementAreaSize` (368x416) in local
-                        // playfield space; z is randomized too (consuming RNG)
-                        // even though this port does not store enemy z.
+                        // playfield space; z is randomized in [0, 800) too.
                         if ins.opcode >= 4 {
                             if ex <= -990.0 {
                                 ex = self.rng.get_random_f32_in_range(368.0);
@@ -1892,8 +1928,8 @@ impl CombatWorld {
                             if ey <= -990.0 {
                                 ey = self.rng.get_random_f32_in_range(416.0);
                             }
-                            if ins.arg_f32(2) <= -990.0 {
-                                let _z = self.rng.get_random_f32_in_range(800.0);
+                            if ez <= -990.0 {
+                                ez = self.rng.get_random_f32_in_range(800.0);
                             }
                         }
                         // `EnemyManager::SpawnEnemy`: negative life/score keep
@@ -1920,6 +1956,7 @@ impl CombatWorld {
                             item_drop,
                             score,
                         );
+                        enemy.z = ez;
                         enemy.mirror = matches!(ins.opcode, 2 | 3 | 6 | 7);
                         enemy.ecl_globals = self.ecl_globals.clone();
                         self.enemies.push(enemy);
@@ -2032,6 +2069,7 @@ impl CombatWorld {
         rng: &mut Rng,
         player_x: f32,
         player_y: f32,
+        player_z: f32,
     ) -> i32 {
         match var_id {
             10000..=10003 => e.vars_i[(var_id - 10000) as usize],
@@ -2052,10 +2090,10 @@ impl CombatWorld {
             10017 => state.rank,
             10018 => (e.x - PLAYFIELD_X) as i32,
             10019 => (e.y - PLAYFIELD_Y) as i32,
-            10020 => 0,
+            10020 => e.z as i32,
             10021 => (player_x - PLAYFIELD_X) as i32,
             10022 => (player_y - PLAYFIELD_Y) as i32,
-            10023 => 0,
+            10023 => player_z as i32,
             10024 => (player_y - e.y).atan2(player_x - e.x) as i32,
             10025 => e.timer,
             10026 => ((player_x - e.x).powi(2) + (player_y - e.y).powi(2)).sqrt() as i32,
@@ -2105,6 +2143,7 @@ impl CombatWorld {
         state: &GameState,
         player_x: f32,
         player_y: f32,
+        player_z: f32,
         rng: &mut Rng,
     ) -> f32 {
         match var_id {
@@ -2127,10 +2166,10 @@ impl CombatWorld {
             10017 => state.rank as f32,
             10018 => e.x - PLAYFIELD_X,
             10019 => e.y - PLAYFIELD_Y,
-            10020 => 0.0,
+            10020 => e.z,
             10021 => player_x - PLAYFIELD_X,
             10022 => player_y - PLAYFIELD_Y,
-            10023 => 0.0,
+            10023 => player_z,
             10024 => (player_y - e.y).atan2(player_x - e.x),
             10025 => e.timer as f32,
             10026 => ((player_x - e.x).powi(2) + (player_y - e.y).powi(2)).sqrt(),
@@ -2193,12 +2232,13 @@ impl CombatWorld {
         rng: &mut Rng,
         player_x: f32,
         player_y: f32,
+        player_z: f32,
     ) -> i32 {
         let raw = ins.arg_i32(idx);
         if (ins.param_mask & (1 << bit)) == 0 {
             raw
         } else {
-            Self::ecl_int_var(e, raw, state, rng, player_x, player_y)
+            Self::ecl_int_var(e, raw, state, rng, player_x, player_y, player_z)
         }
     }
 
@@ -2212,6 +2252,7 @@ impl CombatWorld {
         state: &GameState,
         player_x: f32,
         player_y: f32,
+        player_z: f32,
         rng: &mut Rng,
     ) -> f32 {
         if (ins.param_mask & (1 << bit)) == 0 {
@@ -2223,6 +2264,7 @@ impl CombatWorld {
                 state,
                 player_x,
                 player_y,
+                player_z,
                 rng,
             )
         }
@@ -2250,8 +2292,8 @@ impl CombatWorld {
             .map_or_else(|| bullet_type_layout(bullet_type).2, |sp| sp.height)
     }
 
-    /// Bullet hitbox radius from the `grazeSize` table in `BulletManager.cpp`
-    /// (this port uses a circle instead of the original rotated rectangle).
+    /// Bullet graze/hitbox full side length from the `grazeSize` table in
+    /// `BulletManager.cpp` (`x`/`y` are equal square sizes).
     fn bullet_graze_radius(
         mgr: Option<&AnmManager>,
         type_idx: i32,
@@ -2279,6 +2321,7 @@ impl CombatWorld {
         rng: &mut Rng,
         out: &mut EclStepOutputs,
         framerate_mul: f32,
+        player_z: f32,
     ) {
         // `if (enemy->life <= 0) break;`
         if e.hp <= 0 {
@@ -2294,20 +2337,20 @@ impl CombatWorld {
         let bullet_type = if (ins.param_mask & 1) == 0 {
             type_raw
         } else {
-            Self::ecl_int_var(e, type_raw, state, rng, player_x, player_y)
+            Self::ecl_int_var(e, type_raw, state, rng, player_x, player_y, player_z)
         };
         let sprite_offset = if (ins.param_mask & 2) == 0 {
             offset_raw
         } else {
-            Self::ecl_int_var(e, offset_raw, state, rng, player_x, player_y)
+            Self::ecl_int_var(e, offset_raw, state, rng, player_x, player_y, player_z)
         };
 
-        let mut count1 = Self::masked_int(e, ins, 1, 2, state, rng, player_x, player_y);
-        let mut count2 = Self::masked_int(e, ins, 2, 3, state, rng, player_x, player_y);
-        let mut speed1 = Self::masked_float(e, ins, 3, 4, state, player_x, player_y, rng);
-        let mut speed2 = Self::masked_float(e, ins, 4, 5, state, player_x, player_y, rng);
-        let angle1 = Self::masked_float(e, ins, 5, 6, state, player_x, player_y, rng);
-        let angle2 = Self::masked_float(e, ins, 6, 7, state, player_x, player_y, rng);
+        let mut count1 = Self::masked_int(e, ins, 1, 2, state, rng, player_x, player_y, player_z);
+        let mut count2 = Self::masked_int(e, ins, 2, 3, state, rng, player_x, player_y, player_z);
+        let mut speed1 = Self::masked_float(e, ins, 3, 4, state, player_x, player_y, player_z, rng);
+        let mut speed2 = Self::masked_float(e, ins, 4, 5, state, player_x, player_y, player_z, rng);
+        let angle1 = Self::masked_float(e, ins, 5, 6, state, player_x, player_y, player_z, rng);
+        let angle2 = Self::masked_float(e, ins, 6, 7, state, player_x, player_y, player_z, rng);
         let flags = ins.arg_i32(7) as u32;
 
         // `if (!g_EnemyManager.spellcardInfo.isActive)`.
@@ -3074,7 +3117,7 @@ impl CombatWorld {
 
     /// `EclManager::MathLerp` / `MathCubicInterp` for one active `EclInterp`.
     fn update_interps(e: &mut Enemy) {
-        let old = [e.x, e.y];
+        let old = [e.x, e.y, e.z];
         let mut pos_modified = false;
 
         for i in 0..e.interps.len() {
@@ -3119,9 +3162,11 @@ impl CombatWorld {
         if pos_modified {
             e.vx = e.x - old[0];
             e.vy = e.y - old[1];
+            e.vz = e.z - old[2];
             e.angle = e.vy.atan2(e.vx);
             e.x = old[0];
             e.y = old[1];
+            e.z = old[2];
         }
     }
 
@@ -3144,6 +3189,7 @@ impl CombatWorld {
             10072..=10073 => e.vars_f2[(var_id - 10072) as usize] = val,
             10018 => e.x = PLAYFIELD_X + val,
             10019 => e.y = PLAYFIELD_Y + val,
+            10020 => e.z = val,
             10045 => e.angle = val,
             10046 => e.angular_vel = val,
             10047 => e.speed = val,
@@ -3389,15 +3435,17 @@ impl CombatWorld {
                 // ExInsSetPosToBoss: copy the boss position/velocity/angle.
                 let boss_idx = self.nth_boss_index(args[1].max(0) as usize);
                 if let Some(boss_idx) = boss_idx {
-                    let (bx, by, bvx, bvy, bang) = {
+                    let (bx, by, bz, bvx, bvy, bvz, bang) = {
                         let b = &self.enemies[boss_idx];
-                        (b.x, b.y, b.vx, b.vy, b.angle)
+                        (b.x, b.y, b.z, b.vx, b.vy, b.vz, b.angle)
                     };
                     let e = &mut self.enemies[enemy_idx];
                     e.x = bx;
                     e.y = by;
+                    e.z = bz;
                     e.vx = bvx;
                     e.vy = bvy;
+                    e.vz = bvz;
                     e.angle = bang;
                     e.disable_movement = true;
                 }
@@ -3409,12 +3457,12 @@ impl CombatWorld {
             5 => {
                 // ExInsCopyMainBossMovement: adopt the main boss movement.
                 if let Some(boss_idx) = self.nth_boss_index(0) {
-                    let (bx, by, radius, angle_vel) = {
+                    let (bx, by, bz, radius, angle_vel) = {
                         let b = &self.enemies[boss_idx];
-                        (b.x, b.y, b.orbit_radius, b.orbit_angle_vel)
+                        (b.x, b.y, b.z, b.orbit_radius, b.orbit_angle_vel)
                     };
                     let e = &mut self.enemies[enemy_idx];
-                    e.move_interp_start_pos = [bx, by, 0.0];
+                    e.move_interp_start_pos = [bx, by, bz];
                     e.orbit_radius = radius;
                     e.orbit_angle_vel = angle_vel;
                 }
@@ -4164,6 +4212,7 @@ impl CombatWorld {
                 -2,
                 10,
             );
+            child.z = 0.1;
             child.vars_i = vars_i;
             child.vars_f = child_f;
             child.vars_i3 = vars_i3;
@@ -4406,7 +4455,7 @@ impl CombatWorld {
         if e.effects_num == 0 {
             return;
         }
-        let pos = [e.x - PLAYFIELD_X, e.y - PLAYFIELD_Y, 0.0];
+        let pos = [e.x - PLAYFIELD_X, e.y - PLAYFIELD_Y, e.z];
         let visible = !e.has_no_collision;
         if let Ok(mut fx) = crate::effect::global_effects().lock() {
             for i in 0..e.effects_num {
@@ -4515,6 +4564,7 @@ impl CombatWorld {
         boss_views: &[Option<EclVarsView>],
         bomb_in_use: bool,
         framerate_mul: f32,
+        player_z: f32,
     ) {
         // `currentContext.func` (`ECL_SET_EX_INS`) runs once per frame for as
         // long as it is registered.
@@ -4718,7 +4768,7 @@ impl CombatWorld {
                 if (ins.param_mask & (1 << idx)) == 0 {
                     return raw;
                 }
-                Self::ecl_int_var(enemy, raw, state, rng, player_x, player_y)
+                Self::ecl_int_var(enemy, raw, state, rng, player_x, player_y, player_z)
             };
             // `EclManager.cpp:328`: float variable IDs are encoded as `f32` (e.g. `10004.0f`).
             let float_var_id = |idx: usize| -> i32 { Self::float_var_id_at(ins, idx) };
@@ -4726,7 +4776,7 @@ impl CombatWorld {
                 if (ins.param_mask & (1 << idx)) == 0 {
                     return ins.arg_f32(idx);
                 }
-                Self::ecl_float_var(enemy, float_var_id(idx), state, player_x, player_y, rng)
+                Self::ecl_float_var(enemy, float_var_id(idx), state, player_x, player_y, player_z, rng)
             };
 
             let cur_off = ins.byte_offset;
@@ -4842,7 +4892,7 @@ impl CombatWorld {
                             var
                         } else {
                             boss.map_or(0, |b| {
-                                b.int_var(var, state, rng, player_x, player_y)
+                                b.int_var(var, state, rng, player_x, player_y, player_z)
                             })
                         };
                         Self::set_int_var(e, target, value);
@@ -4852,7 +4902,7 @@ impl CombatWorld {
                             ins.arg_f32(1)
                         } else {
                             boss.map_or(0.0, |b| {
-                                b.float_var(var, state, player_x, player_y, rng)
+                                b.float_var(var, state, player_x, player_y, player_z, rng)
                             })
                         };
                         Self::set_float_var(e, float_var_id(0), value);
@@ -4999,12 +5049,14 @@ impl CombatWorld {
                     // ECL_SET_POS (+ `ClampPos()`)
                     e.x = PLAYFIELD_X + resolve_f(e, 0, rng);
                     e.y = PLAYFIELD_Y + resolve_f(e, 1, rng);
+                    e.z = resolve_f(e, 2, rng);
                     Self::clamp_pos(e);
                 }
                 47 => {
                     // ECL_SET_AXIS_SPEED → `ENEMY_MOVE_AXIS`
                     e.vx = resolve_f(e, 0, rng);
                     e.vy = resolve_f(e, 1, rng);
+                    e.vz = resolve_f(e, 2, rng);
                     e.angle = e.vy.atan2(e.vx);
                     e.move_mode = MoveMode::Axis;
                 }
@@ -5053,6 +5105,7 @@ impl CombatWorld {
                         e.speed = speed;
                         e.vx = e.angle.cos() * e.speed;
                         e.vy = e.angle.sin() * e.speed;
+                        e.vz = 0.0;
                         e.move_interp_timer = dur;
                         e.move_interp_start_time = dur;
                         e.move_mode = MoveMode::Polar;
@@ -5060,7 +5113,7 @@ impl CombatWorld {
                         let dx = angle.cos() * speed * dur as f32;
                         let dy = angle.sin() * speed * dur as f32;
                         e.move_interp = [if e.mirror { -dx } else { dx }, dy, 0.0];
-                        e.move_interp_start_pos = [e.x, e.y, 0.0];
+                        e.move_interp_start_pos = [e.x, e.y, e.z];
                         e.move_interp_timer = dur;
                         e.move_interp_start_time = dur;
                         e.interp_easing = easing.rem_euclid(8) as u8;
@@ -5074,15 +5127,17 @@ impl CombatWorld {
                     let easing = resolve_i(e, 1, rng);
                     let tx = PLAYFIELD_X + resolve_f(e, 2, rng);
                     let ty = PLAYFIELD_Y + resolve_f(e, 3, rng);
+                    let tz = resolve_f(e, 4, rng);
                     let dx = tx - e.x;
-                    e.move_interp = [if e.mirror { -dx } else { dx }, ty - e.y, 0.0];
-                    e.move_interp_start_pos = [e.x, e.y, 0.0];
+                    e.move_interp = [if e.mirror { -dx } else { dx }, ty - e.y, tz - e.z];
+                    e.move_interp_start_pos = [e.x, e.y, e.z];
                     e.move_interp_timer = dur;
                     e.move_interp_start_time = dur;
                     e.interp_easing = easing.rem_euclid(8) as u8;
                     e.move_mode = MoveMode::Interp;
                     e.vx = 0.0;
                     e.vy = 0.0;
+                    e.vz = 0.0;
                 }
                 27 => {
                     // ECL_INIT_INTERP: arg0 = target var, arg1 = duration,
@@ -5162,7 +5217,7 @@ impl CombatWorld {
                     e.move_interp_start_pos = [
                         PLAYFIELD_X + resolve_f(e, 1, rng),
                         PLAYFIELD_Y + resolve_f(e, 2, rng),
-                        0.0,
+                        resolve_f(e, 3, rng),
                     ];
                     e.orbit_angle = resolve_f(e, 4, rng);
                     e.orbit_angle_vel = resolve_f(e, 5, rng);
@@ -5216,6 +5271,7 @@ impl CombatWorld {
                 64..=72 => {
                     Self::spawn_bullet_pattern(
                         e, ins, mgr, player_x, player_y, state, rng, out, framerate_mul,
+                        player_z,
                     );
                 }
                 75 => e.bullets_disabled = true,
@@ -5250,6 +5306,7 @@ impl CombatWorld {
                     e.shoot_offset = [
                         resolve_f(e, 0, rng),
                         resolve_f(e, 1, rng),
+                        resolve_f(e, 2, rng),
                     ];
                 }
                 79 => {
@@ -5308,21 +5365,21 @@ impl CombatWorld {
                     let sprite = if (ins.param_mask & 1) == 0 {
                         sprite_raw
                     } else {
-                        Self::ecl_int_var(e, sprite_raw, state, rng, player_x, player_y)
+                        Self::ecl_int_var(e, sprite_raw, state, rng, player_x, player_y, player_z)
                     };
                     let sprite_offset = if (ins.param_mask & 2) == 0 {
                         offset_raw
                     } else {
-                        Self::ecl_int_var(e, offset_raw, state, rng, player_x, player_y)
+                        Self::ecl_int_var(e, offset_raw, state, rng, player_x, player_y, player_z)
                     };
                     let props = LaserProps {
                         sprite,
                         sprite_offset,
-                        angle1: Self::masked_float(e, ins, 1, 2, state, player_x, player_y, rng),
-                        speed1: Self::masked_float(e, ins, 2, 3, state, player_x, player_y, rng),
-                        start_offset: Self::masked_float(e, ins, 3, 4, state, player_x, player_y, rng),
-                        end_offset: Self::masked_float(e, ins, 4, 5, state, player_x, player_y, rng),
-                        start_length: Self::masked_float(e, ins, 5, 6, state, player_x, player_y, rng),
+                        angle1: Self::masked_float(e, ins, 1, 2, state, player_x, player_y, player_z, rng),
+                        speed1: Self::masked_float(e, ins, 2, 3, state, player_x, player_y, player_z, rng),
+                        start_offset: Self::masked_float(e, ins, 3, 4, state, player_x, player_y, player_z, rng),
+                        end_offset: Self::masked_float(e, ins, 4, 5, state, player_x, player_y, player_z, rng),
+                        start_length: Self::masked_float(e, ins, 5, 6, state, player_x, player_y, player_z, rng),
                         width: ins.arg_f32(6),
                         start_time: ins.arg_i32(7),
                         duration: ins.arg_i32(8),
@@ -5498,7 +5555,7 @@ impl CombatWorld {
                     out.clear_bullets = Some(true);
                     // `BeginSpellcard` spawns the spell ring (special effect 25)
                     // whose scale interpolates over the timer threshold.
-                    let pos = [e.x - PLAYFIELD_X, e.y - PLAYFIELD_Y, 0.0];
+                    let pos = [e.x - PLAYFIELD_X, e.y - PLAYFIELD_Y, e.z];
                     let ctx = Self::effect_ctx(player_x, player_y, state);
                     let threshold = e.timer_cb_threshold;
                     if let Ok(mut fx) = crate::effect::global_effects().lock()
@@ -5553,10 +5610,11 @@ impl CombatWorld {
                         let child_sub = resolve_i(e, 0, rng).max(0) as usize;
                         let cx = resolve_f(e, 1, rng);
                         let cy = resolve_f(e, 2, rng);
-                        let (sx, sy) = if ins.id == 92 {
-                            (PLAYFIELD_X + cx, PLAYFIELD_Y + cy)
+                        let cz = resolve_f(e, 3, rng);
+                        let (sx, sy, sz) = if ins.id == 92 {
+                            (PLAYFIELD_X + cx, PLAYFIELD_Y + cy, cz)
                         } else {
-                            (e.x + cx, e.y + cy)
+                            (e.x + cx, e.y + cy, e.z + cz)
                         };
                         let life = resolve_i(e, 4, rng);
                         let drop = (resolve_i(e, 5, rng) as i8) as i32;
@@ -5566,6 +5624,7 @@ impl CombatWorld {
                             child_sub,
                             sx,
                             sy,
+                            sz,
                             if life >= 0 { life } else { 1 },
                             drop,
                             score_value,
@@ -5753,7 +5812,7 @@ impl CombatWorld {
                         resolve_i(e, 0, rng).rem_euclid(28) as usize,
                     );
                     let ctx = Self::effect_ctx(player_x, player_y, state);
-                    let pos = [e.x - PLAYFIELD_X, e.y - PLAYFIELD_Y, 0.0];
+                    let pos = [e.x - PLAYFIELD_X, e.y - PLAYFIELD_Y, e.z];
                     let mut spawned = None;
                     if let Ok(mut fx) = crate::effect::global_effects().lock() {
                         spawned = fx.spawn_effect(13, pos, 1, color, &ctx, mgr);
@@ -5777,7 +5836,7 @@ impl CombatWorld {
                     let count = resolve_i(e, 1, rng);
                     let color = resolve_i(e, 2, rng) as u32;
                     let ctx = Self::effect_ctx(player_x, player_y, state);
-                    let pos = [e.x - PLAYFIELD_X, e.y - PLAYFIELD_Y, 0.0];
+                    let pos = [e.x - PLAYFIELD_X, e.y - PLAYFIELD_Y, e.z];
                     if let Ok(mut fx) = crate::effect::global_effects().lock() {
                         fx.spawn_effect(id, pos, count, color, &ctx, mgr);
                     }
@@ -5794,7 +5853,7 @@ impl CombatWorld {
                         resolve_f(e, 5, rng),
                     ];
                     let ctx = Self::effect_ctx(player_x, player_y, state);
-                    let pos = [e.x - PLAYFIELD_X, e.y - PLAYFIELD_Y, 0.0];
+                    let pos = [e.x - PLAYFIELD_X, e.y - PLAYFIELD_Y, e.z];
                     if let Ok(mut fx) = crate::effect::global_effects().lock() {
                         fx.spawn_effect_ex(id, pos, custom, count, color, &ctx, mgr);
                     }
@@ -6186,6 +6245,7 @@ impl CombatWorld {
                         &boss_views,
                         player.is_bomb_in_use(),
                         enemy_framerate_mul,
+                        player.z,
                     );
                 }
                 if let Some(mgr) = mgr {
@@ -6214,6 +6274,7 @@ impl CombatWorld {
                         e.speed += enemy_framerate_mul * e.accel;
                         e.vx = e.angle.cos() * e.speed;
                         e.vy = e.angle.sin() * e.speed;
+                        e.vz = 0.0;
                         if e.move_interp_start_time > 0 {
                             e.move_interp_timer -= 1;
                             if e.move_interp_timer <= 0 {
@@ -6253,21 +6314,26 @@ impl CombatWorld {
                         let t = Self::anm_ease(e.interp_easing, t);
                         let tx = e.move_interp_start_pos[0] + e.move_interp[0] * t;
                         let ty = e.move_interp_start_pos[1] + e.move_interp[1] * t;
+                        let tz = e.move_interp_start_pos[2] + e.move_interp[2] * t;
                         e.vx = tx - e.x;
                         e.vy = ty - e.y;
+                        e.vz = tz - e.z;
                         e.angle = e.vy.atan2(e.vx);
                         if e.move_interp_timer <= 0 {
                             e.move_mode = MoveMode::Axis;
                             e.x = e.move_interp_start_pos[0] + e.move_interp[0];
                             e.y = e.move_interp_start_pos[1] + e.move_interp[1];
+                            e.z = e.move_interp_start_pos[2] + e.move_interp[2];
                             e.vx = 0.0;
                             e.vy = 0.0;
+                            e.vz = 0.0;
                         }
                     }
                 }
                 Self::update_interps(e);
                 let prev_x = e.x;
                 let prev_y = e.y;
+                let prev_z = e.z;
                 // `EnemyManager.cpp:672-681`: `Enemy::Move`/ClampPos (and the
                 // attached specialEffect movement) are skipped entirely when
                 // `disableMovement` is set by EX 0, while trail history still
@@ -6281,6 +6347,7 @@ impl CombatWorld {
                         e.x += e.vx * enemy_framerate_mul;
                     }
                     e.y += e.vy * enemy_framerate_mul;
+                    e.z += e.vz * enemy_framerate_mul;
                     Self::clamp_pos(e);
                     // `EnemyManager.cpp:677-680`: the spellcard ring follows
                     // the enemy with 1/16 easing unless customSpecialEffectPos
@@ -6288,7 +6355,7 @@ impl CombatWorld {
                     if !e.custom_special_effect_pos
                         && let Some(slot) = e.special_effect
                     {
-                        let target = [e.x - PLAYFIELD_X, e.y - PLAYFIELD_Y, 0.0];
+                        let target = [e.x - PLAYFIELD_X, e.y - PLAYFIELD_Y, e.z];
                         if let Ok(mut fx) = crate::effect::global_effects().lock()
                             && let Some(effect) = fx.effect_mut(slot)
                         {
@@ -6302,15 +6369,15 @@ impl CombatWorld {
                 // (EnemyManager.cpp:672-681 then 1091), so emitters and
                 // `angleVel` see the moved position.
                 Self::update_enemy_effects(e);
-                e.delta_pos = [e.x - prev_x, e.y - prev_y, 0.0];
+                e.delta_pos = [e.x - prev_x, e.y - prev_y, e.z - prev_z];
                 if e.trail_flags != 0 && e.trail_count > 0 {
                     let count = e.trail_count as usize;
                     for j in (1..count).rev() {
                         e.enemy_history[j] = e.enemy_history[j - 1];
                     }
                     e.enemy_history[0] = EnemyHistory {
-                        pos: [e.x - PLAYFIELD_X, e.y - PLAYFIELD_Y, 0.0],
-                        velocity: [e.vx, e.vy, 0.0],
+                        pos: [e.x - PLAYFIELD_X, e.y - PLAYFIELD_Y, e.z],
+                        velocity: [e.vx, e.vy, e.vz],
                         angle: e.angle,
                     };
                 }
@@ -6629,8 +6696,9 @@ impl CombatWorld {
                     }
             }
         }
-        for (sub, sx, sy, life, drop_id, sc, args) in out.new_enemies {
+        for (sub, sx, sy, sz, life, drop_id, sc, args) in out.new_enemies {
             let mut enemy = Self::make_enemy(&self.enm_anm, mgr, sub, sx, sy, life, drop_id, sc);
+            enemy.z = sz;
             enemy.ecl_globals = self.ecl_globals.clone();
             // `EnemyManager::SpawnEnemyEx`: the child starts with a copy of
             // the spawning enemy's `eclContextArgs` (int1/2, float1/2 and the
@@ -6881,7 +6949,7 @@ impl CombatWorld {
                 // `EnemyManager.cpp:956,976`: bossPresent = 0 when a boss dies.
                 boss_removed = true;
             }
-            let pos = [e.x - PLAYFIELD_X, e.y - PLAYFIELD_Y, 0.0];
+            let pos = [e.x - PLAYFIELD_X, e.y - PLAYFIELD_Y, e.z];
             match death_type {
                 3 => {
                     // ENEMY_DEATH_BOSS: consume the killing blow, keep the
@@ -8145,6 +8213,7 @@ mod tests {
             &[],
             false,
         1.0,
+        0.49,
         );
     }
 
@@ -8223,6 +8292,7 @@ mod tests {
             &[],
             false,
         1.0,
+        0.49,
         );
         assert_eq!(
             e.vars_i[0], 7,
@@ -8246,6 +8316,7 @@ mod tests {
             &[],
             false,
         1.0,
+        0.49,
         );
         assert_eq!(e.vars_i[0], 0);
     }
@@ -8389,6 +8460,7 @@ mod tests {
             &[],
             false,
         1.0,
+        0.49,
         );
         out
     }
@@ -8502,7 +8574,7 @@ mod tests {
         let mut e = enemy_running(0);
         e.x = 100.0;
         e.y = 100.0;
-        e.shoot_offset = [10.0, -5.0];
+        e.shoot_offset = [10.0, -5.0, 2.5];
         let mut state = GameState::default();
         let out = run_pattern(
             &e,
@@ -8710,8 +8782,10 @@ mod tests {
         boss.boss_id = 0;
         boss.x = PLAYFIELD_X + 250.0;
         boss.y = PLAYFIELD_Y + 40.0;
+        boss.z = 123.5;
         boss.vx = 1.5;
         boss.vy = -0.5;
+        boss.vz = 0.25;
         boss.angle = 2.0;
         world.enemies.push(caster);
         world.enemies.push(boss);
@@ -8722,10 +8796,13 @@ mod tests {
 
         let boss_x = world.enemies[1].x;
         let boss_y = world.enemies[1].y;
+        let boss_z = world.enemies[1].z;
         assert!((world.enemies[0].x - boss_x).abs() < 1e-3, "copies boss x");
         assert!((world.enemies[0].y - boss_y).abs() < 1e-3, "copies boss y");
+        assert!((world.enemies[0].z - boss_z).abs() < 1e-3, "copies boss z");
         assert_eq!(world.enemies[0].vx, 1.5);
         assert_eq!(world.enemies[0].vy, -0.5);
+        assert_eq!(world.enemies[0].vz, 0.25);
         assert_eq!(world.enemies[0].angle, 2.0);
         assert!(world.enemies[0].disable_movement);
         let frozen = (world.enemies[0].x, world.enemies[0].y);
@@ -8757,6 +8834,130 @@ mod tests {
         world.update(&mut player, &mut state, false, false);
         assert_eq!(world.enemies[0].x, world.enemies[2].x);
         assert_ne!(world.enemies[0].x, world.enemies[1].x);
+    }
+
+    #[test]
+    fn enemy_z_variables_initial_spawn_and_axis_movement_match_cpp() {
+        let mut e = enemy_running(0);
+        e.z = 12.5;
+        let state = GameState::default();
+        let mut rng = Rng::new(1);
+        assert_eq!(
+            CombatWorld::ecl_float_var(&e, 10020, &state, 0.0, 0.0, 0.49, &mut rng),
+            12.5
+        );
+        assert_eq!(
+            CombatWorld::ecl_int_var(&e, 10020, &state, &mut rng, 0.0, 0.0, 0.49),
+            12
+        );
+        assert_eq!(
+            CombatWorld::ecl_float_var(&e, 10023, &state, 0.0, 0.0, 0.49, &mut rng),
+            0.49
+        );
+        assert_eq!(
+            CombatWorld::ecl_float_var(&e, 10023, &state, 0.0, 0.0, 0.2, &mut rng),
+            0.2
+        );
+        CombatWorld::set_float_var(&mut e, 10020, 7.25);
+        assert_eq!(e.z, 7.25);
+        assert_eq!(
+            CombatWorld::ecl_int_var(&e, 10023, &state, &mut rng, 0.0, 0.0, 0.2),
+            0
+        );
+
+        // ECL_SET_POS (46) stores z and ECL_SET_AXIS_SPEED (47) stores velocity.z;
+        // Enemy::Move then integrates z with the framerate multiplier and
+        // deltaPos carries the z delta.
+        let world_ins = vec![
+            ins(
+                46,
+                0,
+                0,
+                &[
+                    100.0f32.to_bits() as i32,
+                    50.0f32.to_bits() as i32,
+                    300.0f32.to_bits() as i32,
+                ],
+            ),
+            ins(
+                47,
+                0,
+                0,
+                &[
+                    2.0f32.to_bits() as i32,
+                    3.0f32.to_bits() as i32,
+                    4.0f32.to_bits() as i32,
+                ],
+            ),
+        ];
+        let mut world = world_with_sub(world_ins);
+        let e = enemy_running(0);
+        world.enemies.push(e);
+        let mut player = Player::new(ShotType::ReimuA);
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+        let e = &world.enemies[0];
+        assert!((e.x - (PLAYFIELD_X + 102.0)).abs() < 1e-3);
+        assert!((e.y - (PLAYFIELD_Y + 53.0)).abs() < 1e-3);
+        assert!((e.z - 304.0).abs() < 1e-3);
+        assert!((e.vz - 4.0).abs() < 1e-6);
+        assert!((e.delta_pos[2] - 4.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn ecl_boss_variable_snapshot_matches_engine_fields() {
+        let mut boss = enemy_running(0);
+        boss.is_boss = true;
+        boss.boss_id = 2;
+        boss.z = 33.5;
+        boss.angular_vel = 1.25;
+        boss.accel = 0.75;
+        boss.orbit_radius = 48.0;
+        boss.orbit_angle = 0.5;
+        boss.orbit_angle_vel = -0.25;
+        let view = EclVarsView::of(&boss);
+        let state = GameState::default();
+        let mut rng = Rng::new(1);
+        assert_eq!(view.int_var(10020, &state, &mut rng, 0.0, 0.0, 0.49), 33);
+        assert_eq!(view.int_var(10053, &state, &mut rng, 0.0, 0.0, 0.49), 0);
+        assert_eq!(view.int_var(10046, &state, &mut rng, 0.0, 0.0, 0.49), 1);
+        assert_eq!(view.int_var(10048, &state, &mut rng, 0.0, 0.0, 0.49), 0);
+        assert_eq!(view.int_var(10049, &state, &mut rng, 0.0, 0.0, 0.49), 48);
+        assert_eq!(view.int_var(10054, &state, &mut rng, 0.0, 0.0, 0.49), 0);
+        assert_eq!(view.float_var(10020, &state, 0.0, 0.0, 0.49, &mut rng), 33.5);
+        assert_eq!(view.float_var(10023, &state, 0.0, 0.0, 0.49, &mut rng), 0.49);
+        assert!((view.float_var(10045, &state, 0.0, 0.0, 0.49, &mut rng) - 0.0).abs() < 1e-6);
+        assert_eq!(view.float_var(10046, &state, 0.0, 0.0, 0.49, &mut rng), 1.25);
+        assert_eq!(view.float_var(10048, &state, 0.0, 0.0, 0.49, &mut rng), 0.75);
+        assert_eq!(view.float_var(10049, &state, 0.0, 0.0, 0.49, &mut rng), 48.0);
+        assert_eq!(view.float_var(10053, &state, 0.0, 0.0, 0.49, &mut rng), 0.5);
+        assert_eq!(view.float_var(10054, &state, 0.0, 0.0, 0.49, &mut rng), -0.25);
+        assert_eq!(view.int_var(10023, &state, &mut rng, 0.0, 0.0, 0.49), 0);
+    }
+
+    #[test]
+    fn ecl_move_orbit_stores_start_z() {
+        let world = world_with_sub(vec![ins(
+            56,
+            0,
+            0,
+            &[
+                30,
+                100.0f32.to_bits() as i32,
+                80.0f32.to_bits() as i32,
+                40.0f32.to_bits() as i32,
+                0,
+                0,
+                10.0f32.to_bits() as i32,
+                0,
+            ],
+        )]);
+        let mut e = enemy_running(0);
+        step_enemy(&mut e, &world);
+        assert_eq!(e.move_mode, MoveMode::Orbit);
+        assert!((e.move_interp_start_pos[0] - (PLAYFIELD_X + 100.0)).abs() < 1e-4);
+        assert!((e.move_interp_start_pos[1] - (PLAYFIELD_Y + 80.0)).abs() < 1e-4);
+        assert_eq!(e.move_interp_start_pos[2], 40.0);
     }
 
     #[test]
@@ -9004,6 +9205,7 @@ mod tests {
                 &mut Rng::new(1),
                 0.0,
                 0.0,
+                0.49,
             ),
             7,
             "a different enemy sees the shared global"
@@ -9197,19 +9399,19 @@ mod tests {
 
         let state = GameState::default();
         assert_eq!(
-            CombatWorld::ecl_int_var(&e, 10062, &state, &mut Rng::new(1), 0.0, 0.0),
+            CombatWorld::ecl_int_var(&e, 10062, &state, &mut Rng::new(1), 0.0, 0.0, 0.49),
             2
         );
         assert_eq!(
-            CombatWorld::ecl_int_var(&e, 10061, &state, &mut Rng::new(1), 0.0, 0.0),
+            CombatWorld::ecl_int_var(&e, 10061, &state, &mut Rng::new(1), 0.0, 0.0, 0.49),
             12
         );
         assert_eq!(
-            CombatWorld::ecl_float_var(&e, 10063, &GameState::default(), 0.0, 0.0, &mut Rng::new(1)),
+            CombatWorld::ecl_float_var(&e, 10063, &GameState::default(), 0.0, 0.0, 0.49, &mut Rng::new(1)),
             1.5
         );
         assert_eq!(
-            CombatWorld::ecl_float_var(&e, 10064, &GameState::default(), 0.0, 0.0, &mut Rng::new(1)),
+            CombatWorld::ecl_float_var(&e, 10064, &GameState::default(), 0.0, 0.0, 0.49, &mut Rng::new(1)),
             -2.5
         );
     }
@@ -9530,7 +9732,7 @@ mod tests {
 
     #[test]
     fn move_pos_time_reaches_the_target_with_easing() {
-        // ECL_MOVE_POS_TIME: 10 frames, linear easing, target (200, 150).
+        // ECL_MOVE_POS_TIME: 10 frames, linear easing, target (200, 150, 80).
         let world_ins = vec![ins(
             55,
             0,
@@ -9540,13 +9742,14 @@ mod tests {
                 0,
                 200.0f32.to_bits() as i32,
                 150.0f32.to_bits() as i32,
-                0,
+                80.0f32.to_bits() as i32,
             ],
         )];
         let mut world = world_with_sub(world_ins);
         let mut e = enemy_running(0);
         e.x = PLAYFIELD_X + 50.0;
         e.y = PLAYFIELD_Y + 200.0;
+        e.z = 20.0;
         world.enemies.push(e);
 
         let mut player = Player::new(ShotType::ReimuA);
@@ -9563,6 +9766,11 @@ mod tests {
             (half_x - 125.0).abs() < 12.0,
             "expected roughly half-way, x was {half_x}"
         );
+        assert!(
+            (e.z - 50.0).abs() < 12.0,
+            "expected z roughly half-way, z was {}",
+            e.z
+        );
 
         for _ in 0..6 {
             world.update(&mut player, &mut state, false, false);
@@ -9571,6 +9779,7 @@ mod tests {
         assert_eq!(e.move_mode, MoveMode::Axis, "interp ends in AXIS mode");
         assert!((e.x - (PLAYFIELD_X + 200.0)).abs() < 0.01);
         assert!((e.y - (PLAYFIELD_Y + 150.0)).abs() < 0.01);
+        assert!((e.z - 80.0).abs() < 0.01);
     }
 
     #[test]
@@ -9656,6 +9865,7 @@ mod tests {
             &[],
             false,
             1.0,
+            0.49,
         );
         assert_eq!(out.new_bullets.len(), 1);
         assert_eq!(out.new_bullets[0].bullet_type, 6);
@@ -9702,6 +9912,7 @@ mod tests {
             &[],
             false,
             1.0,
+            0.49,
         );
         assert!(matches!(
             out.laser_ops.last(),
@@ -11435,6 +11646,7 @@ mod tests {
         CombatWorld::run_enemy_ecl(
             &mut e, &ecl, "stg1enm.anm", None, 200.0, 350.0, &mut state, &mut rng, &mut out, &[], false,
         1.0,
+        0.49,
         );
         assert!(
             e.speed < 5.0,
@@ -11511,6 +11723,7 @@ mod tests {
                 &mut e, &ecl, "stg1enm.anm", None, 200.0, 350.0, &mut state, &mut rng,
                 &mut out, &[], false,
             1.0,
+            0.49,
             );
         }
         assert!((e.vars_f[1] - 1.5).abs() < 1e-5, "opcode 5 must resolve 10005.0f");
@@ -11553,6 +11766,7 @@ mod tests {
             &mut e, &ecl, "stg1enm.anm", None, 200.0, 350.0, &mut state, &mut rng, &mut out,
             &[], false,
         1.0,
+        0.49,
         );
         assert_eq!(e.vars_i[0].abs(), 5);
         assert!((e.vars_f[0].abs() - 0.25).abs() < 1e-6);
@@ -11596,6 +11810,7 @@ mod tests {
         CombatWorld::run_enemy_ecl(
             &mut boss, &ecl, "stg1enm.anm", None, 200.0, 350.0, &mut state, &mut rng, &mut out, &views, false,
         1.0,
+        0.49,
         );
         assert_eq!(boss.hp, 10000);
         assert_eq!(boss.max_hp, 10000);
@@ -11690,13 +11905,14 @@ mod tests {
         let mut expected = world.rng;
         let ex = expected.get_random_f32_in_range(368.0);
         let ey = expected.get_random_f32_in_range(416.0);
-        let _ez = expected.get_random_f32_in_range(800.0);
+        let ez = expected.get_random_f32_in_range(800.0);
         let mut state = GameState::default();
         world.step_ecl_timeline(false, &mut state, None);
         assert_eq!(world.enemies.len(), 1);
         let e = &world.enemies[0];
         assert!((e.x - (PLAYFIELD_X + ex)).abs() < 1e-4);
         assert!((e.y - (PLAYFIELD_Y + ey)).abs() < 1e-4);
+        assert!((e.z - ez).abs() < 1e-4);
         assert_eq!(e.hp, 1000);
         assert_eq!(e.score_value, 500);
         assert_eq!(world.rng.seed, expected.seed);
@@ -11780,6 +11996,7 @@ mod tests {
             &[],
             false,
         1.0,
+        0.49,
         );
         assert_eq!(boss.hp, 1000);
         assert_eq!(boss.max_hp, 1000);
@@ -12719,6 +12936,7 @@ mod tests {
             &[],
             true,
         1.0,
+        0.49,
         );
         assert!(e.invisible_on_bomb);
         assert_eq!(e.spellcard_delay_timer, 1);
@@ -12737,6 +12955,7 @@ mod tests {
             &[],
             false,
         1.0,
+        0.49,
         );
         assert!(e.invisible_on_bomb);
         assert_eq!(e.spellcard_delay_timer, 0);
@@ -12755,6 +12974,7 @@ mod tests {
             &[],
             false,
         1.0,
+        0.49,
         );
         assert!(!e.invisible_on_bomb);
 
@@ -12776,6 +12996,7 @@ mod tests {
             &[],
             true,
         1.0,
+        0.49,
         );
         assert!(!e.invisible_on_bomb);
     }
@@ -12844,6 +13065,7 @@ mod tests {
             &[],
             false,
         1.0,
+        0.49,
         );
         assert_eq!(state.boss_life_markers, 5);
         assert_eq!(state.total_play_time, 1800);
