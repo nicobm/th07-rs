@@ -150,8 +150,8 @@ them.
 | :--- | ---: | ---: | ---: |
 | Golden format / pipeline checks | 22 | 22 | 100.00% |
 | Headless scenarios | 16 | 16 | 100.00% |
-| Live-asset scenarios | 12 | 19 | 63.16% |
-| All required scenarios | 28 | 35 | 80.00% |
+| Live-asset scenarios | 13 | 19 | 68.42% |
+| All required scenarios | 29 | 35 | 82.86% |
 | Engineering guardrails | 3 | 3 | 100.00% |
 
 Detected Rust `#[test]` functions: 372.
@@ -230,6 +230,6 @@ Guardrails passing: 3 / 3 (100.00%).
 | replay_record_and_playback | live-assets | — | uncovered | Replay recording, save to replay directory and later playback flow not scripted yet |
 | stages_2_to_6_and_extra_phantasm | live-assets | `example:tools/verify_gameplay.rs::stages_2_to_6_and_extra_phantasm` | covered | Practice stages 2-6 and Extra/Phantasm stages render non-blank distinct frames using an unlocked score sandbox |
 | ending_playback | live-assets | — | uncovered | Ending and staff-roll playback from real assets not scripted yet |
-| all_shot_types_and_difficulties | live-assets | — | uncovered | All character/shot-type/difficulty combinations not scripted yet |
+| all_shot_types_and_difficulties | live-assets | `example:tools/verify_gameplay.rs::all_shot_types_and_difficulties` | covered | All 6 shot types x 6 difficulties start Stage 1/Extra/Phantasm with an unlocked score sandbox and render non-blank frames |
 | live_audio_bgm_sfx | live-assets | — | uncovered | Live BGM/SFX output not asserted (verify_gameplay runs with TH07_NO_AUDIO=1) |
 <!-- VERIFICATION-LEDGER:END -->

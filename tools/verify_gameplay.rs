@@ -25,6 +25,7 @@ const CASE_DEMO_REPLAY: &str = "demo_replay_playback";
 const CASE_STAGE1_VULKAN: &str = "stage1_vulkan";
 const CASE_RETRY_FLOW: &str = "retry_flow";
 const CASE_STAGES_EXTRA: &str = "stages_2_to_6_and_extra_phantasm";
+const CASE_ALL_SHOTS_DIFFS: &str = "all_shot_types_and_difficulties";
 const CASE_GL_ZINK_FALLBACK: &str = "gl_zink_fallback";
 
 fn link_asset(src: &Path, dst: &Path) -> Result<(), String> {
@@ -227,20 +228,20 @@ fn main() {
     let retry_png = tmp.join("th07_verify_retry.png");
     let gl_png = tmp.join("th07_verify_gl.png");
 
-    println!("[1/12] {CASE_TITLE_VULKAN}: Capturing Title Screen (Vulkan)...");
+    println!("[1/13] {CASE_TITLE_VULKAN}: Capturing Title Screen (Vulkan)...");
     let (tw, th, t_colors) = run_capture(&bin, &assets_dir, &title_png, 25, 35, "", None)
         .expect("title screen capture failed");
     println!("  OK: {tw}x{th}, {t_colors} quantized colors ({})", title_png.display());
     assert!(t_colors > 40, "title screen looks blank ({t_colors} colors)");
 
-    println!("[2/12] {CASE_MENU_OPEN}: Capturing Difficulty Select menu after scripted confirm...");
+    println!("[2/13] {CASE_MENU_OPEN}: Capturing Difficulty Select menu after scripted confirm...");
     let (mw, mh, m_colors) =
         run_capture(&bin, &assets_dir, &menu_png, 45, 55, "20-23:z", None)
             .expect("menu open capture failed");
     println!("  OK: {mw}x{mh}, {m_colors} quantized colors ({})", menu_png.display());
     assert!(m_colors > 40, "menu screen looks blank ({m_colors} colors)");
 
-    println!("[3/12] {CASE_OPTIONS_KEY_CONFIG}: Capturing Options and Key Config screens...");
+    println!("[3/13] {CASE_OPTIONS_KEY_CONFIG}: Capturing Options and Key Config screens...");
     let options_script = "20-23:s,30-33:s,40-43:s,50-53:s,60-63:s,70-73:z";
     let (ow, oh, o_colors) =
         run_capture(&bin, &assets_dir, &options_png, 90, 100, options_script, None)
@@ -261,7 +262,7 @@ fn main() {
         "key config screen should differ from options screen"
     );
 
-    println!("[4/12] {CASE_OPTIONS_SAVE}: Changing Initial Lives and verifying Th07.cfg save...");
+    println!("[4/13] {CASE_OPTIONS_SAVE}: Changing Initial Lives and verifying Th07.cfg save...");
     let sandbox = SandboxDir::for_assets(&assets_dir).expect("create config sandbox");
     let base_config = th07::replay::Th07Config::default();
     let expected_lives = {
@@ -293,7 +294,7 @@ fn main() {
     );
     drop(sandbox);
 
-    println!("[5/12] {CASE_MUSIC_ROOM}: Capturing Music Room list and selected-track comment...");
+    println!("[5/13] {CASE_MUSIC_ROOM}: Capturing Music Room list and selected-track comment...");
     let music_script = "20-23:s,30-33:s,40-43:s,50-53:s,60-63:z";
     let (mlw, mlh, ml_colors) =
         run_capture(&bin, &assets_dir, &music_list_png, 150, 160, music_script, None)
@@ -313,7 +314,7 @@ fn main() {
         "selecting a track should change the music room frame"
     );
 
-    println!("[6/12] {CASE_PAUSE_MENU}: Capturing pause menu during Stage 1...");
+    println!("[6/13] {CASE_PAUSE_MENU}: Capturing pause menu during Stage 1...");
     let stage_enter_script = "20-23:z,40-43:z,60-63:z";
     let (pcw, pch, pc_colors) = run_capture(
         &bin,
@@ -339,7 +340,7 @@ fn main() {
         "pause menu overlay should change the stage frame"
     );
 
-    println!("[7/12] {CASE_RESULT_MENU}: Capturing Result menu difficulty select and score page...");
+    println!("[7/13] {CASE_RESULT_MENU}: Capturing Result menu difficulty select and score page...");
     let result_script = "20-23:s,30-33:s,40-43:s,50-53:z";
     let (rdw, rdh, rd_colors) =
         run_capture(&bin, &assets_dir, &result_difficulty_png, 150, 160, result_script, None)
@@ -358,7 +359,7 @@ fn main() {
         "selecting a difficulty should open a different result page"
     );
 
-    println!("[8/12] {CASE_DEMO_REPLAY}: Letting the title idle into built-in demo replay playback...");
+    println!("[8/13] {CASE_DEMO_REPLAY}: Letting the title idle into built-in demo replay playback...");
     let (dw, dh, d_colors) =
         run_capture(&bin, &assets_dir, &demo_png, 920, 940, "", None)
             .expect("demo replay capture failed");
@@ -370,7 +371,7 @@ fn main() {
         "auto-demo replay playback should leave the title screen"
     );
 
-    println!("[9/12] {CASE_STAGE1_VULKAN}: Capturing Stage 1 Gameplay (3D STD + ECL + ANM sprites)...");
+    println!("[9/13] {CASE_STAGE1_VULKAN}: Capturing Stage 1 Gameplay (3D STD + ECL + ANM sprites)...");
     let script = "20-23:z,40-43:z,60-63:z,90-240:z,150-240:shift";
     let (sw, sh, s_colors) =
         run_capture(&bin, &assets_dir, &stage1_png, 220, 235, script, None)
@@ -378,7 +379,7 @@ fn main() {
     println!("  OK: {sw}x{sh}, {s_colors} quantized colors ({})", stage1_png.display());
     assert!(s_colors > 40, "stage 1 frame looks blank ({s_colors} colors)");
 
-    println!("[10/12] {CASE_RETRY_FLOW}: Idling Stage 1 until the retry/continue menu appears...");
+    println!("[10/13] {CASE_RETRY_FLOW}: Idling Stage 1 until the retry/continue menu appears...");
     let (rw, rh, r_colors) = run_capture(
         &bin,
         &assets_dir,
@@ -397,7 +398,7 @@ fn main() {
         "retry menu should differ from active Stage 1 gameplay"
     );
 
-    println!("[11/12] {CASE_STAGES_EXTRA}: Capturing Practice stages 2-6 and Extra/Phantasm...");
+    println!("[11/13] {CASE_STAGES_EXTRA}: Capturing Practice stages 2-6 and Extra/Phantasm...");
     let stage_sandbox =
         SandboxDir::for_unlocked_gameplay(&assets_dir).expect("create unlocked score sandbox");
     let mut stage_digests = HashSet::new();
@@ -451,7 +452,89 @@ fn main() {
     }
     drop(stage_sandbox);
 
-    println!("[12/12] {CASE_GL_ZINK_FALLBACK}: Capturing Title Screen via OpenGL / Mesa Zink fallback...");
+    println!(
+        "[12/13] {CASE_ALL_SHOTS_DIFFS}: Capturing all 6 shot types x 6 difficulties in Stage 1..."
+    );
+    let matrix_sandbox =
+        SandboxDir::for_unlocked_gameplay(&assets_dir).expect("create matrix score sandbox");
+    let mut matrix_digests = HashSet::new();
+    let difficulties = ["easy", "normal", "hard", "lunatic", "extra", "phantasm"];
+    for (difficulty_idx, difficulty_label) in difficulties.iter().enumerate() {
+        for shot in 0..6usize {
+            let (script, capture_frame, exit_frame) = if difficulty_idx < 4 {
+                // Title cursor starts on Start (0) and Difficulty Select starts
+                // on Normal (1); pressing Down advances through 0..3 circularly.
+                let text_frames = 20usize;
+                let down_count = (difficulty_idx + 3) % 4;
+                let mut script = String::from("20-23:z");
+                for press in 0..down_count {
+                    let frame = 30 + press * 10;
+                    script.push_str(&format!(",{frame}-{}:s", frame + 3));
+                }
+                script.push_str(&format!(",{}:z", text_frames + 50));
+                let mut shot_script = script;
+                let shot_start = 90usize;
+                for press in 0..shot {
+                    let frame = shot_start + press * 10;
+                    shot_script.push_str(&format!(",{frame}-{}:s", frame + 3));
+                }
+                let confirm_frame = 160usize;
+                shot_script.push_str(&format!(",{confirm_frame}-{}:z", confirm_frame + 3));
+                (shot_script, 240u32, 255u32)
+            } else {
+                // Extra is title item 1 (one Down when unlocked); Phantasm is
+                // the second Extra-mode difficulty option.
+                let mut script = String::from("20-23:s,40-43:z");
+                if difficulty_idx == 5 {
+                    script.push_str(",60-63:s");
+                }
+                script.push_str(",80-83:z");
+                let shot_start = 100usize;
+                for press in 0..shot {
+                    let frame = shot_start + press * 10;
+                    script.push_str(&format!(",{frame}-{}:s", frame + 3));
+                }
+                let confirm_frame = 170usize;
+                script.push_str(&format!(",{confirm_frame}-{}:z", confirm_frame + 3));
+                (script, 250u32, 265u32)
+            };
+            let png = tmp.join(format!(
+                "th07_verify_matrix_{difficulty_label}_shot{shot}.png"
+            ));
+            let (w, h, colors) = run_capture(
+                &bin,
+                matrix_sandbox.path(),
+                &png,
+                capture_frame,
+                exit_frame,
+                &script,
+                None,
+            )
+            .expect("shot/difficulty matrix capture failed");
+            assert!(
+                colors > 40,
+                "{difficulty_label} shot {shot} frame looks blank ({w}x{h}, {colors} colors)"
+            );
+            let digest = png_digest(&png).expect("matrix digest");
+            assert!(
+                digest != png_digest(&title_png).expect("title digest"),
+                "{difficulty_label} shot {shot} should leave the title screen"
+            );
+            matrix_digests.insert(digest);
+            println!(
+                "  OK {difficulty_label} shot {shot}: {w}x{h}, {colors} quantized colors"
+            );
+        }
+    }
+    println!("  Matrix distinct frames: {}/36", matrix_digests.len());
+    assert!(
+        matrix_digests.len() >= 12,
+        "shot/difficulty matrix produced too few distinct frames ({}/36)",
+        matrix_digests.len()
+    );
+    drop(matrix_sandbox);
+
+    println!("[13/13] {CASE_GL_ZINK_FALLBACK}: Capturing Title Screen via OpenGL / Mesa Zink fallback...");
     let (gw, gh, g_colors) =
         run_capture(&bin, &assets_dir, &gl_png, 25, 35, "", Some("gl"))
             .expect("OpenGL fallback capture failed");
