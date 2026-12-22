@@ -163,7 +163,7 @@ them.
 | All required scenarios | 36 | 36 | 100.00% |
 | Engineering guardrails | 3 | 3 | 100.00% |
 
-Detected Rust `#[test]` functions: 385.
+Detected Rust `#[test]` functions: 387.
 
 ### Engineering guardrails
 
@@ -217,7 +217,7 @@ Guardrails passing: 3 / 3 (100.00%).
 | ecl_vm | headless | `test:src/combat/mod.rs::move_pos_time_reaches_the_target_with_easing` | covered | ECL interpolation and movement instruction execution |
 | player_collision | headless | `test:src/player/mod.rs::player_collision_boxes_match_sht_header_and_cpp_rules` | covered | Player hitbox, graze and item collection checks |
 | stage_script | headless | `test:src/player/stage.rs::jump_uses_instruction_index_and_time` | covered | STD stage-script VM and camera jump timing |
-| music_room_parser | headless | `test:src/screens/music_room.rs::parses_multiple_tracks_and_comment_lines` | covered | Music room track/comment parser |
+| music_room_parser | headless | `test:src/musicscreen.rs::parses_multiple_tracks_and_comment_lines` | covered | Music room track/comment parser |
 | ending_fades | headless | `test:src/screens/end_script.rs::fade_overlay_matches_ending_cpp_bounds` | covered | Ending fade timing and overlay bounds |
 | result_name_entry | headless | `test:src/screens/result_screen.rs::result_screen_name_entry_and_replay_save_flow_match_result_screen_cpp` | covered | Result-screen name entry and replay-save state flow |
 | dialogue_msg | headless | `test:src/ui/dialogue.rs::msg_intro_lines_appear_enemy_and_freeze_match_gui_cpp` | covered | MSG dialogue intro timing and freeze behavior |

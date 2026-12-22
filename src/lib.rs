@@ -21,6 +21,7 @@ pub mod file;
 pub mod game;
 pub mod installer;
 pub mod lzss;
+pub mod musicscreen;
 pub mod pbg4;
 #[cfg(feature = "vulkan")]
 pub mod platform;

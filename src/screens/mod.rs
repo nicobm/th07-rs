@@ -914,7 +914,11 @@ impl MainMenu {
         // The original descriptionSprites show only the eight comment lines;
         // the title is a separate title sprite.
         for (i, line) in cmt.lines.iter().take(music_room::MAX_COMMENT_LINES).enumerate() {
-            if let Some((w, h, rgba)) =
+            // `UpdateList`: empty rows clear the sprite's visible flag instead
+            // of rendering text, keeping the row slot (comment[0] is empty).
+            if line.is_empty() {
+                self.music_cmt_dims.push((0, 0));
+            } else if let Some((w, h, rgba)) =
                 crate::ui::text_helper::rasterize_line_rgba(line, 13.0, 0xffee_e6ff, 496)
             {
                 if let Ok(mut anm) = global_anm().lock() {
