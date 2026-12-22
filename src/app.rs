@@ -16,8 +16,9 @@ use crate::screeneffect::{ScreenEffect, ScreenEffectType};
 use crate::gamemanager::{Difficulty, GameState, ShotType};
 use crate::player::{Player, Stage};
 use crate::replay::{ReplayController, Th07Config};
+use crate::ending::EndingScreen;
 use crate::mainmenu::{
-    EndingScreen, MainMenu, MenuAction, ResultScreen, ResultScreenAction, ScoreData,
+    MainMenu, MenuAction, ResultScreen, ResultScreenAction, ScoreData,
 };
 use crate::sound::{global_sound, sfx};
 use crate::ascii::{draw_text_centered, PopupManager};

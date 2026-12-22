@@ -134,7 +134,7 @@ aggregated by module using the same rules), adjust
 | `ReplayManager` | `src/replay/controller.rs`<br>`src/replay/file_format.rs` | verified | 12 | 7,675 | Replay recording/playback control, RNG sync and T7RP save/validation |
 | `ItemManager` | `src/item.rs`<br>`src/gamemanager.rs`<br>`src/enemy.rs` | verified | 8 | 6,240 | Item spawn, gravity, collection, cancel and draw |
 | `MidiOutput` | `src/midi.rs`<br>`src/audio/output.rs`<br>`src/sound.rs` | verified | 31 | 6,129 | SMF parsing, per-track sequencing, running status, tempo/loops, fade-out and channel state verified by tests; Windows MIDI device replaced by pure-Rust software synth backend |
-| `Ending` | `src/ending.rs`<br>`src/mainmenu/ending.rs` | verified | 10 | 6,048 | Ending script parsing, epilogue/staff-roll screen and fade helpers |
+| `Ending` | `src/ending.rs` | verified | 10 | 6,048 | Ending script parsing, epilogue/staff-roll screen and fade helpers |
 | `ScreenEffect` | `src/screeneffect.rs`<br>`src/effect.rs` | verified | 14 | 4,272 | Fade, pulse, fullscreen/playfield colors and screen-shake effects |
 | `MusicRoom` | `src/musicscreen.rs`<br>`src/mainmenu.rs` | verified | 8 | 3,877 | Music Room track title/comment parsing, CJK title/comment textures and menu interaction |
 | `TextHelper` | `src/gdisurface.rs`<br>`src/gui/dialogue.rs`<br>`src/ascii.rs` | verified | 11 | 2,993 | Win32 GDI TextOut is replaced by a pure-Rust ab_glyph rasterizer writing into TextHelper DIB buffers; format table, fallback allocation, pixel formats, alpha inversion, scratch surface copy and the 2x supersampled RenderTextToTextureBold pipeline are implemented and tested |

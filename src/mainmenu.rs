@@ -1,9 +1,8 @@
 //! `Cirno-Labs/th07/src/mainmenu.cpp` / `mainmenu.h`: Title / MainMenu,
 //! Difficulty Select, Character/Shot Select, Practice Select, Replay Browser,
-//! Options and Key Config. Ending UI and score-file helpers are submodules
-//! used by the menu and supervisor.
+//! Options and Key Config. Score-file helpers are a submodule used by the
+//! menu and supervisor.
 
-pub mod ending;
 pub mod score_file;
 
 use crate::spriteengine::{draw_solid_rect, global_anm, AnmVm};
@@ -14,7 +13,6 @@ use crate::sound::{global_sound, sfx};
 use crate::ascii::{draw_text_centered, draw_text_shadow};
 pub use crate::musicscreen::TrackComment;
 pub use crate::resultscreen::{ResultScreen, ResultScreenAction};
-pub use ending::EndingScreen;
 pub use score_file::ScoreData;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
