@@ -2,7 +2,7 @@
 
 Rust translation of the th07 (東方妖々夢　～ Perfect Cherry Blossom.) decompilation
 
-**Work in progress — playable Linux port.** Pure safe Rust translation of [some100/th07](https://github.com/some100/th07)'s matching C++ decompilation of **東方妖々夢　～ Perfect Cherry Blossom.** (v1.00b) for 64-bit Linux, built on the same architecture as [th06-rs](https://github.com/nicobm/th06-rs). Wayland-only, no C/C++ game code, no game data. The repository is `th07-rs`; the Cargo package and binary are `th07`.
+**Work in progress — playable Linux port.** Pure safe Rust translation of [some100/th07](https://github.com/some100/th07)'s matching C++ decompilation of **東方妖々夢　～ Perfect Cherry Blossom.** (v1.00b) for 64-bit Linux, built on the same architecture as the th06-rs project. Wayland-only, no C/C++ game code, no game data. The repository is `th07-rs`; the Cargo package and binary are `th07`.
 
 ## Install
 
@@ -65,13 +65,13 @@ inventory snapshot and the Rust module ledger.
 ## Thanks
 
 - [some100/th07](https://github.com/some100/th07) for the matching C++ decompilation.
-- [GensokyoClub/th06](https://github.com/GensokyoClub/th06) and [nicobm/th06-rs](https://github.com/nicobm/th06-rs) for the decompilation foundation and Rust architecture.
+- [GensokyoClub/th06](https://github.com/GensokyoClub/th06) for the decompilation foundation and Rust architecture.
 - Team Shanghai Alice (ZUN) for *東方妖々夢　～ Perfect Cherry Blossom.*
 
 ## Contributing
 
-Questions and pull requests are welcome in [GitHub Issues](https://github.com/nicobm/th07-rs/issues). Keep the crate 100% safe Rust — all code and tooling in the repository must be Rust, with no Python, shell scripts or other languages — and do not add copyrighted game data.
+Questions and pull requests are welcome in GitHub Issues. Keep the crate 100% safe Rust — all code and tooling in the repository must be Rust, with no Python, shell scripts or other languages — and do not add copyrighted game data.
 
 ## License
 
-MIT. See [LICENSE](LICENSE). © 2026 Nicolás (nicobm), based on some100/th07 (CC0 1.0 Universal). Touhou Project assets remain © Team Shanghai Alice.
+MIT. See [LICENSE](LICENSE). © 2026 th07-rs contributors, based on some100/th07 (CC0 1.0 Universal). Touhou Project assets remain © Team Shanghai Alice.
