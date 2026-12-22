@@ -116,6 +116,84 @@ pub const SOUND_BUFFER_IDX_VOL: [(usize, i32, i32); 38] = [
     (29, -300, 100),
 ];
 
+/// Official `g_SoundPaths[30]` (`sound.cpp:48-79`): archive paths with the
+/// `data/wav/` prefix.
+pub const SOUND_PATHS: [&str; 30] = [
+    "data/wav/se_plst00.wav",
+    "data/wav/se_enep00.wav",
+    "data/wav/se_pldead00.wav",
+    "data/wav/se_power0.wav",
+    "data/wav/se_power1.wav",
+    "data/wav/se_tan00.wav",
+    "data/wav/se_tan01.wav",
+    "data/wav/se_tan02.wav",
+    "data/wav/se_ok00.wav",
+    "data/wav/se_cancel00.wav",
+    "data/wav/se_select00.wav",
+    "data/wav/se_gun00.wav",
+    "data/wav/se_cat00.wav",
+    "data/wav/se_lazer00.wav",
+    "data/wav/se_lazer01.wav",
+    "data/wav/se_enep01.wav",
+    "data/wav/se_nep00.wav",
+    "data/wav/se_damage00.wav",
+    "data/wav/se_item00.wav",
+    "data/wav/se_kira00.wav",
+    "data/wav/se_kira01.wav",
+    "data/wav/se_kira02.wav",
+    "data/wav/se_extend.wav",
+    "data/wav/se_timeout.wav",
+    "data/wav/se_graze.wav",
+    "data/wav/se_powerup.wav",
+    "data/wav/se_border.wav",
+    "data/wav/se_bonus.wav",
+    "data/wav/se_bonus2.wav",
+    "data/wav/se_pause.wav",
+];
+
+/// `SoundInfo` (`sound.h`): one SFX buffer mapping/volume entry.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SoundInfo {
+    pub buffer: i32,
+    pub volume: i16,
+    pub unk_6: i16,
+}
+
+/// `FindRiffChunk` (`sound.cpp`): walks RIFF chunks, returning the chunk
+/// payload and setting `chunk_size` when the four-byte `name` matches.
+pub fn find_riff_chunk<'a>(
+    data: &'a [u8],
+    name: &[u8; 4],
+    chunk_size: &mut i32,
+    mut size: usize,
+) -> Option<&'a [u8]> {
+    let mut offset = 0usize;
+    while size > 0 {
+        if offset + 8 > data.len() || size < 8 {
+            return None;
+        }
+        let len = i32::from_le_bytes([
+            data[offset + 4],
+            data[offset + 5],
+            data[offset + 6],
+            data[offset + 7],
+        ]);
+        *chunk_size = len;
+        if &data[offset..offset + 4] == name {
+            return Some(&data[offset + 8..]);
+        }
+        let step = i64::from(len) + 8;
+        if step <= 0 || step as usize > size {
+            return None;
+        }
+        let step = step as usize;
+        size -= step;
+        offset += step;
+    }
+    None
+}
+
 /// Returns the `.wav` filename for a TH07 `SoundIdx` (`0..38`).
 #[must_use]
 pub fn sfx_filename(idx: usize) -> Option<&'static str> {
@@ -550,5 +628,37 @@ mod tests {
         assert_eq!(snd.sfx_queue.borrow()[0], Some(1));
         assert_eq!(snd.play_queued_sounds(), 0);
         assert_eq!(*snd.sfx_queue.borrow(), [None; SFX_QUEUE_CAPACITY]);
+    }
+
+    #[test]
+    fn riff_chunk_and_sound_paths_match_sound_cpp() {
+        let mut chunk = Vec::new();
+        chunk.extend_from_slice(b"fmt ");
+        chunk.extend_from_slice(&4i32.to_le_bytes());
+        chunk.extend_from_slice(b"abcd");
+        chunk.extend_from_slice(b"data");
+        chunk.extend_from_slice(&3i32.to_le_bytes());
+        chunk.extend_from_slice(b"xyz");
+        let mut size = 0;
+        assert_eq!(
+            find_riff_chunk(&chunk, b"fmt ", &mut size, chunk.len()),
+            Some(chunk[8..].as_ref())
+        );
+        assert_eq!(size, 4);
+        let mut size = 0;
+        assert_eq!(
+            find_riff_chunk(&chunk, b"data", &mut size, chunk.len()),
+            Some(&b"xyz"[..])
+        );
+        assert_eq!(size, 3);
+        assert_eq!(find_riff_chunk(&chunk, b"junk", &mut size, chunk.len()), None);
+        assert_eq!(SOUND_PATHS[0], "data/wav/se_plst00.wav");
+        assert_eq!(SOUND_PATHS.len(), SFX_LIST.len());
+        let info = SoundInfo {
+            buffer: 0,
+            volume: -2000,
+            unk_6: 0,
+        };
+        assert_eq!((info.buffer, info.volume), (0, -2000));
     }
 }
