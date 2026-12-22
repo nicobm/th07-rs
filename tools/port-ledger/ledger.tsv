@@ -4,7 +4,7 @@ AsciiManager	src/ui/ascii_manager.rs;src/ui/pause_menu.rs;src/ui/retry_menu.rs	v
 BombData	src/player/bomb_data.rs	verified	Supernatural Border bomb calculations and draws for all six shot types
 BulletManager	src/combat/bullet_manager.rs;src/combat/mod.rs	verified	Bullet pools, enemy bullet commands/shooters, lasers, spawn/cancel/update/draw
 EclManager	src/combat/ecl_parser.rs;src/combat/mod.rs	verified	ECL VM: variables, interpolation, spellcard start/end, synchronous spawn cores and RunEcl instruction dispatch
-EffectManager	src/effect/mod.rs	verified	Effect pool, weather/particle init and update physics, effect drawing
+EffectManager	src/effect.rs	verified	Effect pool, weather/particle init and update physics, effect drawing
 Ending	src/screens/ending.rs;src/screens/end_script.rs	verified	Ending script parsing, epilogue/staff-roll screen and fade helpers
 EnemyEclInstr	src/combat/mod.rs	verified	24-entry EX instruction table (Alice, Youmu, Yuyuko, Prismriver and generic behaviors)
 EnemyManager	src/combat/mod.rs	verified	Enemy pool, synchronous SpawnEnemy/SpawnEnemyEx, despawn, ECL timeline, callbacks, collision and boss drawing
@@ -19,7 +19,7 @@ MusicRoom	src/musicscreen.rs;src/screens/mod.rs	verified	Music Room track title/
 Player	src/player/mod.rs;src/player/shots.rs;src/player/sht_parser.rs	verified	Player movement, options, shooting/ShtData, collisions, death/respawn, bombs and Border state
 ReplayManager	src/replay/controller.rs;src/replay/file_format.rs	verified	Replay recording/playback control, RNG sync and T7RP save/validation
 ResultScreen	src/screens/result_screen.rs;src/screens/score_file.rs	verified	Result screen input/drawing, score.dat encryption/checksum and high-score persistence
-ScreenEffect	src/screeneffect.rs;src/effect/mod.rs	verified	Fade, pulse, fullscreen/playfield colors and screen-shake effects
+ScreenEffect	src/screeneffect.rs;src/effect.rs	verified	Fade, pulse, fullscreen/playfield colors and screen-shake effects
 SoundPlayer	src/sound/mod.rs;src/sound/bgm.rs;src/audio/output.rs	verified	Sound effect queue, BGM track lookup/preload and playback control over oxisound-pulse
 Stage	src/player/stage.rs;src/player/std_parser.rs	verified	Stage std/background script VM, camera/fog interpolation, object update and 3D stage drawing
 Supervisor	src/system/mod.rs	verified	Supervisor state machine, timing/config/audio orchestration, FPS counter and main loop

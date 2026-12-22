@@ -42,7 +42,7 @@ clean-room matching decompilation
 | `src/player.cpp`, `src/player.h` | `src/player/mod.rs`, `src/player/shots.rs`, `src/player/sht_parser.rs` | pending |
 | `src/bomb.cpp` | `src/player/bomb_data.rs` | pending |
 | `src/screeneffect.cpp`, `src/screeneffect.h` | `src/screeneffect.rs` | ported types 0-4 order/callbacks; `effect` shim kept |
-| `src/effect.cpp`, `src/effect.h` | `src/effect/mod.rs` | pending |
+| `src/effect.cpp`, `src/effect.h` | `src/effect.rs` | moved to top-level and aligned SpawnEffect/SpawnEffectWithVelocity/SpawnReservedEffect/OnUpdate/OnDraw/Added/Deleted names; tests retained |
 | `src/stage.cpp`, `src/stage.h` | `src/player/stage.rs`, `src/player/std_parser.rs` | pending |
 | `src/gamemanager.cpp`, `src/gamemanager.h` | `src/game/mod.rs`, `src/system/mod.rs`, `src/replay/controller.rs` | pending |
 | `src/replay.cpp`, `src/replay.h`, `src/replay_globals.cpp` | `src/replay/file_format.rs`, `src/replay/controller.rs` | pending |

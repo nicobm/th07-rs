@@ -345,6 +345,21 @@ impl EffectManager {
         self.stage_bg_anm = format!("stg{stage_num}bg.anm");
     }
 
+    /// `EffectManager::AddedCallback` alias: resets and selects the stage's
+    /// effect ANM set.
+    pub fn added_callback(&mut self, stage_num: i32) {
+        self.reset_for_stage(stage_num);
+    }
+
+    /// `EffectManager::DeletedCallback`: releases the active pool state.
+    pub fn deleted_callback(&mut self) {
+        for effect in &mut self.effects {
+            *effect = Effect::empty();
+        }
+        self.active_effects = 0;
+        self.layer = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+    }
+
     fn anm_key_for(&self, src: AnmSource) -> &str {
         match src {
             AnmSource::Etama => "etama.anm",
@@ -513,6 +528,22 @@ impl EffectManager {
         last
     }
 
+    /// `EffectManager::SpawnEffectWithVelocity`: same as `SpawnEffect` with a
+    /// starting velocity/custom vector and without the `0x1000` sprite flag.
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_effect_with_velocity(
+        &mut self,
+        id: i32,
+        pos: [f32; 3],
+        velocity: [f32; 3],
+        count: i32,
+        color: u32,
+        ctx: &EffectCtx,
+        mgr: Option<&AnmManager>,
+    ) -> Option<usize> {
+        self.spawn_effect_ex(id, pos, velocity, count, color, ctx, mgr)
+    }
+
     /// `SpawnEffectEx`: same, with a per-particle `custom` vector.
     #[allow(clippy::too_many_arguments)]
     pub fn spawn_effect_ex(
@@ -537,7 +568,29 @@ impl EffectManager {
         last
     }
 
-    /// `SpawnSpecialEffect`: fixed slot `special_idx` in the 8-slot special bank.
+    /// `EffectManager::SpawnReservedEffect`: fixed slot `slot` in the 8-slot
+    /// reserved bank (`effects[slot + 400]`); `count` is unused in C++.
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_reserved_effect(
+        &mut self,
+        id: i32,
+        pos: [f32; 3],
+        slot: i32,
+        _count: i32,
+        color: u32,
+        ctx: &EffectCtx,
+        mgr: Option<&AnmManager>,
+    ) -> Option<usize> {
+        if id < 0 || id as usize >= EFFECT_MAPPING.len() {
+            return None;
+        }
+        let slot = MAX_NORMAL_EFFECTS + slot.clamp(0, 7) as usize;
+        self.prepare(slot, id, pos, [0.0; 3], color, ctx, mgr, true);
+        Some(slot)
+    }
+
+    /// `SpawnSpecialEffect`: legacy name for `spawn_reserved_effect`.
+    #[allow(clippy::too_many_arguments)]
     pub fn spawn_special_effect(
         &mut self,
         id: i32,
@@ -547,12 +600,7 @@ impl EffectManager {
         ctx: &EffectCtx,
         mgr: Option<&AnmManager>,
     ) -> Option<usize> {
-        if id < 0 || id as usize >= EFFECT_MAPPING.len() {
-            return None;
-        }
-        let slot = MAX_NORMAL_EFFECTS + special_idx.clamp(0, 7) as usize;
-        self.prepare(slot, id, pos, [0.0; 3], color, ctx, mgr, true);
-        Some(slot)
+        self.spawn_reserved_effect(id, pos, special_idx, 0, color, ctx, mgr)
     }
 
     /// `EffectManager::ModifyEffect1eAcceleration` (`ExInsEffect1eAccel`, EX 9):
@@ -579,6 +627,11 @@ impl EffectManager {
 
     /// `EffectManager::OnUpdate`: run the per-type callback and the ANM script,
     /// retire finished effects and rebuild the draw layers.
+    pub fn on_update(&mut self, mgr: &AnmManager, ctx: &EffectCtx) {
+        self.update(mgr, ctx);
+    }
+
+    /// Legacy name for `on_update`.
     pub fn update(&mut self, mgr: &AnmManager, ctx: &EffectCtx) {
         self.layer = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
         self.active_effects = 0;
@@ -719,6 +772,11 @@ impl EffectManager {
                 );
             }
         }
+    }
+
+    /// `EffectManager::OnDraw` alias.
+    pub fn on_draw(&self, mgr: &AnmManager) {
+        self.draw(mgr);
     }
 
     /// `EffectManager::OnDraw`: draws layer 0 with `AnmManager::Draw`,
