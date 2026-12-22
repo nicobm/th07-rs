@@ -96,115 +96,182 @@ pub enum EndCommand {
     WaitAndReset { frames: i32, min_wait: i32 },
     /// `@w <frames> <min_wait>`: pause script progression.
     Wait { frames: i32, min_wait: i32 },
+    /// `@0`..`@3`: set fade mode and duration in frames.
+    Fade { kind: EndingFadeKind, frames: i32 },
+    /// `@z`: ending script explicitly terminates.
+    End,
     /// Dialogue/epilogue text line decoded from Shift-JIS.
     Text(String),
     /// Unrecognized `@` directive preserved verbatim for debugging.
     Unknown { op: char, rest: String },
 }
 
-fn parse_ints(arg: &str) -> Vec<i32> {
-    arg.split_whitespace()
-        .filter_map(|tok| tok.parse::<i32>().ok())
-        .collect()
+fn skip_param_separators(chars: &[char], i: &mut usize) {
+    while *i < chars.len() && matches!(chars[*i], '\0' | ' ' | '\t') {
+        *i += 1;
+    }
 }
 
-/// Parses a Touhou 07 `.end` file (Shift-JIS text with `@` directives) into commands.
+fn read_i32(chars: &[char], i: &mut usize) -> Option<i32> {
+    skip_param_separators(chars, i);
+    if *i >= chars.len() {
+        return None;
+    }
+    let mut sign = 1i64;
+    if chars[*i] == '-' {
+        sign = -1;
+        *i += 1;
+    } else if chars[*i] == '+' {
+        *i += 1;
+    }
+    let start = *i;
+    let mut value = 0i64;
+    while *i < chars.len() && chars[*i].is_ascii_digit() {
+        value = (value * 10 + i64::from(chars[*i] as u8 - b'0')).min(i64::from(i32::MAX));
+        *i += 1;
+    }
+    if *i == start {
+        return None;
+    }
+    Some((value * sign).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32)
+}
+
+fn read_path(chars: &[char], i: &mut usize) -> String {
+    let start = *i;
+    while *i < chars.len() && !matches!(chars[*i], '\0' | '\n' | '\r') {
+        *i += 1;
+    }
+    chars[start..*i].iter().collect::<String>().trim().to_owned()
+}
+
+/// Parses a Touhou 07 `.end` file (Shift-JIS text with NUL-terminated `@`
+/// directive parameters) into commands.
 #[must_use]
 pub fn parse_end_script(data: &[u8]) -> Vec<EndCommand> {
     let text = decode_shift_jis(data);
+    let chars: Vec<char> = text.chars().collect();
     let mut cmds = Vec::new();
+    let mut line_text = String::new();
+    let mut i = 0usize;
 
-    for line in text.lines() {
-        let line = line.trim_end_matches('\r');
-        if let Some(body) = line.strip_prefix('@') {
-            let mut chars = body.chars();
-            let Some(op) = chars.next() else {
-                continue;
-            };
-            let rest = chars.as_str().trim();
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch == '@' {
+            i += 1;
+            if i >= chars.len() {
+                break;
+            }
+            let op = chars[i];
+            i += 1;
             match op {
-                'b' => cmds.push(EndCommand::LoadBackground(rest.to_owned())),
+                'b' => {
+                    let path = read_path(&chars, &mut i);
+                    if !path.is_empty() {
+                        cmds.push(EndCommand::LoadBackground(path));
+                    }
+                }
                 'a' => {
-                    let nums = parse_ints(rest);
-                    if nums.len() >= 3 {
-                        cmds.push(EndCommand::SpawnAnm {
-                            vm: nums[0],
-                            script: nums[1],
-                            sprite: nums[2],
-                        });
+                    let vm = read_i32(&chars, &mut i);
+                    let script = read_i32(&chars, &mut i);
+                    let sprite = read_i32(&chars, &mut i);
+                    if let (Some(vm), Some(script), Some(sprite)) = (vm, script, sprite) {
+                        cmds.push(EndCommand::SpawnAnm { vm, script, sprite });
                     }
                 }
                 'V' => {
-                    let nums = parse_ints(rest);
-                    if nums.len() >= 2 {
-                        cmds.push(EndCommand::ScrollSpeed {
-                            distance: nums[0],
-                            duration: nums[1],
-                        });
+                    let distance = read_i32(&chars, &mut i);
+                    let duration = read_i32(&chars, &mut i);
+                    if let (Some(distance), Some(duration)) = (distance, duration) {
+                        cmds.push(EndCommand::ScrollSpeed { distance, duration });
                     }
                 }
                 'v' => {
-                    if let Some(&y) = parse_ints(rest).first() {
+                    if let Some(y) = read_i32(&chars, &mut i) {
                         cmds.push(EndCommand::SetBgY(y));
                     }
                 }
-                'F' => cmds.push(EndCommand::ChainFile(rest.to_owned())),
+                'F' => cmds.push(EndCommand::ChainFile(read_path(&chars, &mut i))),
                 'R' => cmds.push(EndCommand::ResetSprites),
-                'm' => cmds.push(EndCommand::PlayMusic(rest.to_owned())),
+                'm' => cmds.push(EndCommand::PlayMusic(read_path(&chars, &mut i))),
                 'M' => {
-                    if let Some(&frames) = parse_ints(rest).first() {
-                        cmds.push(EndCommand::FadeOutMusic(frames as f32));
+                    if let Some(seconds) = read_i32(&chars, &mut i) {
+                        cmds.push(EndCommand::FadeOutMusic(seconds as f32));
                     }
                 }
                 's' => {
-                    let nums = parse_ints(rest);
-                    if nums.len() >= 2 {
+                    let line2 = read_i32(&chars, &mut i);
+                    let top = read_i32(&chars, &mut i);
+                    if let (Some(line2), Some(top)) = (line2, top) {
                         cmds.push(EndCommand::SetTextDelays {
-                            line2: nums[0],
-                            top_line: nums[1],
+                            line2,
+                            top_line: top,
                         });
                     }
                 }
                 'c' => {
-                    if let Some(tok) = rest.split_whitespace().next()
-                        && let Ok(col) = tok.parse::<u32>() {
-                            cmds.push(EndCommand::SetTextColor(col));
-                        }
+                    if let Some(col) = read_i32(&chars, &mut i) {
+                        cmds.push(EndCommand::SetTextColor(col as u32));
+                    }
                 }
                 'r' => {
-                    let nums = parse_ints(rest);
-                    if nums.len() >= 2 {
-                        cmds.push(EndCommand::WaitAndReset {
-                            frames: nums[0],
-                            min_wait: nums[1],
-                        });
+                    let frames = read_i32(&chars, &mut i);
+                    let min_wait = read_i32(&chars, &mut i);
+                    if let (Some(frames), Some(min_wait)) = (frames, min_wait) {
+                        cmds.push(EndCommand::WaitAndReset { frames, min_wait });
                     }
                 }
                 'w' => {
-                    let nums = parse_ints(rest);
-                    if nums.len() >= 2 {
-                        cmds.push(EndCommand::Wait {
-                            frames: nums[0],
-                            min_wait: nums[1],
-                        });
+                    let frames = read_i32(&chars, &mut i);
+                    let min_wait = read_i32(&chars, &mut i);
+                    if let (Some(frames), Some(min_wait)) = (frames, min_wait) {
+                        cmds.push(EndCommand::Wait { frames, min_wait });
                     }
                 }
+                '0'..='3' => {
+                    if let Some(frames) = read_i32(&chars, &mut i) {
+                        let kind = match op {
+                            '0' => EndingFadeKind::OutBlack,
+                            '1' => EndingFadeKind::InBlack,
+                            '2' => EndingFadeKind::OutWhite,
+                            _ => EndingFadeKind::InWhite,
+                        };
+                        cmds.push(EndCommand::Fade { kind, frames });
+                    }
+                }
+                'z' => cmds.push(EndCommand::End),
                 _ => cmds.push(EndCommand::Unknown {
                     op,
-                    rest: rest.to_owned(),
+                    rest: read_path(&chars, &mut i),
                 }),
             }
-        } else if !line.is_empty() {
-            cmds.push(EndCommand::Text(line.to_owned()));
+            while i < chars.len() && chars[i] != '\n' && chars[i] != '\r' {
+                i += 1;
+            }
+            while i < chars.len() && (chars[i] == '\n' || chars[i] == '\r') {
+                i += 1;
+            }
+        } else if matches!(ch, '\0' | '\n' | '\r') {
+            if !line_text.is_empty() {
+                cmds.push(EndCommand::Text(std::mem::take(&mut line_text)));
+            }
+            while i < chars.len() && matches!(chars[i], '\0' | '\n' | '\r') {
+                i += 1;
+            }
+        } else {
+            line_text.push(ch);
+            i += 1;
         }
     }
-
+    if !line_text.is_empty() {
+        cmds.push(EndCommand::Text(line_text));
+    }
     cmds
 }
 
 #[cfg(test)]
 mod tests {
     use super::{parse_end_script, EndCommand, EndingFadeKind};
+
 
     #[test]
     fn parses_core_end_script_directives_and_text() {
@@ -230,6 +297,37 @@ mod tests {
                     min_wait: 5,
                 },
                 EndCommand::ResetSprites,
+            ]
+        );
+    }
+
+    #[test]
+    fn parses_nul_terminated_directives_paths_and_fades() {
+        let raw = b"@mdata/a.mid\0\n@s70\x0012\0\n@bdata/end/end00.jpg\0\n@230000\0\n@w120\x00120\0\nHello\0\n@r1200\x004\0\n@z\n";
+        let cmds = parse_end_script(raw);
+        assert_eq!(
+            cmds,
+            vec![
+                EndCommand::PlayMusic("data/a.mid".to_owned()),
+                EndCommand::SetTextDelays {
+                    line2: 70,
+                    top_line: 12,
+                },
+                EndCommand::LoadBackground("data/end/end00.jpg".to_owned()),
+                EndCommand::Fade {
+                    kind: EndingFadeKind::OutWhite,
+                    frames: 30000,
+                },
+                EndCommand::Wait {
+                    frames: 120,
+                    min_wait: 120,
+                },
+                EndCommand::Text("Hello".to_owned()),
+                EndCommand::WaitAndReset {
+                    frames: 1200,
+                    min_wait: 4,
+                },
+                EndCommand::End,
             ]
         );
     }

@@ -42,6 +42,7 @@ pub struct EndingScreen {
     text_color: u32,
     lines: Vec<String>,
     line_dims: Vec<(u32, u32)>,
+    clear_lines_after_wait: bool,
     fade_kind: EndingFadeKind,
     fade_elapsed: i32,
     fade_duration: i32,
@@ -69,6 +70,7 @@ impl EndingScreen {
             text_color: 0xffff_ffff,
             lines: Vec::new(),
             line_dims: Vec::new(),
+            clear_lines_after_wait: false,
             fade_kind: EndingFadeKind::OutBlack,
             fade_elapsed: 0,
             fade_duration: 30,
@@ -91,6 +93,7 @@ impl EndingScreen {
         self.text_color = 0xffff_ffff;
         self.lines.clear();
         self.line_dims.clear();
+        self.clear_lines_after_wait = false;
         self.fade_kind = EndingFadeKind::OutBlack;
         self.fade_elapsed = 0;
         self.fade_duration = 30;
@@ -177,14 +180,23 @@ impl EndingScreen {
                 EndCommand::SetTextColor(col) => {
                     self.text_color = 0xff00_0000 | (col & 0x00ff_ffff);
                 }
+                EndCommand::Fade { kind, frames } => {
+                    self.fade_kind = kind;
+                    self.fade_elapsed = 0;
+                    self.fade_duration = frames.max(1);
+                }
+                EndCommand::End => {
+                    self.finished = true;
+                    return;
+                }
                 EndCommand::Wait { frames, .. } => {
                     self.wait_timer = frames.max(30);
+                    self.clear_lines_after_wait = false;
                     return;
                 }
                 EndCommand::WaitAndReset { frames, .. } => {
                     self.wait_timer = frames.max(30);
-                    self.lines.clear();
-                    self.line_dims.clear();
+                    self.clear_lines_after_wait = true;
                     return;
                 }
                 EndCommand::ResetSprites => {
@@ -212,7 +224,8 @@ impl EndingScreen {
         self.enter_staff_roll();
     }
 
-    fn enter_staff_roll(&mut self) {
+    /// Starts the staff roll phase directly (harness/lifecycle entry point).
+    pub fn enter_staff_roll(&mut self) {
         self.phase = 1;
         self.frame = 0;
         self.lines.clear();
@@ -244,10 +257,20 @@ impl EndingScreen {
                 }
             } else if advance {
                 self.wait_timer = 0;
+                if self.clear_lines_after_wait {
+                    self.lines.clear();
+                    self.line_dims.clear();
+                    self.clear_lines_after_wait = false;
+                }
                 self.step_script();
             } else if self.wait_timer > 0 {
                 self.wait_timer -= 1;
                 if self.wait_timer == 0 {
+                    if self.clear_lines_after_wait {
+                        self.lines.clear();
+                        self.line_dims.clear();
+                        self.clear_lines_after_wait = false;
+                    }
                     self.step_script();
                 }
             }

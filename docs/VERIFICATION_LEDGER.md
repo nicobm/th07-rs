@@ -108,6 +108,12 @@ For automated `verify_gameplay` runs only, the harness sets
 - Cases that write `Th07.cfg`, `score.dat` or `replay/` use a temporary sandbox
   directory with links to the real assets, so the user's asset directory is
   never modified.
+- `TH07_VERIFY_START=ending|staff_roll` is a harness-only direct start state
+  used to render the official ending/staff-roll screens from real assets
+  without replaying the full six-stage campaign.
+- The live-audio case temporarily removes `TH07_NO_AUDIO`/`TH07_FAST_FRAMES`,
+  creates a synthetic sandbox `Thbgm.dat` tone (plus real SFX from `Th07.dat`),
+  and records the Pulse/PipeWire monitor source to assert non-silent output.
 
 Do **not** set these variables for human play, visual debugging or interactive
 playtests: normal runs leave them unset and keep the visible fullscreen Wayland
@@ -153,11 +159,11 @@ them.
 | :--- | ---: | ---: | ---: |
 | Golden format / pipeline checks | 22 | 22 | 100.00% |
 | Headless scenarios | 16 | 16 | 100.00% |
-| Live-asset scenarios | 18 | 20 | 90.00% |
-| All required scenarios | 34 | 36 | 94.44% |
+| Live-asset scenarios | 20 | 20 | 100.00% |
+| All required scenarios | 36 | 36 | 100.00% |
 | Engineering guardrails | 3 | 3 | 100.00% |
 
-Detected Rust `#[test]` functions: 372.
+Detected Rust `#[test]` functions: 373.
 
 ### Engineering guardrails
 
@@ -233,7 +239,7 @@ Guardrails passing: 3 / 3 (100.00%).
 | replay_browser_playback | live-assets | `example:tools/verify_gameplay.rs::replay_browser_playback` | covered | Replay Browser lists a sandbox .rpy, starts it and renders a non-blank gameplay frame |
 | replay_record_and_playback | live-assets | `example:tools/verify_gameplay.rs::replay_record_and_playback` | covered | Retry-path Result sequence saves the live-recorded T7RP replay into sandbox replay/ and Replay Browser plays it back |
 | stages_2_to_6_and_extra_phantasm | live-assets | `example:tools/verify_gameplay.rs::stages_2_to_6_and_extra_phantasm` | covered | Practice stages 2-6 and Extra/Phantasm stages render non-blank distinct frames using an unlocked score sandbox |
-| ending_playback | live-assets | — | uncovered | Ending and staff-roll playback from real assets not scripted yet |
+| ending_playback | live-assets | `example:tools/verify_gameplay.rs::ending_playback` | covered | Real .end epilogue and staff-roll screens render distinct non-blank frames from official assets with harness start state |
 | all_shot_types_and_difficulties | live-assets | `example:tools/verify_gameplay.rs::all_shot_types_and_difficulties` | covered | All 6 shot types x 6 difficulties start Stage 1/Extra/Phantasm with an unlocked score sandbox and render non-blank frames |
-| live_audio_bgm_sfx | live-assets | — | uncovered | Live BGM/SFX output not asserted (verify_gameplay runs with TH07_NO_AUDIO=1) |
+| live_audio_bgm_sfx | live-assets | `example:tools/verify_gameplay.rs::live_audio_bgm_sfx` | covered | Live Pulse/PipeWire monitor captures non-silent synthetic BGM tone and real Th07.dat SFX output |
 <!-- VERIFICATION-LEDGER:END -->

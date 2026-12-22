@@ -117,4 +117,6 @@ These hooks are only for the automated harness: never set them for human play, m
 debugging or interactive playtests. Normal runs without these variables keep the visible
 fullscreen Wayland window. Cases that write `Th07.cfg`, `score.dat` or `replay/` must use
 a temporary sandbox with links to the real assets instead of modifying the user's asset
-directory.
+directory. `TH07_VERIFY_START=ending|staff_roll` is likewise harness-only and used solely
+to render the ending/staff-roll screens for automated verification; normal runs leave it
+unset.

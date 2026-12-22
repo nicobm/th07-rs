@@ -1302,14 +1302,32 @@ pub fn run_game_loop() -> Result<(), String> {
     )?;
     let mut supervisor = Supervisor::new();
     supervisor.init();
+    // Harness-only direct start state for long-progression screens that need
+    // real assets/scripts without replaying the full game beforehand. Normal
+    // runs leave `TH07_VERIFY_START` unset.
+    if let Ok(start) = std::env::var("TH07_VERIFY_START") {
+        match start.as_str() {
+            "ending" => {
+                supervisor.game.finished = true;
+                supervisor.ending.enter_for_shot(supervisor.game.shot_type);
+                supervisor.state = SupervisorState::Ending;
+            }
+            "staff_roll" => {
+                supervisor.game.finished = true;
+                supervisor.ending.enter_for_shot(supervisor.game.shot_type);
+                supervisor.ending.enter_staff_roll();
+                supervisor.state = SupervisorState::Ending;
+            }
+            _ => {}
+        }
+    }
 
     // `TH07_TRACE_FRAMES=1` prints one line per second of game time. If the
     // loop ever stalls, the last line names the exact frame/state/subsystem
     // counts, which is the quickest way to tell a deadlock (frame stops
     // advancing) from a slow frame (frame advances, fps collapses).
     let trace = std::env::var_os("TH07_TRACE_FRAMES").is_some();
-    let skip_frame_sleep = std::env::var_os("TH07_FAST_FRAMES").is_some()
-        || std::env::var_os("TH07_EXIT_AFTER_FRAMES").is_some();
+    let skip_frame_sleep = std::env::var_os("TH07_FAST_FRAMES").is_some();
 
     let frame_dur = Duration::from_nanos(16_666_667);
     let mut fps_timer = Instant::now();

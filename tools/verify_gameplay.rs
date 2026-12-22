@@ -9,10 +9,18 @@
 //! `TH07_FAST_FRAMES=1` advances 60 Hz logic without wall-clock sleep and
 //! skips swapchain presentation except for an offscreen capture at
 //! `TH07_DUMP_AT_FRAME`, and `TH07_NO_AUDIO=1` disables live audio output.
+//! `TH07_VERIFY_START=ending|staff_roll` is a harness-only direct start state
+//! for long-progression ending screens; normal runs leave it unset.
 
 use std::collections::HashSet;
+use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use oxisound_core::{InputStream, StreamConfig};
+use oxisound_pulse::{PulseDevice, PulseDeviceRole};
 
 const CASE_TITLE_VULKAN: &str = "title_vulkan";
 const CASE_MENU_OPEN: &str = "menu_open";
@@ -31,6 +39,8 @@ const CASE_STAGE1_BOSS: &str = "stage1_boss_and_spellcard";
 const CASE_OPTIONS_KEY_REMAP: &str = "options_key_remap";
 const CASE_RESULT_NAME_ENTRY: &str = "result_name_entry_live";
 const CASE_REPLAY_RECORD: &str = "replay_record_and_playback";
+const CASE_ENDING: &str = "ending_playback";
+const CASE_LIVE_AUDIO: &str = "live_audio_bgm_sfx";
 const CASE_GL_ZINK_FALLBACK: &str = "gl_zink_fallback";
 
 fn link_asset(src: &Path, dst: &Path) -> Result<(), String> {
@@ -117,6 +127,52 @@ impl SandboxDir {
         }
         std::fs::write(sandbox.path.join("score.dat"), scores.to_bytes())
             .map_err(|e| format!("write sandbox score.dat: {e}"))?;
+        Ok(sandbox)
+    }
+
+    fn for_live_audio(assets_dir: &Path, with_bgm_tone: bool) -> Result<Self, String> {
+        let sandbox = Self::for_assets(assets_dir)?;
+        let bgm_path = sandbox.path.join("Thbgm.dat");
+        let _ = std::fs::remove_file(&bgm_path);
+        if with_bgm_tone {
+            let index = th07::assets::AssetIndex::scan(assets_dir);
+            let dat = index
+                .th07_dat
+                .ok_or_else(|| "Th07.dat missing for audio sandbox".to_owned())?;
+            let archive = th07::pbg4::Pbg4Archive::open(&dat)
+                .map_err(|e| format!("open archive for audio fmt: {e}"))?;
+            let fmt_bytes = archive
+                .read_entry("thbgm.fmt")
+                .map_err(|e| format!("read thbgm.fmt: {e}"))?;
+            let tracks = th07::sound::ThBgmFormat::parse_table(&fmt_bytes);
+            let track = tracks
+                .iter()
+                .find(|track| track.name.eq_ignore_ascii_case("th07_01.wav"))
+                .or_else(|| tracks.first())
+                .ok_or_else(|| "no BGM tracks in thbgm.fmt".to_owned())?;
+            let start = u64::from(track.start_offset);
+            let total = u64::from(track.total_length).max(4);
+            let rate = track.sample_rate.max(8000);
+            let channels = usize::from(track.channels.max(1));
+            let mut file = std::fs::File::create(&bgm_path)
+                .map_err(|e| format!("create synthetic Thbgm.dat: {e}"))?;
+            file.set_len(start + total)
+                .map_err(|e| format!("size synthetic Thbgm.dat: {e}"))?;
+            file.seek(SeekFrom::Start(start))
+                .map_err(|e| format!("seek synthetic Thbgm.dat: {e}"))?;
+            let frames = rate * 2;
+            let mut pcm = Vec::with_capacity(frames as usize * channels * 2);
+            for frame in 0..frames {
+                let sample =
+                    (frame as f32 * 440.0 * std::f32::consts::TAU / rate as f32).sin() * 0.5;
+                let value = (sample * 32767.0) as i16;
+                for _ in 0..channels {
+                    pcm.extend_from_slice(&value.to_le_bytes());
+                }
+            }
+            file.write_all(&pcm)
+                .map_err(|e| format!("write synthetic Thbgm.dat: {e}"))?;
+        }
         Ok(sandbox)
     }
 
@@ -256,6 +312,76 @@ fn run_capture(
     )
 }
 
+type PulseMonitorHandle = (Arc<AtomicBool>, std::thread::JoinHandle<(f32, usize)>);
+
+fn spawn_pulse_monitor() -> Result<PulseMonitorHandle, String> {
+    let descriptors = PulseDevice::enumerate_details("th07_verify_audio")
+        .map_err(|e| format!("enumerate Pulse/PipeWire devices: {e}"))?;
+    let monitor = descriptors
+        .iter()
+        .find(|desc| desc.role == PulseDeviceRole::Source && desc.is_monitor)
+        .ok_or_else(|| "no Pulse/PipeWire monitor source available".to_owned())?;
+    let device = PulseDevice::open_named(
+        &monitor.name,
+        PulseDeviceRole::Source,
+        "th07_verify_audio",
+    )
+    .map_err(|e| format!("open audio monitor {}: {e}", monitor.name))?;
+    let mut input = device
+        .open_input_concrete(StreamConfig::stereo_44k())
+        .map_err(|e| format!("open audio monitor stream: {e}"))?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_thread = Arc::clone(&stop);
+    let handle = std::thread::spawn(move || {
+        let mut buf = [0.0f32; 1024];
+        let mut peak = 0.0f32;
+        let mut samples = 0usize;
+        while !stop_thread.load(Ordering::Relaxed) {
+            match input.read(&mut buf) {
+                Ok(n) => {
+                    for &sample in &buf[..n] {
+                        peak = peak.max(sample.abs());
+                    }
+                    samples += n;
+                }
+                Err(_) => break,
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        (peak, samples)
+    });
+    Ok((stop, handle))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_capture_with_audio_monitor(
+    bin: &Path,
+    assets_dir: &Path,
+    out_png: &Path,
+    dump_frame: u32,
+    exit_frame: u32,
+    script: &str,
+    extra_env: &[(&str, Option<&str>)],
+) -> Result<(u32, u32, usize, f32, usize), String> {
+    let (stop, handle) = spawn_pulse_monitor()?;
+    let capture = run_capture_env(
+        bin,
+        assets_dir,
+        out_png,
+        dump_frame,
+        exit_frame,
+        script,
+        None,
+        extra_env,
+    );
+    stop.store(true, Ordering::Relaxed);
+    let (peak, samples) = handle
+        .join()
+        .map_err(|_| "audio monitor thread panicked".to_owned())?;
+    let (w, h, colors) = capture?;
+    Ok((w, h, colors, peak, samples))
+}
+
 fn png_digest(path: &Path) -> Result<u64, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
@@ -295,20 +421,20 @@ fn main() {
     let retry_png = tmp.join("th07_verify_retry.png");
     let gl_png = tmp.join("th07_verify_gl.png");
 
-    println!("[1/18] {CASE_TITLE_VULKAN}: Capturing Title Screen (Vulkan)...");
+    println!("[1/20] {CASE_TITLE_VULKAN}: Capturing Title Screen (Vulkan)...");
     let (tw, th, t_colors) = run_capture(&bin, &assets_dir, &title_png, 25, 35, "", None)
         .expect("title screen capture failed");
     println!("  OK: {tw}x{th}, {t_colors} quantized colors ({})", title_png.display());
     assert!(t_colors > 40, "title screen looks blank ({t_colors} colors)");
 
-    println!("[2/18] {CASE_MENU_OPEN}: Capturing Difficulty Select menu after scripted confirm...");
+    println!("[2/20] {CASE_MENU_OPEN}: Capturing Difficulty Select menu after scripted confirm...");
     let (mw, mh, m_colors) =
         run_capture(&bin, &assets_dir, &menu_png, 45, 55, "20-23:z", None)
             .expect("menu open capture failed");
     println!("  OK: {mw}x{mh}, {m_colors} quantized colors ({})", menu_png.display());
     assert!(m_colors > 40, "menu screen looks blank ({m_colors} colors)");
 
-    println!("[3/18] {CASE_OPTIONS_KEY_CONFIG}: Capturing Options and Key Config screens...");
+    println!("[3/20] {CASE_OPTIONS_KEY_CONFIG}: Capturing Options and Key Config screens...");
     let options_script = "20-23:s,30-33:s,40-43:s,50-53:s,60-63:s,70-73:z";
     let (ow, oh, o_colors) =
         run_capture(&bin, &assets_dir, &options_png, 90, 100, options_script, None)
@@ -329,7 +455,7 @@ fn main() {
         "key config screen should differ from options screen"
     );
 
-    println!("[4/18] {CASE_OPTIONS_SAVE}: Changing Initial Lives and verifying Th07.cfg save...");
+    println!("[4/20] {CASE_OPTIONS_SAVE}: Changing Initial Lives and verifying Th07.cfg save...");
     let sandbox = SandboxDir::for_assets(&assets_dir).expect("create config sandbox");
     let base_config = th07::replay::Th07Config::default();
     let expected_lives = {
@@ -361,7 +487,7 @@ fn main() {
     );
     drop(sandbox);
 
-    println!("[5/18] {CASE_MUSIC_ROOM}: Capturing Music Room list and selected-track comment...");
+    println!("[5/20] {CASE_MUSIC_ROOM}: Capturing Music Room list and selected-track comment...");
     let music_script = "20-23:s,30-33:s,40-43:s,50-53:s,60-63:z";
     let (mlw, mlh, ml_colors) =
         run_capture(&bin, &assets_dir, &music_list_png, 150, 160, music_script, None)
@@ -381,7 +507,7 @@ fn main() {
         "selecting a track should change the music room frame"
     );
 
-    println!("[6/18] {CASE_PAUSE_MENU}: Capturing pause menu during Stage 1...");
+    println!("[6/20] {CASE_PAUSE_MENU}: Capturing pause menu during Stage 1...");
     let stage_enter_script = "20-23:z,40-43:z,60-63:z";
     let (pcw, pch, pc_colors) = run_capture(
         &bin,
@@ -407,7 +533,7 @@ fn main() {
         "pause menu overlay should change the stage frame"
     );
 
-    println!("[7/18] {CASE_RESULT_MENU}: Capturing Result menu difficulty select and score page...");
+    println!("[7/20] {CASE_RESULT_MENU}: Capturing Result menu difficulty select and score page...");
     let result_script = "20-23:s,30-33:s,40-43:s,50-53:z";
     let (rdw, rdh, rd_colors) =
         run_capture(&bin, &assets_dir, &result_difficulty_png, 150, 160, result_script, None)
@@ -426,7 +552,7 @@ fn main() {
         "selecting a difficulty should open a different result page"
     );
 
-    println!("[8/18] {CASE_DEMO_REPLAY}: Letting the title idle into built-in demo replay playback...");
+    println!("[8/20] {CASE_DEMO_REPLAY}: Letting the title idle into built-in demo replay playback...");
     let (dw, dh, d_colors) =
         run_capture(&bin, &assets_dir, &demo_png, 920, 940, "", None)
             .expect("demo replay capture failed");
@@ -438,7 +564,7 @@ fn main() {
         "auto-demo replay playback should leave the title screen"
     );
 
-    println!("[9/18] {CASE_STAGE1_VULKAN}: Capturing Stage 1 Gameplay (3D STD + ECL + ANM sprites)...");
+    println!("[9/20] {CASE_STAGE1_VULKAN}: Capturing Stage 1 Gameplay (3D STD + ECL + ANM sprites)...");
     let script = "20-23:z,40-43:z,60-63:z,90-240:z,150-240:shift";
     let (sw, sh, s_colors) =
         run_capture(&bin, &assets_dir, &stage1_png, 220, 235, script, None)
@@ -446,7 +572,7 @@ fn main() {
     println!("  OK: {sw}x{sh}, {s_colors} quantized colors ({})", stage1_png.display());
     assert!(s_colors > 40, "stage 1 frame looks blank ({s_colors} colors)");
 
-    println!("[10/18] {CASE_RETRY_FLOW}: Idling Stage 1 until the retry/continue menu appears...");
+    println!("[10/20] {CASE_RETRY_FLOW}: Idling Stage 1 until the retry/continue menu appears...");
     let (rw, rh, r_colors) = run_capture(
         &bin,
         &assets_dir,
@@ -465,7 +591,7 @@ fn main() {
         "retry menu should differ from active Stage 1 gameplay"
     );
 
-    println!("[11/18] {CASE_STAGES_EXTRA}: Capturing Practice stages 2-6 and Extra/Phantasm...");
+    println!("[11/20] {CASE_STAGES_EXTRA}: Capturing Practice stages 2-6 and Extra/Phantasm...");
     let stage_sandbox =
         SandboxDir::for_unlocked_gameplay(&assets_dir).expect("create unlocked score sandbox");
     let mut stage_digests = HashSet::new();
@@ -520,7 +646,7 @@ fn main() {
     drop(stage_sandbox);
 
     println!(
-        "[12/18] {CASE_ALL_SHOTS_DIFFS}: Capturing all 6 shot types x 6 difficulties in Stage 1..."
+        "[12/20] {CASE_ALL_SHOTS_DIFFS}: Capturing all 6 shot types x 6 difficulties in Stage 1..."
     );
     let matrix_sandbox =
         SandboxDir::for_unlocked_gameplay(&assets_dir).expect("create matrix score sandbox");
@@ -601,7 +727,7 @@ fn main() {
     );
     drop(matrix_sandbox);
 
-    println!("[13/18] {CASE_REPLAY_BROWSER}: Playing a sandbox .rpy through the Replay Browser...");
+    println!("[13/20] {CASE_REPLAY_BROWSER}: Playing a sandbox .rpy through the Replay Browser...");
     let replay_sandbox =
         SandboxDir::for_replay_playback(&assets_dir).expect("create replay sandbox");
     let replay_png = tmp.join("th07_verify_replay.png");
@@ -618,7 +744,7 @@ fn main() {
     );
     drop(replay_sandbox);
 
-    println!("[14/18] {CASE_STAGE1_BOSS}: Capturing Stage 1 Cirno boss spellcard with 4-life sandbox...");
+    println!("[14/20] {CASE_STAGE1_BOSS}: Capturing Stage 1 Cirno boss spellcard with 4-life sandbox...");
     let boss_sandbox =
         SandboxDir::for_stage1_boss(&assets_dir).expect("create stage1 boss sandbox");
     let boss_png = tmp.join("th07_verify_stage1_boss.png");
@@ -641,7 +767,7 @@ fn main() {
     );
     drop(boss_sandbox);
 
-    println!("[15/18] {CASE_OPTIONS_KEY_REMAP}: Remapping Shoot to Q through Key Config...");
+    println!("[15/20] {CASE_OPTIONS_KEY_REMAP}: Remapping Shoot to Q through Key Config...");
     let remap_sandbox = SandboxDir::for_assets(&assets_dir).expect("create remap sandbox");
     let remap_png = tmp.join("th07_verify_key_remap.png");
     let remap_script = "20-23:s,30-33:s,40-43:s,50-53:s,60-63:s,70-73:z,90-93:s,100-103:s,110-113:s,120-123:s,130-133:s,140-143:s,150-153:s,160-163:z,180-183:z,200-203:q,230-233:esc";
@@ -663,7 +789,7 @@ fn main() {
         .expect("saved remap Th07.cfg should parse");
     drop(remap_sandbox);
 
-    println!("[16/18] {CASE_RESULT_NAME_ENTRY}: Capturing Result name-entry alphabet grid...");
+    println!("[16/20] {CASE_RESULT_NAME_ENTRY}: Capturing Result name-entry alphabet grid...");
     let name_sandbox =
         SandboxDir::for_clean_scores(&assets_dir, false).expect("create name-entry sandbox");
     let name_png = tmp.join("th07_verify_result_name_entry.png");
@@ -681,7 +807,7 @@ fn main() {
     drop(name_sandbox);
 
     println!(
-        "[17/18] {CASE_REPLAY_RECORD}: Recording, saving and replaying a live Stage 1 run..."
+        "[17/20] {CASE_REPLAY_RECORD}: Recording, saving and replaying a live Stage 1 run..."
     );
     let record_sandbox = SandboxDir::for_clean_scores(&assets_dir, true)
         .expect("create replay-record sandbox");
@@ -731,7 +857,93 @@ fn main() {
     );
     drop(record_sandbox);
 
-    println!("[18/18] {CASE_GL_ZINK_FALLBACK}: Capturing Title Screen via OpenGL / Mesa Zink fallback...");
+    println!("[18/20] {CASE_ENDING}: Capturing ending epilogue and staff roll from real .end assets...");
+    let ending_png = tmp.join("th07_verify_ending.png");
+    let (ew, eh, e_colors) = run_capture_env(
+        &bin,
+        &assets_dir,
+        &ending_png,
+        420,
+        440,
+        "",
+        None,
+        &[("TH07_VERIFY_START", Some("ending"))],
+    )
+    .expect("ending epilogue capture failed");
+    println!("  OK ending epilogue: {ew}x{eh}, {e_colors} quantized colors");
+    assert!(e_colors > 40, "ending epilogue frame looks blank");
+    assert_ne!(
+        png_digest(&title_png).expect("title digest"),
+        png_digest(&ending_png).expect("ending digest"),
+        "ending epilogue should differ from the title screen"
+    );
+    let staff_png = tmp.join("th07_verify_staff_roll.png");
+    let (stfw, stfh, stf_colors) = run_capture_env(
+        &bin,
+        &assets_dir,
+        &staff_png,
+        180,
+        200,
+        "",
+        None,
+        &[("TH07_VERIFY_START", Some("staff_roll"))],
+    )
+    .expect("staff roll capture failed");
+    println!("  OK staff roll: {stfw}x{stfh}, {stf_colors} quantized colors");
+    assert!(stf_colors > 40, "staff roll frame looks blank");
+    assert_ne!(
+        png_digest(&ending_png).expect("ending digest"),
+        png_digest(&staff_png).expect("staff roll digest"),
+        "staff roll should differ from the ending epilogue"
+    );
+
+    println!("[19/20] {CASE_LIVE_AUDIO}: Verifying live Pulse/PipeWire BGM and SFX output...");
+    let bgm_sandbox =
+        SandboxDir::for_live_audio(&assets_dir, true).expect("create live BGM sandbox");
+    let bgm_png = tmp.join("th07_verify_audio_bgm.png");
+    let (aw, ah, a_colors, bgm_peak, bgm_samples) = run_capture_with_audio_monitor(
+        &bin,
+        bgm_sandbox.path(),
+        &bgm_png,
+        60,
+        100,
+        "",
+        &[("TH07_NO_AUDIO", None), ("TH07_FAST_FRAMES", None)],
+    )
+    .expect("live BGM audio capture failed");
+    println!(
+        "  OK live BGM: {aw}x{ah}, {a_colors} colors, monitor peak {bgm_peak:.4} ({bgm_samples} samples)"
+    );
+    assert!(a_colors > 40, "live BGM frame looks blank");
+    assert!(
+        bgm_peak > 0.01 && bgm_samples > 0,
+        "live BGM monitor heard only silence (peak {bgm_peak}, samples {bgm_samples})"
+    );
+    drop(bgm_sandbox);
+    let sfx_sandbox =
+        SandboxDir::for_live_audio(&assets_dir, false).expect("create live SFX sandbox");
+    let sfx_png = tmp.join("th07_verify_audio_sfx.png");
+    let (sw2, sh2, s2_colors, sfx_peak, sfx_samples) = run_capture_with_audio_monitor(
+        &bin,
+        sfx_sandbox.path(),
+        &sfx_png,
+        50,
+        80,
+        "20-23:z",
+        &[("TH07_NO_AUDIO", None), ("TH07_FAST_FRAMES", None)],
+    )
+    .expect("live SFX audio capture failed");
+    println!(
+        "  OK live SFX: {sw2}x{sh2}, {s2_colors} colors, monitor peak {sfx_peak:.4} ({sfx_samples} samples)"
+    );
+    assert!(s2_colors > 40, "live SFX frame looks blank");
+    assert!(
+        sfx_peak > 0.01 && sfx_samples > 0,
+        "live SFX monitor heard only silence (peak {sfx_peak}, samples {sfx_samples})"
+    );
+    drop(sfx_sandbox);
+
+    println!("[20/20] {CASE_GL_ZINK_FALLBACK}: Capturing Title Screen via OpenGL / Mesa Zink fallback...");
     let (gw, gh, g_colors) =
         run_capture(&bin, &assets_dir, &gl_png, 25, 35, "", Some("gl"))
             .expect("OpenGL fallback capture failed");

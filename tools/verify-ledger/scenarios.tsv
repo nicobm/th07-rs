@@ -32,6 +32,6 @@ demo_replay_playback	live-assets	example:tools/verify_gameplay.rs::demo_replay_p
 replay_browser_playback	live-assets	example:tools/verify_gameplay.rs::replay_browser_playback	Replay Browser lists a sandbox .rpy, starts it and renders a non-blank gameplay frame
 replay_record_and_playback	live-assets	example:tools/verify_gameplay.rs::replay_record_and_playback	Retry-path Result sequence saves the live-recorded T7RP replay into sandbox replay/ and Replay Browser plays it back
 stages_2_to_6_and_extra_phantasm	live-assets	example:tools/verify_gameplay.rs::stages_2_to_6_and_extra_phantasm	Practice stages 2-6 and Extra/Phantasm stages render non-blank distinct frames using an unlocked score sandbox
-ending_playback	live-assets	-	Ending and staff-roll playback from real assets not scripted yet
+ending_playback	live-assets	example:tools/verify_gameplay.rs::ending_playback	Real .end epilogue and staff-roll screens render distinct non-blank frames from official assets with harness start state
 all_shot_types_and_difficulties	live-assets	example:tools/verify_gameplay.rs::all_shot_types_and_difficulties	All 6 shot types x 6 difficulties start Stage 1/Extra/Phantasm with an unlocked score sandbox and render non-blank frames
-live_audio_bgm_sfx	live-assets	-	Live BGM/SFX output not asserted (verify_gameplay runs with TH07_NO_AUDIO=1)
+live_audio_bgm_sfx	live-assets	example:tools/verify_gameplay.rs::live_audio_bgm_sfx	Live Pulse/PipeWire monitor captures non-silent synthetic BGM tone and real Th07.dat SFX output
