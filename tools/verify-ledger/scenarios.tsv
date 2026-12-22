@@ -24,7 +24,7 @@ pause_menu	live-assets	example:tools/verify_gameplay.rs::pause_menu	Pause menu o
 retry_flow	live-assets	example:tools/verify_gameplay.rs::retry_flow	Idling Stage 1 until lives are exhausted renders the retry/continue menu frame
 options_and_key_config_screens	live-assets	example:tools/verify_gameplay.rs::options_and_key_config_screens	Options menu and Key Config screen render after scripted title-menu navigation
 options_save	live-assets	example:tools/verify_gameplay.rs::options_save	Changing Initial Lives in Options writes a parseable 56-byte Th07.cfg in an isolated temp sandbox
-options_key_remap	live-assets	-	Live key capture and rebinding from real keyboard events not scripted yet
+options_key_remap	live-assets	example:tools/verify_gameplay.rs::options_key_remap	Key Config captures scripted Q for Shoot, updates the label and saves a parseable Th07.cfg in sandbox
 music_room_navigation	live-assets	example:tools/verify_gameplay.rs::music_room_navigation	Music room list renders and selecting a track updates the comment frame
 result_menu_navigation	live-assets	example:tools/verify_gameplay.rs::result_menu_navigation	Result menu difficulty-select screen and selected-difficulty score page render
 result_name_entry_live	live-assets	-	Result name-entry, replay-save and score insertion flow not scripted yet

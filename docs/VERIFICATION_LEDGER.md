@@ -102,6 +102,9 @@ For automated `verify_gameplay` runs only, the harness sets
   backend before dumping the PNG.
 - `TH07_FAST_BOOT=1` is reserved for harness fast startup; `TH07_NO_AUDIO=1`
   disables live audio for deterministic captures.
+- `TH07_SCRIPT_KEYS` feeds menu/gameplay inputs and also supplies the key
+  event for the automated Key Config capture/rebind case; normal runs without
+  the harness environment continue to use real winit keyboard events.
 - Cases that write `Th07.cfg`, `score.dat` or `replay/` use a temporary sandbox
   directory with links to the real assets, so the user's asset directory is
   never modified.
@@ -150,8 +153,8 @@ them.
 | :--- | ---: | ---: | ---: |
 | Golden format / pipeline checks | 22 | 22 | 100.00% |
 | Headless scenarios | 16 | 16 | 100.00% |
-| Live-asset scenarios | 15 | 20 | 75.00% |
-| All required scenarios | 31 | 36 | 86.11% |
+| Live-asset scenarios | 16 | 20 | 80.00% |
+| All required scenarios | 32 | 36 | 88.89% |
 | Engineering guardrails | 3 | 3 | 100.00% |
 
 Detected Rust `#[test]` functions: 372.
@@ -222,7 +225,7 @@ Guardrails passing: 3 / 3 (100.00%).
 | retry_flow | live-assets | `example:tools/verify_gameplay.rs::retry_flow` | covered | Idling Stage 1 until lives are exhausted renders the retry/continue menu frame |
 | options_and_key_config_screens | live-assets | `example:tools/verify_gameplay.rs::options_and_key_config_screens` | covered | Options menu and Key Config screen render after scripted title-menu navigation |
 | options_save | live-assets | `example:tools/verify_gameplay.rs::options_save` | covered | Changing Initial Lives in Options writes a parseable 56-byte Th07.cfg in an isolated temp sandbox |
-| options_key_remap | live-assets | — | uncovered | Live key capture and rebinding from real keyboard events not scripted yet |
+| options_key_remap | live-assets | `example:tools/verify_gameplay.rs::options_key_remap` | covered | Key Config captures scripted Q for Shoot, updates the label and saves a parseable Th07.cfg in sandbox |
 | music_room_navigation | live-assets | `example:tools/verify_gameplay.rs::music_room_navigation` | covered | Music room list renders and selecting a track updates the comment frame |
 | result_menu_navigation | live-assets | `example:tools/verify_gameplay.rs::result_menu_navigation` | covered | Result menu difficulty-select screen and selected-difficulty score page render |
 | result_name_entry_live | live-assets | — | uncovered | Result name-entry, replay-save and score insertion flow not scripted yet |

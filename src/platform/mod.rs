@@ -420,6 +420,29 @@ fn script_key_bits(frame: u32) -> u16 {
         .fold(0u16, |acc, &(_, _, bit)| acc | bit)
 }
 
+/// Maps scripted harness key bits to a representative `KeyCode` so Key
+/// Config capture can be exercised by `TH07_SCRIPT_KEYS` (normal gameplay
+/// input still comes from winit events when no script env is set).
+fn scripted_capture_code(bits: u16) -> Option<KeyCode> {
+    if bits & button::TH_BUTTON_Q != 0 {
+        Some(KeyCode::KeyQ)
+    } else if bits & button::TH_BUTTON_RESET != 0 {
+        Some(KeyCode::KeyR)
+    } else if bits & button::TH_BUTTON_ENTER != 0 {
+        Some(KeyCode::Enter)
+    } else if bits & button::TH_BUTTON_UP != 0 {
+        Some(KeyCode::ArrowUp)
+    } else if bits & button::TH_BUTTON_DOWN != 0 {
+        Some(KeyCode::ArrowDown)
+    } else if bits & button::TH_BUTTON_LEFT != 0 {
+        Some(KeyCode::ArrowLeft)
+    } else if bits & button::TH_BUTTON_RIGHT != 0 {
+        Some(KeyCode::ArrowRight)
+    } else {
+        None
+    }
+}
+
 /// `GameWindow::InitD3dRendering` backend selection replacement: prefer
 /// Vulkan, but honour `TH07_BACKEND=gl` / `zink` for the OpenGL fallback.
 fn forces_gl_backend(value: Option<&str>) -> bool {
@@ -1932,7 +1955,18 @@ pub fn raw_input_bits() -> u16 {
         return 0;
     };
     let frame = backend.frames.load(Ordering::Relaxed);
-    backend.input.bits() | debug_key_bits() | script_key_bits(frame)
+    let mut scripted = script_key_bits(frame);
+    if scripted != 0
+        && REBIND_CAPTURE.load(Ordering::Relaxed)
+        && let Some(code) = scripted_capture_code(scripted)
+        && let Ok(mut slot) = captured_key_slot().lock()
+        && slot.is_none()
+    {
+        *slot = Some(code);
+        REBIND_CAPTURE.store(false, Ordering::Relaxed);
+        scripted = 0;
+    }
+    backend.input.bits() | debug_key_bits() | scripted
 }
 
 #[must_use]
