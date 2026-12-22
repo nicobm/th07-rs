@@ -133,7 +133,7 @@ aggregated by module using the same rules), adjust
 | `DSound` | `src/audio/output.rs`<br>`src/sound/bgm.rs` | verified | 34 | 7,680 | DirectSound manager/buffer/streaming WAV classes replaced by pure-Rust oxisound-pulse mixer and WAV/PCM decoders; WAV parsing, streaming loop/restart, fade-out, SFX voice pool and millibel gain verified by Rust tests |
 | `ReplayManager` | `src/replay/controller.rs`<br>`src/replay/file_format.rs` | verified | 12 | 7,675 | Replay recording/playback control, RNG sync and T7RP save/validation |
 | `ItemManager` | `src/item.rs`<br>`src/gamemanager.rs`<br>`src/combat/mod.rs` | verified | 8 | 6,240 | Item spawn, gravity, collection, cancel and draw |
-| `MidiOutput` | `src/core/midi.rs`<br>`src/audio/output.rs`<br>`src/sound.rs` | verified | 31 | 6,129 | SMF parsing, per-track sequencing, running status, tempo/loops, fade-out and channel state verified by tests; Windows MIDI device replaced by pure-Rust software synth backend |
+| `MidiOutput` | `src/midi.rs`<br>`src/audio/output.rs`<br>`src/sound.rs` | verified | 31 | 6,129 | SMF parsing, per-track sequencing, running status, tempo/loops, fade-out and channel state verified by tests; Windows MIDI device replaced by pure-Rust software synth backend |
 | `Ending` | `src/ending.rs`<br>`src/screens/ending.rs` | verified | 10 | 6,048 | Ending script parsing, epilogue/staff-roll screen and fade helpers |
 | `ScreenEffect` | `src/screeneffect.rs`<br>`src/effect.rs` | verified | 14 | 4,272 | Fade, pulse, fullscreen/playfield colors and screen-shake effects |
 | `MusicRoom` | `src/musicscreen.rs`<br>`src/screens/mod.rs` | verified | 8 | 3,877 | Music Room track title/comment parsing, CJK title/comment textures and menu interaction |

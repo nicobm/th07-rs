@@ -27,6 +27,7 @@ pub mod gui;
 pub mod installer;
 pub mod item;
 pub mod lzss;
+pub mod midi;
 pub mod musicscreen;
 pub mod pbg4;
 #[cfg(feature = "vulkan")]

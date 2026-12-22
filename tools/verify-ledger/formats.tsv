@@ -7,7 +7,7 @@ T7RP replay checksum validation	replay	test:src/replay/file_format.rs::corrupted
 T7RP replay obfuscation	replay	test:tools/byte_exact.rs::replay_obfuscation_and_checksum	Replay encrypt/decrypt and checksum stability
 thbgm.fmt 52-byte record	audio	test:tools/byte_exact.rs::thbgm_fmt_record_parsing	0x34-byte track record layout, offsets, loop and PCM format fields
 WAV PCM parser and stereo mixer	audio	test:src/audio/output.rs::wav_parser_reads_8bit_mono_with_junk_and_rejects_unsupported_depth	RIFF/WAVE chunk parsing for 8/16-bit PCM, mono/stereo upmix and unsupported-depth rejection
-MIDI SMF parsing and playback	audio	test:src/core/midi.rs::playback_delivers_note_messages_and_loops	SMF parsing, tempo/loop sequencing and software-synth note delivery
+MIDI SMF parsing and playback	audio	test:src/midi.rs::playback_delivers_note_messages_and_loops	SMF parsing, tempo/loop sequencing and software-synth note delivery
 TextHelper DIB/texture pipeline	ui	test:src/ui/text_helper.rs::render_text_to_texture_pipeline_clips_to_dest_rect_and_honors_x_pos	2x supersampled glyph rasterization, alpha inversion, surface copy and destination-rect clipping
 ANM bytecode VM	anm	test:src/spriteengine.rs::anm_jump_uses_the_byte_offset_and_time	ANM instruction offsets, jump targets and script timing
 SHT shot-data parsing	player	test:src/player/sht_parser.rs::parses_synthetic_sht_header_and_levels	SHT header, shot levels and bullet entries
