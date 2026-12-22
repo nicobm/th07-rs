@@ -20,10 +20,13 @@ stage1_vulkan	live-assets	example:tools/verify_gameplay.rs::stage1_vulkan	Stage 
 gl_zink_fallback	live-assets	example:tools/verify_gameplay.rs::gl_zink_fallback	Title renders through OpenGL/Mesa Zink fallback
 menu_open	live-assets	example:tools/verify_gameplay.rs::menu_open	Difficulty Select menu opened with scripted confirm input renders non-blank
 stage1_boss_and_spellcard	live-assets	-	Full stage 1 boss fight and spellcard flow not scripted yet
-pause_and_retry	live-assets	-	Pause menu and retry flow not scripted yet
-options_and_key_config	live-assets	-	Options menu, configuration save and key remap flow not scripted yet
-music_room_navigation	live-assets	-	Music room menu navigation and track playback not scripted yet
-result_screen_and_name_entry	live-assets	-	Result screen and name-entry flow not scripted yet
+pause_menu	live-assets	example:tools/verify_gameplay.rs::pause_menu	Pause menu overlay renders over Stage 1 after scripted Escape and differs from unpaused control
+retry_flow	live-assets	-	Player death, continue and retry menu flow not scripted yet
+options_and_key_config_screens	live-assets	example:tools/verify_gameplay.rs::options_and_key_config_screens	Options menu and Key Config screen render after scripted title-menu navigation
+options_save_and_remap	live-assets	-	Saving options to Th07.cfg and live key rebinding capture not scripted yet
+music_room_navigation	live-assets	example:tools/verify_gameplay.rs::music_room_navigation	Music room list renders and selecting a track updates the comment frame
+result_menu_navigation	live-assets	example:tools/verify_gameplay.rs::result_menu_navigation	Result menu difficulty-select screen and selected-difficulty score page render
+result_name_entry_live	live-assets	-	Result name-entry, replay-save and score insertion flow not scripted yet
 replay_record_and_playback	live-assets	-	Replay record, save and playback flow not scripted yet
 stages_2_to_6_and_extra_phantasm	live-assets	-	Stages 2-6 plus Extra/Phantasm flow not scripted yet
 ending_playback	live-assets	-	Ending and staff-roll playback from real assets not scripted yet

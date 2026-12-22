@@ -127,8 +127,8 @@ them.
 | :--- | ---: | ---: | ---: |
 | Golden format / pipeline checks | 22 | 22 | 100.00% |
 | Headless scenarios | 16 | 16 | 100.00% |
-| Live-asset scenarios | 4 | 14 | 28.57% |
-| All required scenarios | 20 | 30 | 66.67% |
+| Live-asset scenarios | 8 | 17 | 47.06% |
+| All required scenarios | 24 | 33 | 72.73% |
 | Engineering guardrails | 3 | 3 | 100.00% |
 
 Detected Rust `#[test]` functions: 372.
@@ -195,10 +195,13 @@ Guardrails passing: 3 / 3 (100.00%).
 | gl_zink_fallback | live-assets | `example:tools/verify_gameplay.rs::gl_zink_fallback` | covered | Title renders through OpenGL/Mesa Zink fallback |
 | menu_open | live-assets | `example:tools/verify_gameplay.rs::menu_open` | covered | Difficulty Select menu opened with scripted confirm input renders non-blank |
 | stage1_boss_and_spellcard | live-assets | — | uncovered | Full stage 1 boss fight and spellcard flow not scripted yet |
-| pause_and_retry | live-assets | — | uncovered | Pause menu and retry flow not scripted yet |
-| options_and_key_config | live-assets | — | uncovered | Options menu, configuration save and key remap flow not scripted yet |
-| music_room_navigation | live-assets | — | uncovered | Music room menu navigation and track playback not scripted yet |
-| result_screen_and_name_entry | live-assets | — | uncovered | Result screen and name-entry flow not scripted yet |
+| pause_menu | live-assets | `example:tools/verify_gameplay.rs::pause_menu` | covered | Pause menu overlay renders over Stage 1 after scripted Escape and differs from unpaused control |
+| retry_flow | live-assets | — | uncovered | Player death, continue and retry menu flow not scripted yet |
+| options_and_key_config_screens | live-assets | `example:tools/verify_gameplay.rs::options_and_key_config_screens` | covered | Options menu and Key Config screen render after scripted title-menu navigation |
+| options_save_and_remap | live-assets | — | uncovered | Saving options to Th07.cfg and live key rebinding capture not scripted yet |
+| music_room_navigation | live-assets | `example:tools/verify_gameplay.rs::music_room_navigation` | covered | Music room list renders and selecting a track updates the comment frame |
+| result_menu_navigation | live-assets | `example:tools/verify_gameplay.rs::result_menu_navigation` | covered | Result menu difficulty-select screen and selected-difficulty score page render |
+| result_name_entry_live | live-assets | — | uncovered | Result name-entry, replay-save and score insertion flow not scripted yet |
 | replay_record_and_playback | live-assets | — | uncovered | Replay record, save and playback flow not scripted yet |
 | stages_2_to_6_and_extra_phantasm | live-assets | — | uncovered | Stages 2-6 plus Extra/Phantasm flow not scripted yet |
 | ending_playback | live-assets | — | uncovered | Ending and staff-roll playback from real assets not scripted yet |

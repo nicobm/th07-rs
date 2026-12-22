@@ -10,6 +10,10 @@ use std::process::Command;
 
 const CASE_TITLE_VULKAN: &str = "title_vulkan";
 const CASE_MENU_OPEN: &str = "menu_open";
+const CASE_OPTIONS_KEY_CONFIG: &str = "options_and_key_config_screens";
+const CASE_MUSIC_ROOM: &str = "music_room_navigation";
+const CASE_PAUSE_MENU: &str = "pause_menu";
+const CASE_RESULT_MENU: &str = "result_menu_navigation";
 const CASE_STAGE1_VULKAN: &str = "stage1_vulkan";
 const CASE_GL_ZINK_FALLBACK: &str = "gl_zink_fallback";
 
@@ -66,6 +70,16 @@ fn run_capture(
     inspect_png(out_png)
 }
 
+fn png_digest(path: &Path) -> Result<u64, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    Ok(hash)
+}
+
 fn main() {
     let assets_dir = PathBuf::from(
         std::env::args()
@@ -81,23 +95,117 @@ fn main() {
     let tmp = std::env::temp_dir();
     let title_png = tmp.join("th07_verify_title.png");
     let menu_png = tmp.join("th07_verify_menu.png");
+    let options_png = tmp.join("th07_verify_options.png");
+    let keyconfig_png = tmp.join("th07_verify_keyconfig.png");
+    let music_list_png = tmp.join("th07_verify_music_list.png");
+    let music_comment_png = tmp.join("th07_verify_music_comment.png");
+    let pause_png = tmp.join("th07_verify_pause.png");
+    let pause_control_png = tmp.join("th07_verify_pause_control.png");
+    let result_difficulty_png = tmp.join("th07_verify_result_difficulty.png");
+    let result_scores_png = tmp.join("th07_verify_result_scores.png");
     let stage1_png = tmp.join("th07_verify_stage1.png");
     let gl_png = tmp.join("th07_verify_gl.png");
 
-    println!("[1/4] {CASE_TITLE_VULKAN}: Capturing Title Screen (Vulkan)...");
+    println!("[1/8] {CASE_TITLE_VULKAN}: Capturing Title Screen (Vulkan)...");
     let (tw, th, t_colors) = run_capture(&bin, &assets_dir, &title_png, 25, 35, "", None)
         .expect("title screen capture failed");
     println!("  OK: {tw}x{th}, {t_colors} quantized colors ({})", title_png.display());
     assert!(t_colors > 40, "title screen looks blank ({t_colors} colors)");
 
-    println!("[2/4] {CASE_MENU_OPEN}: Capturing Difficulty Select menu after scripted confirm...");
+    println!("[2/8] {CASE_MENU_OPEN}: Capturing Difficulty Select menu after scripted confirm...");
     let (mw, mh, m_colors) =
         run_capture(&bin, &assets_dir, &menu_png, 45, 55, "20-23:z", None)
             .expect("menu open capture failed");
     println!("  OK: {mw}x{mh}, {m_colors} quantized colors ({})", menu_png.display());
     assert!(m_colors > 40, "menu screen looks blank ({m_colors} colors)");
 
-    println!("[3/4] {CASE_STAGE1_VULKAN}: Capturing Stage 1 Gameplay (3D STD + ECL + ANM sprites)...");
+    println!("[3/8] {CASE_OPTIONS_KEY_CONFIG}: Capturing Options and Key Config screens...");
+    let options_script = "20-23:s,30-33:s,40-43:s,50-53:s,60-63:s,70-73:z";
+    let (ow, oh, o_colors) =
+        run_capture(&bin, &assets_dir, &options_png, 90, 100, options_script, None)
+            .expect("options menu capture failed");
+    println!("  OK options: {ow}x{oh}, {o_colors} quantized colors");
+    assert!(o_colors > 40, "options screen looks blank ({o_colors} colors)");
+    let keyconfig_script = format!(
+        "{options_script},90-93:s,100-103:s,110-113:s,120-123:s,130-133:s,140-143:s,150-153:s,160-163:z"
+    );
+    let (kw, kh, k_colors) =
+        run_capture(&bin, &assets_dir, &keyconfig_png, 185, 195, &keyconfig_script, None)
+            .expect("key config capture failed");
+    println!("  OK key config: {kw}x{kh}, {k_colors} quantized colors");
+    assert!(k_colors > 40, "key config screen looks blank ({k_colors} colors)");
+    assert_ne!(
+        png_digest(&options_png).expect("options digest"),
+        png_digest(&keyconfig_png).expect("key config digest"),
+        "key config screen should differ from options screen"
+    );
+
+    println!("[4/8] {CASE_MUSIC_ROOM}: Capturing Music Room list and selected-track comment...");
+    let music_script = "20-23:s,30-33:s,40-43:s,50-53:s,60-63:z";
+    let (mlw, mlh, ml_colors) =
+        run_capture(&bin, &assets_dir, &music_list_png, 150, 160, music_script, None)
+            .expect("music room list capture failed");
+    println!("  OK music list: {mlw}x{mlh}, {ml_colors} quantized colors");
+    assert!(ml_colors > 40, "music room list looks blank ({ml_colors} colors)");
+    let music_select_script =
+        "20-23:s,30-33:s,40-43:s,50-53:s,60-63:z,90-93:s,110-113:z";
+    let (mcw, mch, mc_colors) =
+        run_capture(&bin, &assets_dir, &music_comment_png, 150, 160, music_select_script, None)
+            .expect("music comment capture failed");
+    println!("  OK music comment: {mcw}x{mch}, {mc_colors} quantized colors");
+    assert!(mc_colors > 40, "music comment screen looks blank ({mc_colors} colors)");
+    assert_ne!(
+        png_digest(&music_list_png).expect("music list digest"),
+        png_digest(&music_comment_png).expect("music comment digest"),
+        "selecting a track should change the music room frame"
+    );
+
+    println!("[5/8] {CASE_PAUSE_MENU}: Capturing pause menu during Stage 1...");
+    let stage_enter_script = "20-23:z,40-43:z,60-63:z";
+    let (pcw, pch, pc_colors) = run_capture(
+        &bin,
+        &assets_dir,
+        &pause_control_png,
+        165,
+        175,
+        stage_enter_script,
+        None,
+    )
+    .expect("stage1 pause control capture failed");
+    println!("  OK control: {pcw}x{pch}, {pc_colors} quantized colors");
+    assert!(pc_colors > 40, "stage1 control frame looks blank");
+    let pause_script = "20-23:z,40-43:z,60-63:z,130-133:esc";
+    let (pw, ph, p_colors) =
+        run_capture(&bin, &assets_dir, &pause_png, 165, 175, pause_script, None)
+            .expect("pause menu capture failed");
+    println!("  OK pause: {pw}x{ph}, {p_colors} quantized colors");
+    assert!(p_colors > 40, "pause screen looks blank ({p_colors} colors)");
+    assert_ne!(
+        png_digest(&pause_control_png).expect("pause control digest"),
+        png_digest(&pause_png).expect("pause digest"),
+        "pause menu overlay should change the stage frame"
+    );
+
+    println!("[6/8] {CASE_RESULT_MENU}: Capturing Result menu difficulty select and score page...");
+    let result_script = "20-23:s,30-33:s,40-43:s,50-53:z";
+    let (rdw, rdh, rd_colors) =
+        run_capture(&bin, &assets_dir, &result_difficulty_png, 150, 160, result_script, None)
+            .expect("result difficulty capture failed");
+    println!("  OK result difficulty: {rdw}x{rdh}, {rd_colors} quantized colors");
+    assert!(rd_colors > 40, "result difficulty screen looks blank");
+    let result_scores_script = "20-23:s,30-33:s,40-43:s,50-53:z,140-143:z";
+    let (rsw, rsh, rs_colors) =
+        run_capture(&bin, &assets_dir, &result_scores_png, 210, 220, result_scores_script, None)
+            .expect("result score capture failed");
+    println!("  OK result scores: {rsw}x{rsh}, {rs_colors} quantized colors");
+    assert!(rs_colors > 40, "result score screen looks blank");
+    assert_ne!(
+        png_digest(&result_difficulty_png).expect("result difficulty digest"),
+        png_digest(&result_scores_png).expect("result scores digest"),
+        "selecting a difficulty should open a different result page"
+    );
+
+    println!("[7/8] {CASE_STAGE1_VULKAN}: Capturing Stage 1 Gameplay (3D STD + ECL + ANM sprites)...");
     let script = "20-23:z,40-43:z,60-63:z,90-240:z,150-240:shift";
     let (sw, sh, s_colors) =
         run_capture(&bin, &assets_dir, &stage1_png, 220, 235, script, None)
@@ -105,7 +213,7 @@ fn main() {
     println!("  OK: {sw}x{sh}, {s_colors} quantized colors ({})", stage1_png.display());
     assert!(s_colors > 40, "stage 1 frame looks blank ({s_colors} colors)");
 
-    println!("[4/4] {CASE_GL_ZINK_FALLBACK}: Capturing Title Screen via OpenGL / Mesa Zink fallback...");
+    println!("[8/8] {CASE_GL_ZINK_FALLBACK}: Capturing Title Screen via OpenGL / Mesa Zink fallback...");
     let (gw, gh, g_colors) =
         run_capture(&bin, &assets_dir, &gl_png, 25, 35, "", Some("gl"))
             .expect("OpenGL fallback capture failed");
