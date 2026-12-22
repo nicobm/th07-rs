@@ -38,7 +38,7 @@ clean-room matching decompilation
 | `src/spriteengine.cpp`, `src/sprite.h` | `src/anm/mod.rs`, `src/anm/parser.rs` | pending |
 | `src/enemy.cpp`, `src/enemy.h`, `src/enemyscript.cpp`, `src/enemyscript.h` | `src/combat/mod.rs`, `src/combat/ecl_parser.rs` | pending |
 | `src/bullet.cpp`, `src/bullet.h` | `src/combat/bullet_manager.rs`, `src/player/shots.rs` | pending |
-| `src/item.cpp`, `src/item.h` | `src/combat/item_manager.rs`, `src/game/mod.rs` | pending |
+| `src/item.cpp`, `src/item.h` | `src/item.rs`, `src/combat/mod.rs`, `src/game/mod.rs` | item tables, ring spawn, collect/convert/recycle and PoC rules aligned; legacy `combat::item_manager` shim kept |
 | `src/player.cpp`, `src/player.h` | `src/player/mod.rs`, `src/player/shots.rs`, `src/player/sht_parser.rs` | pending |
 | `src/bomb.cpp` | `src/player/bomb_data.rs` | pending |
 | `src/screeneffect.cpp`, `src/screeneffect.h` | `src/screeneffect.rs` | ported types 0-4 order/callbacks; `effect` shim kept |
