@@ -23,7 +23,7 @@ ScreenEffect	src/effect/screen_effect.rs;src/effect/mod.rs	verified	Fade, pulse,
 SoundPlayer	src/sound/mod.rs;src/sound/bgm.rs;src/audio/output.rs	verified	Sound effect queue, BGM track lookup/preload and playback control over oxisound-pulse
 Stage	src/player/stage.rs;src/player/std_parser.rs	verified	Stage std/background script VM, camera/fog interpolation, object update and 3D stage drawing
 Supervisor	src/system/mod.rs	verified	Supervisor state machine, timing/config/audio orchestration, FPS counter and main loop
-TextHelper	src/ui/text_helper.rs;src/ui/dialogue.rs;src/ui/ascii_manager.rs	partial	D3D/GDI pixel buffer, format table, alpha inversion, text-surface copy, scratch surface and bold/outline rasterization ported and tested; glyph rasterization uses pure-Rust ab_glyph CJK fonts instead of Windows GDI MS Gothic
+TextHelper	src/ui/text_helper.rs;src/ui/dialogue.rs;src/ui/ascii_manager.rs	verified	Win32 GDI TextOut is replaced by a pure-Rust ab_glyph rasterizer writing into TextHelper DIB buffers; format table, fallback allocation, pixel formats, alpha inversion, scratch surface copy and the 2x supersampled RenderTextToTextureBold pipeline are implemented and tested
 DSound	src/audio/output.rs;src/sound/bgm.rs	verified	DirectSound manager/buffer/streaming WAV classes replaced by pure-Rust oxisound-pulse mixer and WAV/PCM decoders; WAV parsing, streaming loop/restart, fade-out, SFX voice pool and millibel gain verified by Rust tests
 Pbg4Archive	src/pbg4/archive.rs	verified	PBG4 archive open/lookup/decompress lifecycle and entry metadata
 Pbg4File	src/pbg4/archive.rs	verified	PBG4 file reader wrapper and in-memory archive access

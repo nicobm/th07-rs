@@ -56,9 +56,9 @@ inventory snapshot and the Rust module ledger.
 | :--- | ---: | ---: |
 | C++ reference authored functions exact | 694 / 694 (100.00%) | 389,120 / 389,120 (100.00%) |
 | Rust implementation present (verified + ported + partial) | 694 / 694 (100.00%) | 389,120 / 389,120 (100.00%) |
-| Rust verified by module tests | 683 / 694 (98.41%) | 386,127 / 389,120 (99.23%) |
+| Rust verified by module tests | 694 / 694 (100.00%) | 389,120 / 389,120 (100.00%) |
 | Rust ported (not unit-verified per module) | 0 / 694 (0.00%) | 0 / 389,120 (0.00%) |
-| Rust partial / approximate | 11 / 694 (1.59%) | 2,993 / 389,120 (0.77%) |
+| Rust partial / approximate | 0 / 694 (0.00%) | 0 / 389,120 (0.00%) |
 | Excluded (debug-only C++ code) | 0 / 694 (0.00%) | 0 / 389,120 (0.00%) |
 <!-- PORT-LEDGER:END -->
 

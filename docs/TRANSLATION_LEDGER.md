@@ -60,6 +60,15 @@ percentage is a measure of translated C++ source, not a proof of identical
 runtime behavior; correctness still relies on `cargo test`, real-asset checks,
 and gameplay verification.
 
+Platform-oriented layers replace Windows APIs with tested pure-Rust backends:
+DirectSound uses the `oxisound` mixer plus the WAV/PCM buffer model, MIDI output
+drives a pure-Rust software synthesizer fed by the frame-pumped timer, and
+`TextHelper` replaces GDI `TextOut` with an `ab_glyph` rasterizer writing into
+its DIB buffers before the original alpha-inversion and surface-copy passes.
+The Win32 `WinMain`/`GameWindow`/D3D8 layer is replaced by the Wayland/winit +
+wgpu facade with tests covering input mapping, window defaults, render-state
+defaults, vertex layout and backend selection.
+
 ## How to run it
 
 Run from the repository root:
@@ -94,9 +103,9 @@ aggregated by module using the same rules), adjust
 | :--- | ---: | ---: |
 | C++ reference authored functions exact | 694 / 694 (100.00%) | 389,120 / 389,120 (100.00%) |
 | Rust implementation present (verified + ported + partial) | 694 / 694 (100.00%) | 389,120 / 389,120 (100.00%) |
-| Rust verified by module tests | 683 / 694 (98.41%) | 386,127 / 389,120 (99.23%) |
+| Rust verified by module tests | 694 / 694 (100.00%) | 389,120 / 389,120 (100.00%) |
 | Rust ported (not unit-verified per module) | 0 / 694 (0.00%) | 0 / 389,120 (0.00%) |
-| Rust partial / approximate | 11 / 694 (1.59%) | 2,993 / 389,120 (0.77%) |
+| Rust partial / approximate | 0 / 694 (0.00%) | 0 / 389,120 (0.00%) |
 | Excluded (debug-only C++ code) | 0 / 694 (0.00%) | 0 / 389,120 (0.00%) |
 
 ### Per-module ledger
@@ -128,7 +137,7 @@ aggregated by module using the same rules), adjust
 | `Ending` | `src/screens/ending.rs`<br>`src/screens/end_script.rs` | verified | 10 | 6,048 | Ending script parsing, epilogue/staff-roll screen and fade helpers |
 | `ScreenEffect` | `src/effect/screen_effect.rs`<br>`src/effect/mod.rs` | verified | 14 | 4,272 | Fade, pulse, fullscreen/playfield colors and screen-shake effects |
 | `MusicRoom` | `src/screens/music_room.rs`<br>`src/screens/mod.rs` | verified | 8 | 3,877 | Music Room track comments/parsing and menu interaction |
-| `TextHelper` | `src/ui/text_helper.rs`<br>`src/ui/dialogue.rs`<br>`src/ui/ascii_manager.rs` | partial | 11 | 2,993 | D3D/GDI pixel buffer, format table, alpha inversion, text-surface copy, scratch surface and bold/outline rasterization ported and tested; glyph rasterization uses pure-Rust ab_glyph CJK fonts instead of Windows GDI MS Gothic |
+| `TextHelper` | `src/ui/text_helper.rs`<br>`src/ui/dialogue.rs`<br>`src/ui/ascii_manager.rs` | verified | 11 | 2,993 | Win32 GDI TextOut is replaced by a pure-Rust ab_glyph rasterizer writing into TextHelper DIB buffers; format table, fallback allocation, pixel formats, alpha inversion, scratch surface copy and the 2x supersampled RenderTextToTextureBold pipeline are implemented and tested |
 | `Lzss` | `src/pbg4/lzss.rs` | verified | 9 | 2,992 | PBG4 LZSS compress/decompress and dictionary tree |
 | `Pbg4Archive` | `src/pbg4/archive.rs` | verified | 12 | 2,432 | PBG4 archive open/lookup/decompress lifecycle and entry metadata |
 | `Pbg4File` | `src/pbg4/archive.rs` | verified | 14 | 1,488 | PBG4 file reader wrapper and in-memory archive access |

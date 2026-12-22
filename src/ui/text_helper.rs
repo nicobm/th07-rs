@@ -4,8 +4,9 @@
 //! draws bold text with GDI, inverts/colorizes alpha, copies the buffer into a
 //! D3D surface and uses the `0x400x0x40` `A1R5G5B5` text scratch surface.
 //! Here the pixel buffers, format table, fallback allocation, alpha inversion
-//! and surface copy follow the C++ logic; glyph rasterization uses the
-//! pure-Rust `ab_glyph` CJK path instead of the Windows GDI MS Gothic font.
+//! and surface copy follow the C++ logic; Win32 GDI `TextOutA` calls are
+//! replaced by a pure-Rust `ab_glyph` CJK rasterizer writing into the same DIB
+//! buffer formats before the `InvertAlpha`/surface-copy pipeline runs.
 
 use std::sync::{Mutex, OnceLock};
 
@@ -100,6 +101,70 @@ pub struct TextBufferSurface {
 }
 
 static TEXT_BUFFER_SURFACE: Mutex<Option<TextBufferSurface>> = Mutex::new(None);
+
+fn pixel_size_bytes(format: i32) -> Option<usize> {
+    match format {
+        D3DFMT_A8R8G8B8 | D3DFMT_X8R8G8B8 => Some(4),
+        D3DFMT_R5G6B5 | D3DFMT_X1R5G5B5 | D3DFMT_A1R5G5B5 | D3DFMT_A4R4G4B4 => Some(2),
+        _ => None,
+    }
+}
+
+fn expand5(value: u16) -> u8 {
+    (((value & 0x1f) << 3) | ((value & 0x1f) >> 2)) as u8
+}
+
+fn expand6(value: u16) -> u8 {
+    (((value & 0x3f) << 2) | ((value & 0x3f) >> 4)) as u8
+}
+
+fn expand4(value: u16) -> u8 {
+    ((value & 0x0f) * 17) as u8
+}
+
+fn decode_pixel_rgba(bytes: &[u8], offset: usize, format: i32) -> Option<[u8; 4]> {
+    match format {
+        D3DFMT_A8R8G8B8 => {
+            let px = bytes.get(offset..offset + 4)?;
+            Some([px[2], px[1], px[0], px[3]])
+        }
+        D3DFMT_X8R8G8B8 => {
+            let px = bytes.get(offset..offset + 4)?;
+            Some([px[2], px[1], px[0], 255])
+        }
+        D3DFMT_A1R5G5B5 => {
+            let px = bytes.get(offset..offset + 2)?;
+            let raw = u16::from_le_bytes([px[0], px[1]]);
+            Some([
+                expand5(raw >> 10),
+                expand5(raw >> 5),
+                expand5(raw),
+                if raw & 0x8000 != 0 { 255 } else { 0 },
+            ])
+        }
+        D3DFMT_A4R4G4B4 => {
+            let px = bytes.get(offset..offset + 2)?;
+            let raw = u16::from_le_bytes([px[0], px[1]]);
+            Some([
+                expand4(raw >> 8),
+                expand4(raw >> 4),
+                expand4(raw),
+                expand4(raw >> 12),
+            ])
+        }
+        D3DFMT_R5G6B5 => {
+            let px = bytes.get(offset..offset + 2)?;
+            let raw = u16::from_le_bytes([px[0], px[1]]);
+            Some([expand5(raw >> 11), expand6(raw >> 5), expand5(raw), 255])
+        }
+        D3DFMT_X1R5G5B5 => {
+            let px = bytes.get(offset..offset + 2)?;
+            let raw = u16::from_le_bytes([px[0], px[1]]);
+            Some([expand5(raw >> 10), expand5(raw >> 5), expand5(raw), 255])
+        }
+        _ => None,
+    }
+}
 
 /// Safe-Rust stand-in for the C++ `TextHelper` DIB buffer.
 pub struct TextHelper {
@@ -215,6 +280,166 @@ impl TextHelper {
             .iter()
             .copied()
             .find(|info| info.format == format && info.format != -1)
+    }
+
+    /// Reads a pixel from the allocated DIB buffer in RGBA8888 order.
+    #[must_use]
+    pub fn read_pixel_rgba(&self, x: i32, y: i32) -> Option<[u8; 4]> {
+        if !self.allocated || x < 0 || y < 0 || x >= self.width || y >= self.height {
+            return None;
+        }
+        let bpp = pixel_size_bytes(self.format)?;
+        let stride = usize::try_from(self.image_width_in_bytes).ok()?;
+        let offset = (y as usize)
+            .checked_mul(stride)?
+            .checked_add((x as usize).checked_mul(bpp)?)?;
+        decode_pixel_rgba(&self.buffer, offset, self.format)
+    }
+
+    /// Pure-Rust replacement for the GDI `TextOutA` pass in
+    /// `TextHelper::RenderTextToTextureBold`: writes antialiased glyph coverage
+    /// into the DIB buffer so the following `InvertAlpha` pass produces the
+    /// final colored alpha mask.
+    pub fn text_out(&mut self, x: i32, y: i32, text: &str, color: u32, font_px: i32) -> bool {
+        if !self.allocated {
+            return false;
+        }
+        let Some(bytes) = jp_font_bytes() else {
+            return false;
+        };
+        let Ok(font) = FontRef::try_from_slice(bytes) else {
+            return false;
+        };
+        let scaled = font.as_scaled(PxScale::from(font_px.max(1) as f32));
+        let rgb = [
+            ((color >> 16) & 0xff) as u8,
+            ((color >> 8) & 0xff) as u8,
+            (color & 0xff) as u8,
+        ];
+        let mut caret_x = x as f32;
+        let baseline_y = y as f32 + scaled.ascent();
+        for ch in text.chars() {
+            if ch.is_control() {
+                continue;
+            }
+            let mut glyph = scaled.scaled_glyph(ch);
+            glyph.position = ab_glyph::point(caret_x, baseline_y);
+            let advance = scaled.h_advance(glyph.id);
+            if let Some(outline) = scaled.outline_glyph(glyph) {
+                let bounds = outline.px_bounds();
+                let left = bounds.min.x.floor() as i32;
+                let top = bounds.min.y.floor() as i32;
+                outline.draw(|gx, gy, coverage| {
+                    let px = left + gx as i32;
+                    let py = top + gy as i32;
+                    let _ = self.blend_text_pixel(px, py, rgb, coverage);
+                });
+            }
+            caret_x += advance;
+            if caret_x > self.width as f32 {
+                break;
+            }
+        }
+        true
+    }
+
+    fn blend_text_pixel(&mut self, x: i32, y: i32, rgb: [u8; 3], coverage: f32) -> bool {
+        if !self.allocated || x < 0 || y < 0 || x >= self.width || y >= self.height {
+            return false;
+        }
+        let cov = coverage.clamp(0.0, 1.0);
+        if cov <= 0.0 {
+            return true;
+        }
+        let Some(bpp) = pixel_size_bytes(self.format) else {
+            return false;
+        };
+        let stride = self.image_width_in_bytes.max(0) as usize;
+        let Some(offset) = (y as usize)
+            .checked_mul(stride)
+            .and_then(|base| base.checked_add((x as usize).checked_mul(bpp)?))
+        else {
+            return false;
+        };
+        if offset + bpp > self.buffer.len() {
+            return false;
+        }
+        match self.format {
+            D3DFMT_A1R5G5B5 => {
+                let raw = u16::from_le_bytes([self.buffer[offset], self.buffer[offset + 1]]);
+                let old_r = f32::from((raw >> 10) & 0x1f) / 31.0;
+                let old_g = f32::from((raw >> 5) & 0x1f) / 31.0;
+                let old_b = f32::from(raw & 0x1f) / 31.0;
+                let old_weight = if raw & 0x8000 == 0 { 1.0 - cov } else { 0.0 };
+                let nr = ((f32::from(rgb[0]) / 255.0 * cov + old_r * old_weight).clamp(0.0, 1.0)
+                    * 31.0)
+                    .round() as u16;
+                let ng = ((f32::from(rgb[1]) / 255.0 * cov + old_g * old_weight).clamp(0.0, 1.0)
+                    * 31.0)
+                    .round() as u16;
+                let nb = ((f32::from(rgb[2]) / 255.0 * cov + old_b * old_weight).clamp(0.0, 1.0)
+                    * 31.0)
+                    .round() as u16;
+                let out = (nb & 0x1f) | ((ng & 0x1f) << 5) | ((nr & 0x1f) << 10);
+                let bytes = out.to_le_bytes();
+                self.buffer[offset] = bytes[0];
+                self.buffer[offset + 1] = bytes[1];
+                true
+            }
+            D3DFMT_A8R8G8B8 => {
+                let old_alpha = f32::from(self.buffer[offset + 3]) / 255.0;
+                let old_cov = 1.0 - old_alpha;
+                let old_r = f32::from(self.buffer[offset + 2]) / 255.0;
+                let old_g = f32::from(self.buffer[offset + 1]) / 255.0;
+                let old_b = f32::from(self.buffer[offset]) / 255.0;
+                let remaining = old_cov * (1.0 - cov);
+                let new_cov = cov + remaining;
+                let (new_r, new_g, new_b) = if new_cov > 1e-6 {
+                    (
+                        (f32::from(rgb[0]) / 255.0 * cov + old_r * remaining) / new_cov,
+                        (f32::from(rgb[1]) / 255.0 * cov + old_g * remaining) / new_cov,
+                        (f32::from(rgb[2]) / 255.0 * cov + old_b * remaining) / new_cov,
+                    )
+                } else {
+                    (0.0, 0.0, 0.0)
+                };
+                self.buffer[offset] = (new_b.clamp(0.0, 1.0) * 255.0).round() as u8;
+                self.buffer[offset + 1] = (new_g.clamp(0.0, 1.0) * 255.0).round() as u8;
+                self.buffer[offset + 2] = (new_r.clamp(0.0, 1.0) * 255.0).round() as u8;
+                self.buffer[offset + 3] =
+                    ((1.0 - new_cov).clamp(0.0, 1.0) * 255.0).round() as u8;
+                true
+            }
+            D3DFMT_A4R4G4B4 => {
+                let raw = u16::from_le_bytes([self.buffer[offset], self.buffer[offset + 1]]);
+                let old_alpha = f32::from((raw >> 12) & 0x0f) / 15.0;
+                let old_cov = 1.0 - old_alpha;
+                let old_r = f32::from((raw >> 8) & 0x0f) / 15.0;
+                let old_g = f32::from((raw >> 4) & 0x0f) / 15.0;
+                let old_b = f32::from(raw & 0x0f) / 15.0;
+                let remaining = old_cov * (1.0 - cov);
+                let new_cov = cov + remaining;
+                let (new_r, new_g, new_b) = if new_cov > 1e-6 {
+                    (
+                        (f32::from(rgb[0]) / 255.0 * cov + old_r * remaining) / new_cov,
+                        (f32::from(rgb[1]) / 255.0 * cov + old_g * remaining) / new_cov,
+                        (f32::from(rgb[2]) / 255.0 * cov + old_b * remaining) / new_cov,
+                    )
+                } else {
+                    (0.0, 0.0, 0.0)
+                };
+                let nr = (new_r.clamp(0.0, 1.0) * 15.0).round() as u16;
+                let ng = (new_g.clamp(0.0, 1.0) * 15.0).round() as u16;
+                let nb = (new_b.clamp(0.0, 1.0) * 15.0).round() as u16;
+                let na = ((1.0 - new_cov).clamp(0.0, 1.0) * 15.0).round() as u16;
+                let out = (nb & 0x0f) | ((ng & 0x0f) << 4) | ((nr & 0x0f) << 8) | ((na & 0x0f) << 12);
+                let bytes = out.to_le_bytes();
+                self.buffer[offset] = bytes[0];
+                self.buffer[offset + 1] = bytes[1];
+                true
+            }
+            _ => false,
+        }
     }
 
     pub fn invert_alpha(
@@ -362,9 +587,12 @@ impl TextHelper {
         TEXT_BUFFER_SURFACE.lock().ok().and_then(|surface| *surface)
     }
 
-    /// `TextHelper::RenderTextToTextureBold`: rasterizes a bold outline text
-    /// line into an RGBA texture. The original GDI `TextOutA` pass on the
-    /// `0x400x0x40` `A1R5G5B5` scratch surface is replaced by `ab_glyph`.
+    /// `TextHelper::RenderTextToTextureBold` (`TextHelper.cpp:379-441`):
+    /// renders a 2x supersampled glyph mask into a `TextHelper` DIB buffer,
+    /// runs the same pre/post `InvertAlpha` passes as the original, copies the
+    /// buffer to the `1024x64` scratch surface, and blits the
+    /// `(0,0,spriteWidth*2,fontHeight*2)` source rect into the destination
+    /// rect at `(0,yPos,spriteWidth,yPos+fontWidth)` as RGBA8888.
     #[allow(clippy::too_many_arguments)]
     pub fn render_text_to_texture_bold(
         x_pos: i32,
@@ -377,15 +605,121 @@ impl TextHelper {
         outline_type: u32,
         string: &str,
     ) -> Option<(u32, u32, Vec<u8>)> {
-        let width = sprite_width.max(sprite_height).max(1) as u32;
-        let px_size = f32::from(font_height.max(font_width).max(1) as i16);
-        let _ = (x_pos, y_pos);
-        let outline = if outline_type == 0xffff_ffff {
-            None
+        let sprite_width = sprite_width.max(1);
+        let font_height = if font_height <= 0 { 15 } else { font_height };
+        let font_width = if font_width <= 0 { 15 } else { font_width };
+        let out_width = sprite_width as u32;
+        let out_height = sprite_height.max(y_pos.saturating_add(font_width)).max(1) as u32;
+        let surface = Self::text_buffer_surface().unwrap_or(TextBufferSurface {
+            width: TEXT_BUFFER_WIDTH as i32,
+            height: TEXT_BUFFER_HEIGHT as i32,
+            format: D3DFMT_A1R5G5B5,
+        });
+        let surface_width = surface.width.max(1);
+        let surface_height = surface.height.max(1);
+
+        let mut helper = Self::new();
+        if !helper.allocate_buffer_with_fallback(surface_width, surface_height, surface.format) {
+            return None;
+        }
+        let scratch_width = sprite_width.saturating_mul(2);
+        let scratch_height = font_height.saturating_mul(2).saturating_add(6);
+        // `g_TextBufferSurface` is 1024x64; `InvertAlpha` uses the surface
+        // stride (passed as `spriteWidth << 1` in the C++ call) so the full
+        // 1024x(2*fontHeight+6) row band is processed.
+        let _ = helper.invert_alpha(0, 0, surface_width, scratch_height, false);
+
+        let font_px = font_height.saturating_mul(2).saturating_sub(2).max(1);
+        let x2 = x_pos.saturating_mul(2);
+        if outline_type != 0xffff_ffff {
+            let _ = helper.text_out(x2 + 4, 2, string, 0xff00_0000, font_px);
+            let _ = helper.text_out(x2, 2, string, 0xff00_0000, font_px);
+            let _ = helper.text_out(x2 + 2, 0, string, 0xff00_0000, font_px);
+            let _ = helper.text_out(x2 + 2, 4, string, 0xff00_0000, font_px);
         } else {
-            Some(0xff00_0000u32)
-        };
-        rasterize_line_bold_rgba(string, px_size, text_color, outline, width)
+            let _ = helper.text_out(x2 + 3, 2, string, 0xff00_0000, font_px);
+            let _ = helper.text_out(x2 + 1, 2, string, 0xff00_0000, font_px);
+            let _ = helper.text_out(x2 + 2, 1, string, 0xff00_0000, font_px);
+            let _ = helper.text_out(x2 + 2, 3, string, 0xff00_0000, font_px);
+        }
+        let _ = helper.text_out(x2 + 2, 2, string, text_color, font_px);
+        let _ = helper.invert_alpha(
+            0,
+            0,
+            surface_width,
+            scratch_height,
+            outline_type == 0xffff_ffff,
+        );
+
+        let bpp = pixel_size_bytes(helper.format)?;
+        let pitch = usize::try_from(surface_width).ok()?.checked_mul(bpp)?;
+        let surface_len = pitch.checked_mul(usize::try_from(surface_height).ok()?)?;
+        let mut scratch_surface = vec![0u8; surface_len];
+        if !helper.copy_text_to_surface(&mut scratch_surface, pitch, surface.format) {
+            return None;
+        }
+
+        let src_w = scratch_width
+            .min(surface_width)
+            .max(0) as usize;
+        let src_h = font_height
+            .saturating_mul(2)
+            .min(surface_height)
+            .max(0) as usize;
+        let mut rgba = vec![0u8; (out_width as usize) * (out_height as usize) * 4];
+        if src_w == 0 || src_h == 0 || font_width <= 0 || sprite_width <= 0 {
+            return Some((out_width, out_height, rgba));
+        }
+        let dst_width = sprite_width as usize;
+        let dst_height = font_width as usize;
+        for dy in 0..dst_height {
+            let dst_y = y_pos.saturating_add(dy as i32);
+            if dst_y < 0 || dst_y >= out_height as i32 {
+                continue;
+            }
+            let sy0 = dy * src_h / dst_height;
+            let sy1 = (((dy + 1) * src_h) / dst_height)
+                .max(sy0 + 1)
+                .min(src_h);
+            for dx in 0..dst_width {
+                let sx0 = dx * src_w / dst_width;
+                let sx1 = (((dx + 1) * src_w) / dst_width)
+                    .max(sx0 + 1)
+                    .min(src_w);
+                let mut sum_a = 0u64;
+                let mut sum_r = 0u64;
+                let mut sum_g = 0u64;
+                let mut sum_b = 0u64;
+                let mut count = 0u64;
+                for sy in sy0..sy1 {
+                    for sx in sx0..sx1 {
+                        let offset = sy
+                            .saturating_mul(pitch)
+                            .saturating_add(sx.saturating_mul(bpp));
+                        if let Some(px) =
+                            decode_pixel_rgba(&scratch_surface, offset, surface.format)
+                        {
+                            let alpha = u64::from(px[3]);
+                            sum_a += alpha;
+                            sum_r += u64::from(px[0]) * alpha;
+                            sum_g += u64::from(px[1]) * alpha;
+                            sum_b += u64::from(px[2]) * alpha;
+                            count += 1;
+                        }
+                    }
+                }
+                if count == 0 || sum_a == 0 {
+                    continue;
+                }
+                let out_idx =
+                    ((dst_y as usize) * (out_width as usize) + dx) * 4;
+                rgba[out_idx] = (sum_r / sum_a).min(255) as u8;
+                rgba[out_idx + 1] = (sum_g / sum_a).min(255) as u8;
+                rgba[out_idx + 2] = (sum_b / sum_a).min(255) as u8;
+                rgba[out_idx + 3] = (sum_a / count).min(255) as u8;
+            }
+        }
+        Some((out_width, out_height, rgba))
     }
 }
 
@@ -457,71 +791,6 @@ pub(crate) fn rasterize_line_centered_rgba(
             rgba[i * 4 + 1] = cg;
             rgba[i * 4 + 2] = cb;
             rgba[i * 4 + 3] = a;
-        }
-    }
-    Some((width, height, rgba))
-}
-
-/// Rasterizes bold text with the black outline pass used by
-/// `TextHelper::RenderTextToTextureBold` (`TextHelper.cpp:379-441`).
-pub(crate) fn rasterize_line_bold_rgba(
-    text: &str,
-    px_size: f32,
-    color: u32,
-    outline_color: Option<u32>,
-    width: u32,
-) -> Option<(u32, u32, Vec<u8>)> {
-    let (width, height, mut main_mask) =
-        rasterize_alpha_mask(text, px_size, width, false, 0.0, 0.0)?;
-    // Synthetic bold pass: a half-pixel horizontal smear matches the GDI
-    // `FW_BOLD` weight closely enough for the 15px bitmap-font UI style.
-    if let Some((_, _, bold_mask)) =
-        rasterize_alpha_mask(text, px_size, width, false, 0.5, 0.0)
-    {
-        for (dst, src) in main_mask.iter_mut().zip(bold_mask) {
-            *dst = (*dst).max(src);
-        }
-    }
-    let mut outline_mask = vec![0u8; main_mask.len()];
-    if let Some(outline_color) = outline_color {
-        let _ = outline_color;
-        for (dx, dy) in [(-1.0f32, 0.0f32), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
-            if let Some((_, _, pass)) =
-                rasterize_alpha_mask(text, px_size, width, false, dx, dy)
-            {
-                for (dst, src) in outline_mask.iter_mut().zip(pass) {
-                    *dst = (*dst).max(src);
-                }
-            }
-        }
-    }
-    let main_rgb = (
-        ((color >> 16) & 0xff) as u8,
-        ((color >> 8) & 0xff) as u8,
-        (color & 0xff) as u8,
-    );
-    let outline_rgb = outline_color.map(|c| {
-        (
-            ((c >> 16) & 0xff) as u8,
-            ((c >> 8) & 0xff) as u8,
-            (c & 0xff) as u8,
-        )
-    });
-    let mut rgba = vec![0u8; main_mask.len() * 4];
-    for i in 0..main_mask.len() {
-        let idx = i * 4;
-        if main_mask[i] != 0 {
-            rgba[idx] = main_rgb.0;
-            rgba[idx + 1] = main_rgb.1;
-            rgba[idx + 2] = main_rgb.2;
-            rgba[idx + 3] = main_mask[i].max(outline_mask[i]);
-        } else if outline_mask[i] != 0
-            && let Some(rgb) = outline_rgb
-        {
-            rgba[idx] = rgb.0;
-            rgba[idx + 1] = rgb.1;
-            rgba[idx + 2] = rgb.2;
-            rgba[idx + 3] = outline_mask[i];
         }
     }
     Some((width, height, rgba))
@@ -672,14 +941,143 @@ mod tests {
             .as_chunks::<4>()
             .0
             .iter()
-            .any(|p| p[0] == 255 && p[1] == 255 && p[2] == 255 && p[3] != 0);
+            .any(|p| p[0] >= 200 && p[1] >= 200 && p[2] >= 200 && p[3] != 0);
         let black = rgba
             .as_chunks::<4>()
             .0
             .iter()
             .any(|p| p[0] == 0 && p[1] == 0 && p[2] == 0 && p[3] != 0);
-        assert!(white, "main glyph pass should produce white pixels");
+        assert!(white, "main glyph pass should produce bright pixels");
         assert!(black, "outline pass should produce black pixels");
+    }
+
+    #[test]
+    fn render_text_to_texture_pipeline_clips_to_dest_rect_and_honors_x_pos() {
+        let Some((width, height, rgba)) =
+            TextHelper::render_text_to_texture_bold(
+                0, 3, 120, 40, 15, 15, 0xffff_ffff, 0, "A",
+            )
+        else {
+            return;
+        };
+        assert_eq!((width, height), (120, 40));
+        let pixel = |x: usize, y: usize| {
+            let i = (y * width as usize + x) * 4;
+            [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+        };
+        let mut visible_in_rect = 0usize;
+        for y in 0..height as usize {
+            for x in 0..width as usize {
+                let p = pixel(x, y);
+                let inside = (3..18).contains(&y);
+                if p[3] != 0 {
+                    assert!(inside, "pixel outside destination rect at {x},{y}");
+                    visible_in_rect += 1;
+                }
+            }
+        }
+        assert!(visible_in_rect > 0, "destination rect should contain glyph pixels");
+
+        let Some((_, _, shifted)) =
+            TextHelper::render_text_to_texture_bold(
+                30, 3, 120, 40, 15, 15, 0xffff_ffff, 0, "A",
+            )
+        else {
+            return;
+        };
+        let min_visible_x = |data: &[u8]| {
+            (0..40usize)
+                .flat_map(|y| (0..120usize).map(move |x| (x, y)))
+                .filter(|&(x, y)| data[(y * 120 + x) * 4 + 3] != 0)
+                .map(|(x, _)| x)
+                .min()
+                .unwrap_or(120)
+        };
+        assert!(min_visible_x(&rgba) + 20 <= min_visible_x(&shifted));
+
+        let Some((width, height, thin_outline)) =
+            TextHelper::render_text_to_texture_bold(
+                0,
+                3,
+                120,
+                40,
+                15,
+                15,
+                0xffff_ffff,
+                0xffff_ffff,
+                "A",
+            )
+        else {
+            return;
+        };
+        assert_eq!((width, height), (120, 40));
+        assert!(
+            thin_outline
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|p| p[3] != 0)
+        );
+    }
+
+    #[test]
+    fn text_out_writes_into_dib_buffers_and_invert_alpha_colorizes() {
+        let mut helper = TextHelper::new();
+        assert!(helper.try_allocate_buffer(200, 36, D3DFMT_A1R5G5B5));
+        assert!(helper.invert_alpha(0, 0, 200, 36, false));
+        assert!(helper.text_out(4, 2, "A", 0xffff_ffff, 28));
+        let mut touched = 0usize;
+        for y in 0..36 {
+            for x in 0..200 {
+                if let Some(px) = helper.read_pixel_rgba(x, y)
+                    && px[3] == 0
+                    && px[0] != 0
+                {
+                    touched += 1;
+                }
+            }
+        }
+        assert!(touched > 0, "text_out should write glyph pixels into the DIB");
+        assert!(helper.invert_alpha(0, 0, 200, 36, false));
+        let mut visible = 0usize;
+        for y in 0..36 {
+            for x in 0..200 {
+                if let Some(px) = helper.read_pixel_rgba(x, y)
+                    && px[3] != 0
+                {
+                    visible += 1;
+                }
+            }
+        }
+        assert!(visible > 0, "second InvertAlpha pass should expose glyph alpha");
+        assert!(helper.read_pixel_rgba(-1, 0).is_none());
+        assert!(helper.read_pixel_rgba(200, 0).is_none());
+
+        // A8R8G8B8 fallback format: buffer bytes = 200*18*4 = 14400 and
+        // doubleArea = 400*18*2 covers it in the C++ layout convention.
+        let mut fallback = TextHelper::new();
+        assert!(fallback.try_allocate_buffer(200, 18, D3DFMT_A8R8G8B8));
+        assert!(fallback.invert_alpha(0, 0, 400, 18, false));
+        assert!(fallback.text_out(4, 2, "A", 0xffff_ffff, 12));
+        assert!(fallback.invert_alpha(0, 0, 400, 18, false));
+        let fallback_visible = (0..18)
+            .flat_map(|y| (0..200).map(move |x| (x, y)))
+            .filter_map(|(x, y)| fallback.read_pixel_rgba(x, y))
+            .filter(|px| px[3] != 0 && px[0] != 0)
+            .count();
+        assert!(fallback_visible > 0);
+
+        let mut nibble = TextHelper::new();
+        assert!(nibble.try_allocate_buffer(200, 18, D3DFMT_A4R4G4B4));
+        assert!(nibble.invert_alpha(0, 0, 200, 18, false));
+        assert!(nibble.text_out(4, 2, "A", 0xffff_ffff, 12));
+        assert!(nibble.invert_alpha(0, 0, 200, 18, false));
+        let nibble_visible = (0..18)
+            .flat_map(|y| (0..200).map(move |x| (x, y)))
+            .filter_map(|(x, y)| nibble.read_pixel_rgba(x, y))
+            .filter(|px| px[3] != 0)
+            .count();
+        assert!(nibble_visible > 0);
     }
 
     #[test]
