@@ -35,6 +35,7 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 cargo build --release
 cargo run --release --bin port-ledger -- --check
+cargo run --release --bin verify-ledger -- --check
 ```
 
 - If the C++ checkout is available, also validate the aggregated snapshot:
@@ -82,3 +83,29 @@ Note: unlike TH10, `some100/th07` does not publish `config/functions.csv`,
 `config/function-origins.csv` or `config/matches.csv`. The snapshot rows are derived from
 `resources/csv/funcs.csv` with owner-based modules and address-span byte approximations;
 see `docs/TRANSLATION_LEDGER.md` for the exact methodology and limitations.
+
+## Verification ledger
+
+The complementary verification ledger tracks golden format/pipeline coverage, required
+headless/live-asset scenarios and engineering guardrails:
+
+- `tools/verify-ledger/formats.tsv`: required format/pipeline checks mapped to real Rust
+  test functions.
+- `tools/verify-ledger/scenarios.tsv`: required headless and live-asset scenarios mapped
+  to Rust tests or `verify_gameplay` cases (`-` marks uncovered gaps).
+- `tools/bin/verify-ledger.rs`: Rust generator and validator; all tooling must stay Rust
+  with no Python, shell scripts or other programming languages.
+- `docs/VERIFICATION_LEDGER.md`: methodology, limitations and generated verification tables.
+- `README.md`: generated **Verification Ledger** summary section.
+
+When tests, gameplay cases, formats or scenarios are added, renamed or removed, update the
+matching TSV row with the real evidence. Do not mark a row covered without an existing
+Rust test/case or inflate statuses; use `-` for honest gaps, then run:
+
+```bash
+cargo run --release --bin verify-ledger -- --write
+cargo run --release --bin verify-ledger -- --check
+```
+
+Also run `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo build --release`
+and, when local TH07 assets are available, `cargo run --example verify_gameplay -- /path/to/assets`.

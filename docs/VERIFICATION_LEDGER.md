@@ -1,0 +1,206 @@
+# Verification ledger
+
+This ledger complements the C++ -> Rust translation ledger in
+[TRANSLATION_LEDGER.md](TRANSLATION_LEDGER.md). The translation ledger measures
+how much authored C++ source is covered by tested Rust modules; this ledger
+measures how much format/pipeline and runtime verification evidence exists and
+which required scenarios are still uncovered.
+
+All numbers are computed by the Rust binary `tools/bin/verify-ledger.rs`. It
+reads only repository files and never runs Python, shell scripts, or manual
+counts.
+
+## Metrics and denominators
+
+### Golden format / pipeline checks
+
+Rows in `tools/verify-ledger/formats.tsv` list the byte-exact formats and data
+pipelines required by the port. Each row points to a real Rust test
+(`test:<path>::<test-name>`). A row is `covered` only when the referenced file
+contains that `#[test]` function; `-` marks an uncovered requirement. The
+metric is `covered rows / total rows`.
+
+### Required scenarios
+
+Rows in `tools/verify-ledger/scenarios.tsv` list game and subsystem flows that
+must be verified:
+
+- `headless` rows point to Rust tests (`test:<path>::<test-name>`) that run
+  under `cargo test` without game assets.
+- `live-assets` rows point to cases in `tools/verify_gameplay.rs`
+  (`example:<path>::<case-name>`) that are executed with real user-supplied
+  TH07 assets. `-` marks an uncovered scenario and documents the remaining gap.
+
+The summary reports headless coverage, live-asset coverage, and combined
+scenario coverage separately so missing live-asset coverage does not hide
+behind unit tests, and headless tests are not confused with asset-backed
+checks.
+
+### Engineering guardrails
+
+The tool checks repository-level constraints directly from the checkout:
+
+- `unsafe_code = "forbid"` is present in `Cargo.toml`.
+- `unwrap_used = "deny"` and `panic = "deny"` clippy lints are present.
+- No Python, shell, JavaScript, TypeScript, Perl, Ruby, Lua, PHP or other
+  non-Rust script files exist outside `.git/` and `target/`.
+
+The tool also reports the number of Rust `#[test]` functions found in the
+repository as an informational count; test count itself is not treated as a
+coverage percentage.
+
+## How to use it
+
+Run from the repository root:
+
+```bash
+# Print the verification summary
+cargo run --release --bin verify-ledger
+
+# Regenerate README.md and this document
+cargo run --release --bin verify-ledger -- --write
+
+# CI-style check that generated sections are current
+cargo run --release --bin verify-ledger -- --check
+
+# Run against an explicit repository root
+cargo run --release --bin verify-ledger -- --root /path/to/repo
+```
+
+`--check` validates the TSV registries, checks that every `test:` reference is
+backed by a real `#[test]` function and every `example:` case name appears as a
+string literal in the referenced harness file, rejects unsafe/absolute or
+parent-traversal evidence paths, and verifies that the generated README and
+documentation blocks are current. It does not execute the tests or game.
+
+Actual execution still requires:
+
+```bash
+cargo test
+cargo clippy --all-targets -- -D warnings
+cargo build --release
+cargo run --example verify_gameplay -- /path/to/touhou7_assets
+```
+
+Live-asset scenarios require the user's copyrighted TH07 game assets
+(`Th07.dat`, `Thbgm.dat`) and therefore cannot run in a plain source checkout
+without assets. `verify_gameplay` runs the live captures with
+`TH07_NO_AUDIO=1`, so live audio output is listed separately as an uncovered
+scenario.
+
+`--check` validates evidence references and table freshness, not that the
+referenced tests currently pass or that live captures match a visual target.
+When a test or gameplay case is added, renamed or removed, update the matching
+TSV row with its real evidence and run `--write` and `--check`. Use `-` for
+gaps instead of pointing at unrelated tests or inventing coverage.
+
+Line/branch coverage via `cargo llvm-cov` is intentionally not computed by this
+tool because it requires external LLVM profiling tools (`llvm-profdata` and
+`llvm-cov`) that are not part of the repository. When those tools are
+available, run `cargo llvm-cov --all-targets --summary-only` as a separate
+diagnostic; do not copy its output by hand into these tables.
+
+## Current scope and limitations
+
+- A `covered` row measures **verification evidence backed by an existing Rust
+  test or scripted gameplay case**, not total semantic equivalence or exact
+  visual parity. A format test proves only the checked fields/bytes; a scenario
+  proves only its scripted assertions.
+- Live-asset scenarios require the copyrighted TH07 assets and are not run by
+  `--check` in a source checkout.
+- Guardrails check the declared lint configuration and script inventory; they
+  do not replace running clippy, `cargo test`, the release build or the gameplay
+  harness.
+
+## Generated verification ledger
+
+The generated verification ledger tables below (and the summary block in
+`README.md`) are produced only by `verify-ledger --write`; do not hand-edit
+them.
+
+<!-- VERIFICATION-LEDGER:START -->
+> Generated by `cargo run --release --bin verify-ledger -- --write`. Do not edit the tables manually.
+
+### Summary
+
+| Metric | Covered | Required | Coverage |
+| :--- | ---: | ---: | ---: |
+| Golden format / pipeline checks | 20 | 21 | 95.24% |
+| Headless scenarios | 16 | 16 | 100.00% |
+| Live-asset scenarios | 3 | 14 | 21.43% |
+| All required scenarios | 19 | 30 | 63.33% |
+| Engineering guardrails | 3 | 3 | 100.00% |
+
+Detected Rust `#[test]` functions: 370.
+
+### Engineering guardrails
+
+| Check | Status | Detail |
+| :--- | :--- | :--- |
+| unsafe code forbidden | pass | Cargo.toml [lints.rust] unsafe_code = forbid |
+| unwrap/panic clippy denies | pass | Cargo.toml [lints.clippy] unwrap_used/panic = deny |
+| Rust-only tooling/scripts | pass | 0 non-Rust scripts found |
+
+Guardrails passing: 3 / 3 (100.00%).
+
+### Golden format / pipeline coverage
+
+| Check | Family | Evidence | Status | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| PBG4 archive container | archive | `test:src/pbg4/archive.rs::synthetic_pbg4_roundtrip` | covered | PBG4 header, entry table, case-insensitive lookup and per-entry decompression |
+| PBG4 LZSS codec | archive | `test:tools/byte_exact.rs::lzss_roundtrip_matches_pbg4_codec` | covered | LZSS compress/decompress round-trip matching the PBG4 codec |
+| Th07.cfg 56-byte layout | config | `test:tools/byte_exact.rs::th07_cfg_roundtrip_exact_56_bytes` | covered | 0x38-byte configuration struct round-trip |
+| T7RP replay header and stages | replay | `test:src/replay/file_format.rs::replay_roundtrip_keeps_header_data_and_stages` | covered | 0x54-byte T7RP header, stage blocks and input payload round-trip |
+| T7RP replay checksum validation | replay | `test:src/replay/file_format.rs::corrupted_replay_fails_the_checksum` | covered | Corrupted replay payload rejected by checksum verification |
+| T7RP replay obfuscation | replay | `test:tools/byte_exact.rs::replay_obfuscation_and_checksum` | covered | Replay encrypt/decrypt and checksum stability |
+| thbgm.fmt 52-byte record | audio | `test:tools/byte_exact.rs::thbgm_fmt_record_parsing` | covered | 0x34-byte track record layout, offsets, loop and PCM format fields |
+| WAV PCM parser and stereo mixer | audio | `test:src/audio/output.rs::wav_parser_reads_8bit_mono_with_junk_and_rejects_unsupported_depth` | covered | RIFF/WAVE chunk parsing for 8/16-bit PCM, mono/stereo upmix and unsupported-depth rejection |
+| MIDI SMF parsing and playback | audio | `test:src/core/midi.rs::playback_delivers_note_messages_and_loops` | covered | SMF parsing, tempo/loop sequencing and software-synth note delivery |
+| TextHelper DIB/texture pipeline | ui | `test:src/ui/text_helper.rs::render_text_to_texture_pipeline_clips_to_dest_rect_and_honors_x_pos` | covered | 2x supersampled glyph rasterization, alpha inversion, surface copy and destination-rect clipping |
+| ANM bytecode VM | anm | `test:src/anm/mod.rs::anm_jump_uses_the_byte_offset_and_time` | covered | ANM instruction offsets, jump targets and script timing |
+| SHT shot-data parsing | player | `test:src/player/sht_parser.rs::parses_synthetic_sht_header_and_levels` | covered | SHT header, shot levels and bullet entries |
+| STD stage-script execution | stage | `test:src/player/stage.rs::jump_uses_instruction_index_and_time` | covered | STD script instruction indexing and jump timing |
+| Shift-JIS/CP932 decoder | text | `test:src/compat/shift_jis.rs::decodes_fullwidth_music_note_and_kanji` | covered | CP932 fullwidth/kanji and music-note decoding |
+| score.dat TH7K container | score | `test:src/screens/score_file.rs::score_dat_th7k_roundtrip` | covered | TH7K high-score container serialization and parse round-trip |
+| score.dat checksum and CLRD/PSCR | score | `test:src/screens/score_file.rs::decode_official_score_dat_computes_rotl3_checksum` | covered | ROTL3 official score.dat checksum, CLRD/PSCR state and unlock flags |
+| Ending .end script parser | ending | `test:src/screens/end_script.rs::parses_core_end_script_directives_and_text` | covered | Shift-JIS .end directive and dialogue parser |
+| Ending fade curve | ending | `test:src/screens/end_script.rs::fade_overlay_matches_ending_cpp_bounds` | covered | Fade-out/in black/white curve and completion bounds |
+| ZUN trig helper | math | `test:src/core/zun_math.rs::sincosmul_uses_cos_x_and_sin_y` | covered | Inline sincosf/trig helper semantics |
+| RNG seed sequence | rng | `test:src/core/rng.rs::known_seed_sequence` | covered | Deterministic TH07 RNG sequence for a known seed |
+| THTX/PNG/JPEG texture decoding | anm | — | uncovered | Texture decoders exist in anm/parser.rs but have no dedicated unit test yet |
+
+### Required scenario coverage
+
+| Scenario | Kind | Evidence | Status | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| config_roundtrip | headless | `test:src/replay/file_format.rs::config_roundtrip_56_bytes` | covered | Th07.cfg 0x38-byte layout round-trip validation |
+| score_dat_serialization | headless | `test:src/screens/score_file.rs::score_dat_th7k_roundtrip` | covered | TH7K score table serialization and parse round-trip |
+| replay_validation | headless | `test:src/replay/file_format.rs::corrupted_replay_fails_the_checksum` | covered | Corrupted replay checksum rejection |
+| midi_playback | headless | `test:src/core/midi.rs::playback_delivers_note_messages_and_loops` | covered | SMF parsing, looping and software-synth note delivery |
+| wav_dsound_streaming | headless | `test:src/audio/output.rs::streaming_bgm_loops_after_intro_and_stops_when_not_looping` | covered | WAV/PCM staging, loop restart and non-loop stop |
+| text_helper_pipeline | headless | `test:src/ui/text_helper.rs::render_text_to_texture_pipeline_clips_to_dest_rect_and_honors_x_pos` | covered | DIB glyph rasterization through alpha inversion and texture blit |
+| anm_vm | headless | `test:src/anm/mod.rs::anm_jump_uses_the_byte_offset_and_time` | covered | ANM bytecode interpreter execution and timing |
+| ecl_vm | headless | `test:src/combat/mod.rs::move_pos_time_reaches_the_target_with_easing` | covered | ECL interpolation and movement instruction execution |
+| player_collision | headless | `test:src/player/mod.rs::player_collision_boxes_match_sht_header_and_cpp_rules` | covered | Player hitbox, graze and item collection checks |
+| stage_script | headless | `test:src/player/stage.rs::jump_uses_instruction_index_and_time` | covered | STD stage-script VM and camera jump timing |
+| music_room_parser | headless | `test:src/screens/music_room.rs::parses_multiple_tracks_and_comment_lines` | covered | Music room track/comment parser |
+| ending_fades | headless | `test:src/screens/end_script.rs::fade_overlay_matches_ending_cpp_bounds` | covered | Ending fade timing and overlay bounds |
+| result_name_entry | headless | `test:src/screens/result_screen.rs::result_screen_name_entry_and_replay_save_flow_match_result_screen_cpp` | covered | Result-screen name entry and replay-save state flow |
+| dialogue_msg | headless | `test:src/ui/dialogue.rs::msg_intro_lines_appear_enemy_and_freeze_match_gui_cpp` | covered | MSG dialogue intro timing and freeze behavior |
+| key_config | headless | `test:src/platform/mod.rs::key_rebinding_swaps_conflicts_and_restores_defaults` | covered | Primary key rebinding, conflict swap and reset |
+| service_loop_replay | headless | `test:src/system/mod.rs::supervisor_records_and_replays_player_movement_deterministically` | covered | Supervisor frame loop deterministic replay of player movement |
+| title_vulkan | live-assets | `example:tools/verify_gameplay.rs::title_vulkan` | covered | Boot title frame on Vulkan with real assets |
+| stage1_vulkan | live-assets | `example:tools/verify_gameplay.rs::stage1_vulkan` | covered | Stage 1 gameplay frame differs from title and is non-blank |
+| gl_zink_fallback | live-assets | `example:tools/verify_gameplay.rs::gl_zink_fallback` | covered | Title renders through OpenGL/Mesa Zink fallback |
+| menu_open | live-assets | — | uncovered | Opening the title submenu and difficulty/shot selection with scripted input not scripted yet |
+| stage1_boss_and_spellcard | live-assets | — | uncovered | Full stage 1 boss fight and spellcard flow not scripted yet |
+| pause_and_retry | live-assets | — | uncovered | Pause menu and retry flow not scripted yet |
+| options_and_key_config | live-assets | — | uncovered | Options menu, configuration save and key remap flow not scripted yet |
+| music_room_navigation | live-assets | — | uncovered | Music room menu navigation and track playback not scripted yet |
+| result_screen_and_name_entry | live-assets | — | uncovered | Result screen and name-entry flow not scripted yet |
+| replay_record_and_playback | live-assets | — | uncovered | Replay record, save and playback flow not scripted yet |
+| stages_2_to_6_and_extra_phantasm | live-assets | — | uncovered | Stages 2-6 plus Extra/Phantasm flow not scripted yet |
+| ending_playback | live-assets | — | uncovered | Ending and staff-roll playback from real assets not scripted yet |
+| all_shot_types_and_difficulties | live-assets | — | uncovered | All character/shot-type/difficulty combinations not scripted yet |
+| live_audio_bgm_sfx | live-assets | — | uncovered | Live BGM/SFX output not asserted (verify_gameplay runs with TH07_NO_AUDIO=1) |
+<!-- VERIFICATION-LEDGER:END -->

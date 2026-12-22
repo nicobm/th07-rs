@@ -1,0 +1,31 @@
+scenario	kind	evidence	notes
+config_roundtrip	headless	test:src/replay/file_format.rs::config_roundtrip_56_bytes	Th07.cfg 0x38-byte layout round-trip validation
+score_dat_serialization	headless	test:src/screens/score_file.rs::score_dat_th7k_roundtrip	TH7K score table serialization and parse round-trip
+replay_validation	headless	test:src/replay/file_format.rs::corrupted_replay_fails_the_checksum	Corrupted replay checksum rejection
+midi_playback	headless	test:src/core/midi.rs::playback_delivers_note_messages_and_loops	SMF parsing, looping and software-synth note delivery
+wav_dsound_streaming	headless	test:src/audio/output.rs::streaming_bgm_loops_after_intro_and_stops_when_not_looping	WAV/PCM staging, loop restart and non-loop stop
+text_helper_pipeline	headless	test:src/ui/text_helper.rs::render_text_to_texture_pipeline_clips_to_dest_rect_and_honors_x_pos	DIB glyph rasterization through alpha inversion and texture blit
+anm_vm	headless	test:src/anm/mod.rs::anm_jump_uses_the_byte_offset_and_time	ANM bytecode interpreter execution and timing
+ecl_vm	headless	test:src/combat/mod.rs::move_pos_time_reaches_the_target_with_easing	ECL interpolation and movement instruction execution
+player_collision	headless	test:src/player/mod.rs::player_collision_boxes_match_sht_header_and_cpp_rules	Player hitbox, graze and item collection checks
+stage_script	headless	test:src/player/stage.rs::jump_uses_instruction_index_and_time	STD stage-script VM and camera jump timing
+music_room_parser	headless	test:src/screens/music_room.rs::parses_multiple_tracks_and_comment_lines	Music room track/comment parser
+ending_fades	headless	test:src/screens/end_script.rs::fade_overlay_matches_ending_cpp_bounds	Ending fade timing and overlay bounds
+result_name_entry	headless	test:src/screens/result_screen.rs::result_screen_name_entry_and_replay_save_flow_match_result_screen_cpp	Result-screen name entry and replay-save state flow
+dialogue_msg	headless	test:src/ui/dialogue.rs::msg_intro_lines_appear_enemy_and_freeze_match_gui_cpp	MSG dialogue intro timing and freeze behavior
+key_config	headless	test:src/platform/mod.rs::key_rebinding_swaps_conflicts_and_restores_defaults	Primary key rebinding, conflict swap and reset
+service_loop_replay	headless	test:src/system/mod.rs::supervisor_records_and_replays_player_movement_deterministically	Supervisor frame loop deterministic replay of player movement
+title_vulkan	live-assets	example:tools/verify_gameplay.rs::title_vulkan	Boot title frame on Vulkan with real assets
+stage1_vulkan	live-assets	example:tools/verify_gameplay.rs::stage1_vulkan	Stage 1 gameplay frame differs from title and is non-blank
+gl_zink_fallback	live-assets	example:tools/verify_gameplay.rs::gl_zink_fallback	Title renders through OpenGL/Mesa Zink fallback
+menu_open	live-assets	-	Opening the title submenu and difficulty/shot selection with scripted input not scripted yet
+stage1_boss_and_spellcard	live-assets	-	Full stage 1 boss fight and spellcard flow not scripted yet
+pause_and_retry	live-assets	-	Pause menu and retry flow not scripted yet
+options_and_key_config	live-assets	-	Options menu, configuration save and key remap flow not scripted yet
+music_room_navigation	live-assets	-	Music room menu navigation and track playback not scripted yet
+result_screen_and_name_entry	live-assets	-	Result screen and name-entry flow not scripted yet
+replay_record_and_playback	live-assets	-	Replay record, save and playback flow not scripted yet
+stages_2_to_6_and_extra_phantasm	live-assets	-	Stages 2-6 plus Extra/Phantasm flow not scripted yet
+ending_playback	live-assets	-	Ending and staff-roll playback from real assets not scripted yet
+all_shot_types_and_difficulties	live-assets	-	All character/shot-type/difficulty combinations not scripted yet
+live_audio_bgm_sfx	live-assets	-	Live BGM/SFX output not asserted (verify_gameplay runs with TH07_NO_AUDIO=1)
