@@ -125,7 +125,7 @@ impl EndingScreen {
 
     fn upload_line(&mut self, slot: usize, text: &str) {
         if let Some((w, h, rgba)) =
-            crate::ui::dialogue::rasterize_line_rgba(text, 15.0, self.text_color, 560)
+            crate::ui::text_helper::rasterize_line_rgba(text, 15.0, self.text_color, 560)
         {
             if let Ok(mut anm) = global_anm().lock() {
                 anm.upload_dynamic_rgba(&format!("__end_line_{slot}"), w, h, rgba);

@@ -177,7 +177,7 @@ impl Supervisor {
         }
         self.max_retries = self.scores.max_retries();
         if let Ok(mut snd) = global_sound().lock() {
-            snd.bgm_enabled = self.config.music_mode != 0;
+            snd.set_music_mode(self.config.music_mode);
             snd.sfx_enabled = self.config.play_sounds != 0;
             snd.init();
         }
@@ -548,9 +548,11 @@ impl Supervisor {
     }
 
     pub fn tick(&mut self, input: u16) {
-        // Flush any sounds queued by an early-returning previous frame.
-        if let Ok(snd) = global_sound().lock() {
+        // Flush any sounds queued by an early-returning previous frame and
+        // advance the 1 ms MIDI timer callback (`MidiOutput::OnTimerElapsed`).
+        if let Ok(mut snd) = global_sound().lock() {
             snd.process_sfx_queue();
+            snd.tick_midi();
         }
         let stage_frame = self.game.stage_frame;
         self.screen_effects.retain_mut(|effect| {

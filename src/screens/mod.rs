@@ -816,7 +816,7 @@ impl MainMenu {
     /// (`MainMenu::OnUpdateOptionsMenu` `musicMode` handlers).
     fn apply_music_mode(config: &Th07Config) {
         if let Ok(mut snd) = global_sound().lock() {
-            snd.bgm_enabled = config.music_mode != 0;
+            snd.set_music_mode(config.music_mode);
             snd.sfx_enabled = config.play_sounds != 0;
             if snd.bgm_enabled {
                 snd.play_bgm_by_name("th07_01.wav");
@@ -865,7 +865,7 @@ impl MainMenu {
         // the title is a separate title sprite.
         for (i, line) in cmt.lines.iter().take(music_room::MAX_COMMENT_LINES).enumerate() {
             if let Some((w, h, rgba)) =
-                crate::ui::dialogue::rasterize_line_rgba(line, 13.0, 0xffee_e6ff, 496)
+                crate::ui::text_helper::rasterize_line_rgba(line, 13.0, 0xffee_e6ff, 496)
             {
                 if let Ok(mut anm) = global_anm().lock() {
                     anm.upload_dynamic_rgba(&format!("__music_cmt_{i}"), w, h, rgba);

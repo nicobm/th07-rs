@@ -5,6 +5,7 @@ pub mod dialogue;
 pub mod msg_parser;
 pub mod pause_menu;
 pub mod retry_menu;
+pub mod text_helper;
 
 use crate::anm::{draw_colored_quad, global_anm, AnmManager, AnmVm};
 use crate::game::GameState;
@@ -1445,7 +1446,7 @@ fn prepare_banner_text(slot: usize, text: &str) -> Option<(u32, u32)> {
         if text.is_empty() {
             guard[slot] = Cache::default();
         } else if let Some((w, h, rgba)) =
-            dialogue::rasterize_line_rgba(text, 15.0, 0xffff_ffff, 420)
+            text_helper::rasterize_line_rgba(text, 15.0, 0xffff_ffff, 420)
         {
             let key = if slot == 0 {
                 "__bomb_spellcard_name"

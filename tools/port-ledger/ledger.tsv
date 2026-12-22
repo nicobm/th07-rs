@@ -14,7 +14,7 @@ Gui	src/ui/mod.rs;src/ui/dialogue.rs;src/ui/msg_parser.rs	verified	HUD, spellcar
 ItemManager	src/combat/item_manager.rs;src/game/mod.rs	verified	Item spawn, gravity, collection, cancel and draw
 Main	src/bin/th07.rs;src/platform/mod.rs	ported	Win32 entry point, game window procedure, D3D presentation and Wayland/Vulkan/GL facade
 MainMenu	src/screens/mod.rs	verified	Title menu, difficulty/shot/practice/replay select, options and key config screens
-MidiOutput	src/core/midi.rs;src/audio/output.rs	partial	Original MIDI parsing/synthesizer path and DirectMusic timer are not reproduced; BGM uses PCM WAV tracks through oxisound instead
+MidiOutput	src/core/midi.rs;src/audio/output.rs;src/sound/mod.rs	verified	SMF parsing, per-track sequencing, running status, tempo/loops, fade-out and channel state verified by tests; Windows MIDI device replaced by pure-Rust software synth backend
 MusicRoom	src/screens/music_room.rs;src/screens/mod.rs	verified	Music Room track comments/parsing and menu interaction
 Player	src/player/mod.rs;src/player/shots.rs;src/player/sht_parser.rs	verified	Player movement, options, shooting/ShtData, collisions, death/respawn, bombs and Border state
 ReplayManager	src/replay/controller.rs;src/replay/file_format.rs	verified	Replay recording/playback control, RNG sync and T7RP save/validation
@@ -23,7 +23,7 @@ ScreenEffect	src/effect/screen_effect.rs;src/effect/mod.rs	verified	Fade, pulse,
 SoundPlayer	src/sound/mod.rs;src/sound/bgm.rs;src/audio/output.rs	verified	Sound effect queue, BGM track lookup/preload and playback control over oxisound-pulse
 Stage	src/player/stage.rs;src/player/std_parser.rs	verified	Stage std/background script VM, camera/fog interpolation, object update and 3D stage drawing
 Supervisor	src/system/mod.rs	verified	Supervisor state machine, timing/config/audio orchestration, FPS counter and main loop
-TextHelper	src/ui/dialogue.rs;src/ui/ascii_manager.rs	partial	Original texture glyph pipeline replaced by ab_glyph rasterization and ascii.anm bitmap sprites
+TextHelper	src/ui/text_helper.rs;src/ui/dialogue.rs;src/ui/ascii_manager.rs	partial	D3D/GDI pixel buffer, format table, alpha inversion, text-surface copy and scratch surface ported and tested; glyph rasterization uses pure-Rust ab_glyph CJK fonts instead of Windows GDI MS Gothic
 DSound	src/audio/output.rs;src/sound/bgm.rs	ported	DirectSound buffer/streaming WAV classes replaced by pure-Rust oxisound-pulse mixer and WAV parser
 Pbg4Archive	src/pbg4/archive.rs	verified	PBG4 archive open/lookup/decompress lifecycle and entry metadata
 Pbg4File	src/pbg4/archive.rs	verified	PBG4 file reader wrapper and in-memory archive access

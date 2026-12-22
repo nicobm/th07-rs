@@ -202,11 +202,221 @@ struct SfxVoice {
     gain: f32,
 }
 
+const MIDI_MAX_VOICES: usize = 64;
+const MIDI_CHANNELS: usize = 16;
+
+#[derive(Clone, Copy, Debug)]
+struct MidiChannelState {
+    program: u8,
+    volume: u8,
+    pan: u8,
+    pitch_bend: i16,
+}
+
+impl Default for MidiChannelState {
+    fn default() -> Self {
+        Self {
+            program: 0,
+            volume: 100,
+            pan: 64,
+            pitch_bend: 0,
+        }
+    }
+}
+
+struct MidiVoice {
+    channel: usize,
+    key: u8,
+    program: u8,
+    phase: f32,
+    frequency: f32,
+    velocity: f32,
+    envelope: f32,
+    releasing: bool,
+    age: u32,
+}
+
+/// Pure-Rust software MIDI synthesizer backend used by [`crate::core::midi`].
+///
+/// The original game sends MIDI messages to the Windows GS Wavetable Synth.
+/// This backend implements the same note/channel/control semantics with a
+/// safe, dependency-free oscillator synth so MIDI mode is playable on Linux.
+struct MidiSynthState {
+    channels: [MidiChannelState; MIDI_CHANNELS],
+    voices: Vec<MidiVoice>,
+}
+
+impl Default for MidiSynthState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MidiSynthState {
+    fn new() -> Self {
+        Self {
+            channels: [MidiChannelState::default(); MIDI_CHANNELS],
+            voices: Vec::with_capacity(MIDI_MAX_VOICES),
+        }
+    }
+
+    fn reset(&mut self) {
+        self.channels = [MidiChannelState::default(); MIDI_CHANNELS];
+        self.voices.clear();
+    }
+
+    fn all_notes_off(&mut self) {
+        for voice in &mut self.voices {
+            voice.releasing = true;
+        }
+    }
+
+    fn handle_long_msg(&mut self, data: &[u8]) {
+        // GM System On / Reset (`F0 7E .. 09 01 F7`): release/reset channels.
+        if data.len() >= 5
+            && data[0] == 0xf0
+            && data[1] == 0x7e
+            && data[3] == 0x09
+            && (data[4] == 0x01 || data[4] == 0x02)
+        {
+            self.reset();
+        }
+    }
+
+    fn handle_short_msg(&mut self, status: u8, data1: u8, data2: u8) {
+        let kind = status & 0xf0;
+        let channel = usize::from(status & 0x0f);
+        if channel >= MIDI_CHANNELS {
+            return;
+        }
+        match kind {
+            0x80 => self.note_off(channel, data1),
+            0x90 => {
+                if data2 == 0 {
+                    self.note_off(channel, data1);
+                } else {
+                    self.note_on(channel, data1, data2);
+                }
+            }
+            0xb0 => match data1 {
+                7 => self.channels[channel].volume = data2.min(127),
+                10 => self.channels[channel].pan = data2.min(127),
+                120 | 123 => self.all_notes_off(),
+                121 => {
+                    self.channels[channel].volume = 100;
+                    self.channels[channel].pan = 64;
+                    self.channels[channel].pitch_bend = 0;
+                }
+                _ => {}
+            },
+            0xc0 => self.channels[channel].program = data1,
+            0xe0 => {
+                let value = (i32::from(data2) << 7) | i32::from(data1);
+                self.channels[channel].pitch_bend = (value - 8192).clamp(-8192, 8191) as i16;
+            }
+            _ => {}
+        }
+    }
+
+    fn note_on(&mut self, channel: usize, key: u8, velocity: u8) {
+        self.voices.retain(|v| !(v.channel == channel && v.key == key));
+        if self.voices.len() >= MIDI_MAX_VOICES {
+            self.voices.remove(0);
+        }
+        let ch = self.channels[channel];
+        let note = f32::from(key) + f32::from(ch.pitch_bend) / 8192.0 * 2.0;
+        let frequency = 440.0 * 2.0f32.powf((note - 69.0) / 12.0);
+        let age = self.voices.iter().map(|v| v.age).max().unwrap_or(0) + 1;
+        self.voices.push(MidiVoice {
+            channel,
+            key,
+            program: ch.program,
+            phase: 0.0,
+            frequency,
+            velocity: f32::from(velocity) / 127.0,
+            envelope: 0.0,
+            releasing: false,
+            age,
+        });
+    }
+
+    fn note_off(&mut self, channel: usize, key: u8) {
+        for voice in &mut self.voices {
+            if voice.channel == channel && voice.key == key && !voice.releasing {
+                voice.releasing = true;
+            }
+        }
+    }
+
+    fn waveform(program: u8, phase: f32) -> f32 {
+        let family = program / 8;
+        match family {
+            // Piano / chromatic percussion / pads / FX: sine with a soft 2nd harmonic.
+            0 | 1 | 8 | 15 => phase.sin() + 0.25 * (phase * 2.0).sin(),
+            // Organ / reed: hollow square-ish tone.
+            2 | 9 => phase.sin().signum() * 0.55 + 0.25 * phase.sin(),
+            // Guitar / bass / ethnic / percussive: triangle.
+            3 | 4 | 11 | 12 | 13 => {
+                let p = phase.rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU;
+                (4.0 * (p - 0.5).abs() - 1.0) * 0.8
+            }
+            // Strings / brass / synth lead: bright saw-like waveform.
+            5 | 6 | 7 | 10 | 14 => {
+                let p = phase.rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU;
+                (2.0 * p - 1.0) * 0.55 + 0.2 * phase.sin()
+            }
+            _ => phase.sin(),
+        }
+    }
+
+    fn mix(&mut self, output_rate: u32) -> (f32, f32) {
+        let rate = output_rate.max(8000) as f32;
+        let attack_step = 1.0 / (rate * 0.004);
+        let release_step = 1.0 / (rate * 0.12);
+        let mut out_l = 0.0f32;
+        let mut out_r = 0.0f32;
+        let mut i = 0usize;
+        while i < self.voices.len() {
+            let voice = &mut self.voices[i];
+            if voice.releasing {
+                voice.envelope -= release_step;
+                if voice.envelope <= 0.0 {
+                    self.voices.swap_remove(i);
+                    continue;
+                }
+            } else if voice.envelope < 0.75 {
+                voice.envelope = (voice.envelope + attack_step).min(0.75);
+            }
+
+            let ch = self.channels[voice.channel];
+            let note = f32::from(voice.key)
+                + f32::from(ch.pitch_bend) / 8192.0 * 2.0;
+            let frequency = 440.0 * 2.0f32.powf((note - 69.0) / 12.0);
+            voice.frequency = frequency;
+            let sample = Self::waveform(voice.program, voice.phase);
+            let gain = voice.envelope * voice.velocity * f32::from(ch.volume) / 127.0;
+            let sample = sample * gain;
+            let pan = f32::from(ch.pan) / 127.0;
+            out_l += sample * (1.0 - pan * 0.7);
+            out_r += sample * (0.3 + pan * 0.7);
+
+            voice.phase += std::f32::consts::TAU * voice.frequency / rate;
+            if voice.phase > std::f32::consts::TAU * 1024.0 {
+                voice.phase %= std::f32::consts::TAU;
+            }
+            voice.age = voice.age.saturating_add(1);
+            i += 1;
+        }
+        (out_l, out_r)
+    }
+}
+
 struct MixerState {
     output_rate: u32,
     bgm: BgmState,
     sfx_clips: [Option<StereoClip>; MAX_SFX_SLOTS],
     voices: Vec<SfxVoice>,
+    midi: MidiSynthState,
 }
 
 impl MixerState {
@@ -216,6 +426,7 @@ impl MixerState {
             bgm: BgmState::default(),
             sfx_clips: [const { None }; MAX_SFX_SLOTS],
             voices: Vec::with_capacity(MAX_ACTIVE_SFX_VOICES),
+            midi: MidiSynthState::new(),
         }
     }
 
@@ -277,6 +488,10 @@ impl MixerState {
                 i += 1;
             }
         }
+
+        let (midi_l, midi_r) = self.midi.mix(self.output_rate);
+        out_l += midi_l;
+        out_r += midi_r;
 
         (out_l.clamp(-1.0, 1.0), out_r.clamp(-1.0, 1.0))
     }
@@ -343,6 +558,41 @@ fn engine() -> &'static AudioEngine {
 /// Starts the background non-blocking pure-Rust `oxisound-pulse` mixer thread (idempotent).
 pub fn init_mixer() {
     let _ = engine();
+}
+
+/// `MidiDevice::OpenDevice` backend: create/reset the software synth.
+pub fn midi_open() {
+    let eng = engine();
+    if let Ok(mut guard) = eng.mixer.lock() {
+        guard.midi.reset();
+    }
+}
+
+/// `MidiDevice::Close` backend: silence and release synth voices.
+pub fn midi_close() {
+    if let Some(eng) = ENGINE.get()
+        && let Ok(mut guard) = eng.mixer.lock()
+    {
+        guard.midi.all_notes_off();
+    }
+}
+
+/// `MidiDevice::SendShortMsg` backend.
+pub fn midi_short_msg(status: u8, data1: u8, data2: u8) {
+    if let Some(eng) = ENGINE.get()
+        && let Ok(mut guard) = eng.mixer.lock()
+    {
+        guard.midi.handle_short_msg(status, data1, data2);
+    }
+}
+
+/// `MidiDevice::SendLongMsg` backend (system-exclusive / GM reset).
+pub fn midi_long_msg(data: &[u8]) {
+    if let Some(eng) = ENGINE.get()
+        && let Ok(mut guard) = eng.mixer.lock()
+    {
+        guard.midi.handle_long_msg(data);
+    }
 }
 
 /// Decodes and stages a WAV track for BGM playback.
@@ -567,6 +817,45 @@ mod tests {
     fn sfx_slot_capacity_covers_all_th07_sound_ids() {
         assert_eq!(MAX_SFX_SLOTS, 38);
         assert_eq!(crate::sound::SOUND_BUFFER_IDX_VOL.len(), 38);
+    }
+
+    #[test]
+    fn midi_note_on_produces_samples_and_note_off_releases_voices() {
+        let mut mixer = MixerState::new(44_100);
+        mixer.midi.handle_short_msg(0x90, 69, 127);
+        let mut peak = 0.0f32;
+        for _ in 0..64 {
+            let (l, r) = mixer.mix_stereo_frame();
+            peak = peak.max(l.abs()).max(r.abs());
+        }
+        assert!(peak > 0.001, "note on should produce audible samples");
+        mixer.midi.handle_short_msg(0x80, 69, 0);
+        for _ in 0..10_000 {
+            let _ = mixer.mix_stereo_frame();
+            if mixer.midi.voices.is_empty() {
+                break;
+            }
+        }
+        assert!(mixer.midi.voices.is_empty(), "note off should release the voice");
+    }
+
+    #[test]
+    fn midi_volume_control_changes_synth_gain() {
+        let mut mixer = MixerState::new(44_100);
+        mixer.midi.handle_short_msg(0xb0, 7, 0);
+        mixer.midi.handle_short_msg(0x90, 60, 127);
+        let (quiet_l, quiet_r) = (0..32).fold((0.0f32, 0.0f32), |acc, _| {
+            let (l, r) = mixer.mix_stereo_frame();
+            (acc.0.max(l.abs()), acc.1.max(r.abs()))
+        });
+        assert!(quiet_l < 0.001 && quiet_r < 0.001);
+        let mut mixer = MixerState::new(44_100);
+        mixer.midi.handle_short_msg(0x90, 60, 127);
+        let (loud_l, loud_r) = (0..32).fold((0.0f32, 0.0f32), |acc, _| {
+            let (l, r) = mixer.mix_stereo_frame();
+            (acc.0.max(l.abs()), acc.1.max(r.abs()))
+        });
+        assert!(loud_l > 0.001 || loud_r > 0.001);
     }
 
     #[test]

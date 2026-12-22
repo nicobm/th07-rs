@@ -93,9 +93,9 @@ aggregated by module using the same rules), adjust
 | :--- | ---: | ---: |
 | C++ reference authored functions exact | 694 / 694 (100.00%) | 389,120 / 389,120 (100.00%) |
 | Rust implementation present (verified + ported + partial) | 694 / 694 (100.00%) | 389,120 / 389,120 (100.00%) |
-| Rust verified by module tests | 604 / 694 (87.03%) | 363,886 / 389,120 (93.52%) |
+| Rust verified by module tests | 635 / 694 (91.50%) | 370,015 / 389,120 (95.09%) |
 | Rust ported (not unit-verified per module) | 48 / 694 (6.92%) | 16,112 / 389,120 (4.14%) |
-| Rust partial / approximate | 42 / 694 (6.05%) | 9,122 / 389,120 (2.34%) |
+| Rust partial / approximate | 11 / 694 (1.59%) | 2,993 / 389,120 (0.77%) |
 | Excluded (debug-only C++ code) | 0 / 694 (0.00%) | 0 / 389,120 (0.00%) |
 
 ### Per-module ledger
@@ -123,11 +123,11 @@ aggregated by module using the same rules), adjust
 | `DSound` | `src/audio/output.rs`<br>`src/sound/bgm.rs` | ported | 34 | 7,680 | DirectSound buffer/streaming WAV classes replaced by pure-Rust oxisound-pulse mixer and WAV parser |
 | `ReplayManager` | `src/replay/controller.rs`<br>`src/replay/file_format.rs` | verified | 12 | 7,675 | Replay recording/playback control, RNG sync and T7RP save/validation |
 | `ItemManager` | `src/combat/item_manager.rs`<br>`src/game/mod.rs` | verified | 8 | 6,240 | Item spawn, gravity, collection, cancel and draw |
-| `MidiOutput` | `src/core/midi.rs`<br>`src/audio/output.rs` | partial | 31 | 6,129 | Original MIDI parsing/synthesizer path and DirectMusic timer are not reproduced; BGM uses PCM WAV tracks through oxisound instead |
+| `MidiOutput` | `src/core/midi.rs`<br>`src/audio/output.rs`<br>`src/sound/mod.rs` | verified | 31 | 6,129 | SMF parsing, per-track sequencing, running status, tempo/loops, fade-out and channel state verified by tests; Windows MIDI device replaced by pure-Rust software synth backend |
 | `Ending` | `src/screens/ending.rs`<br>`src/screens/end_script.rs` | verified | 10 | 6,048 | Ending script parsing, epilogue/staff-roll screen and fade helpers |
 | `ScreenEffect` | `src/effect/screen_effect.rs`<br>`src/effect/mod.rs` | verified | 14 | 4,272 | Fade, pulse, fullscreen/playfield colors and screen-shake effects |
 | `MusicRoom` | `src/screens/music_room.rs`<br>`src/screens/mod.rs` | verified | 8 | 3,877 | Music Room track comments/parsing and menu interaction |
-| `TextHelper` | `src/ui/dialogue.rs`<br>`src/ui/ascii_manager.rs` | partial | 11 | 2,993 | Original texture glyph pipeline replaced by ab_glyph rasterization and ascii.anm bitmap sprites |
+| `TextHelper` | `src/ui/text_helper.rs`<br>`src/ui/dialogue.rs`<br>`src/ui/ascii_manager.rs` | partial | 11 | 2,993 | D3D/GDI pixel buffer, format table, alpha inversion, text-surface copy and scratch surface ported and tested; glyph rasterization uses pure-Rust ab_glyph CJK fonts instead of Windows GDI MS Gothic |
 | `Lzss` | `src/pbg4/lzss.rs` | verified | 9 | 2,992 | PBG4 LZSS compress/decompress and dictionary tree |
 | `Pbg4Archive` | `src/pbg4/archive.rs` | verified | 12 | 2,432 | PBG4 archive open/lookup/decompress lifecycle and entry metadata |
 | `Pbg4File` | `src/pbg4/archive.rs` | verified | 14 | 1,488 | PBG4 file reader wrapper and in-memory archive access |

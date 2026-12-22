@@ -5,6 +5,9 @@
 pub mod bgm;
 
 use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
+
+use crate::core::midi::MidiOutput;
 
 pub use bgm::{ThBgmFormat, THBGM_FMT_RECORD_SIZE};
 
@@ -145,6 +148,11 @@ pub struct SoundPlayer {
     pub audio_slots: [Option<String>; AUDIO_SLOT_COUNT],
     pub bgm_enabled: bool,
     pub sfx_enabled: bool,
+    /// `g_Supervisor.cfg.musicMode`: 0 = OFF, 1 = WAV, 2 = MIDI.
+    pub music_mode: u8,
+    /// `g_Supervisor.midiOutput` (SMF parser/sequencer + software synth sink).
+    midi_output: MidiOutput,
+    midi_last_tick: Option<Instant>,
     /// `SoundPlayer::soundQueue[5]`: one deduplicated batch of SFX per frame.
     sfx_queue: std::cell::RefCell<[Option<usize>; SFX_QUEUE_CAPACITY]>,
 }
@@ -164,7 +172,49 @@ impl SoundPlayer {
             audio_slots: std::array::from_fn(|_| None),
             bgm_enabled: true,
             sfx_enabled: true,
+            music_mode: 1,
+            midi_output: MidiOutput::new(),
+            midi_last_tick: None,
             sfx_queue: std::cell::RefCell::new([None; SFX_QUEUE_CAPACITY]),
+        }
+    }
+
+    /// Applies `cfg.musicMode` (`Supervisor::LoadConfig` / options changes).
+    pub fn set_music_mode(&mut self, mode: u8) {
+        let mode = mode.min(2);
+        if self.music_mode != mode {
+            let _ = self.midi_output.stop_playback();
+        }
+        self.music_mode = mode;
+        self.bgm_enabled = mode != 0;
+        if mode == 2 {
+            self.midi_last_tick = Some(Instant::now());
+        }
+    }
+
+    /// Advances the 1 ms MIDI timer callback by wall-clock elapsed time.
+    pub fn tick_midi(&mut self) {
+        let now = Instant::now();
+        let elapsed_ms = self
+            .midi_last_tick
+            .map_or(0, |last| now.saturating_duration_since(last).as_millis() as u64);
+        self.midi_last_tick = Some(now);
+        if self.music_mode == 2 && elapsed_ms > 0 {
+            self.midi_output.advance_ms(elapsed_ms);
+        }
+    }
+
+    #[cfg(test)]
+    fn normalize_for_test(&self, name: &str) -> Option<String> {
+        normalize_bgm_name(name)
+    }
+
+    fn midi_path_for(name: &str) -> String {
+        let trimmed = name.trim();
+        if let Some((stem, _)) = trimmed.rsplit_once('.') {
+            format!("{stem}.mid")
+        } else {
+            format!("{trimmed}.mid")
         }
     }
 
@@ -172,6 +222,9 @@ impl SoundPlayer {
     /// and preloads sound effects from `Th07.dat`.
     pub fn init(&mut self) {
         crate::audio::output::init_mixer();
+        self.midi_last_tick = Some(Instant::now());
+        // `Supervisor::AddedCallback`: preload `bgm/init.mid` in slot 30.
+        let _ = self.midi_output.read_file_data(30, "bgm/init.mid");
 
         if let Ok(fmt_bytes) = crate::assets::read_game_file("thbgm.fmt") {
             self.tracks = ThBgmFormat::parse_table(&fmt_bytes);
@@ -188,6 +241,13 @@ impl SoundPlayer {
     /// Plays (or restarts from the beginning) a BGM track by name.
     pub fn play_bgm_by_name(&mut self, name: &str) {
         if !self.bgm_enabled {
+            return;
+        }
+        if self.music_mode == 2 {
+            let midi_path = Self::midi_path_for(name);
+            if self.midi_output.play_path(&midi_path).is_success() {
+                self.current_track = Some(name.to_owned());
+            }
             return;
         }
         let Some(track) = self
@@ -229,6 +289,12 @@ impl SoundPlayer {
         if idx >= AUDIO_SLOT_COUNT {
             return false;
         }
+        if self.music_mode == 2 {
+            return self
+                .midi_output
+                .read_file_data(idx as i32, &Self::midi_path_for(path))
+                .is_success();
+        }
         let Some(name) = normalize_bgm_name(path) else {
             return false;
         };
@@ -240,6 +306,12 @@ impl SoundPlayer {
     /// plays the track previously loaded in slot `idx`. Returns whether the
     /// slot was populated (used by `MSG_MUSIC` / EX 20 fallbacks).
     pub fn play_loaded_audio(&mut self, idx: usize) -> bool {
+        if self.music_mode == 2 {
+            if idx >= AUDIO_SLOT_COUNT {
+                return false;
+            }
+            return self.midi_output.play_loaded(idx as i32).is_success();
+        }
         let Some(name) = self
             .audio_slots
             .get(idx)
@@ -254,6 +326,12 @@ impl SoundPlayer {
 
     /// `Supervisor::PlayAudio(path)` (`Supervisor.cpp:1356-1386`).
     pub fn play_audio(&mut self, path: &str) -> bool {
+        if self.music_mode == 2 {
+            return self
+                .midi_output
+                .play_path(&Self::midi_path_for(path))
+                .is_success();
+        }
         let Some(name) = normalize_bgm_name(path) else {
             return false;
         };
@@ -263,11 +341,17 @@ impl SoundPlayer {
 
     /// `Supervisor::StopAudio()` (`Supervisor.cpp:1389-1417`).
     pub fn stop_audio(&mut self) {
+        if self.music_mode == 2 {
+            let _ = self.midi_output.stop_playback();
+            self.current_track = None;
+            return;
+        }
         self.stop_bgm();
     }
 
     pub fn stop_bgm(&mut self) {
         crate::audio::output::stop_bgm();
+        let _ = self.midi_output.stop_playback();
         self.current_track = None;
     }
 
@@ -282,6 +366,11 @@ impl SoundPlayer {
     }
 
     pub fn fade_out_bgm(&mut self, seconds: f32) {
+        if self.music_mode == 2 {
+            let interval = (1000.0 * seconds.max(0.0)) as i32;
+            let _ = self.midi_output.set_fade_out(interval);
+            return;
+        }
         crate::audio::output::fade_out_bgm(seconds);
         self.current_track = None;
     }
@@ -380,5 +469,20 @@ mod tests {
         assert_eq!(snd.audio_slots[1].as_deref(), Some("th07_03.wav"));
         assert_eq!(snd.audio_slots[2].as_deref(), Some("th07_13b.wav"));
         assert!(!snd.load_audio(AUDIO_SLOT_COUNT, "bgm/th07_01.mid"));
+    }
+
+    #[test]
+    fn music_mode_routes_midi_paths_and_toggles_bgm() {
+        let mut snd = SoundPlayer::new();
+        snd.set_music_mode(2);
+        assert_eq!(snd.music_mode, 2);
+        assert!(snd.bgm_enabled);
+        assert_eq!(SoundPlayer::midi_path_for("bgm/th07_02.wav"), "bgm/th07_02.mid");
+        assert_eq!(SoundPlayer::midi_path_for("th07_13b.mid"), "th07_13b.mid");
+        snd.set_music_mode(0);
+        assert_eq!(snd.music_mode, 0);
+        assert!(!snd.bgm_enabled);
+        snd.set_music_mode(1);
+        assert_eq!(snd.normalize_for_test("bgm/th07_01.mid").as_deref(), Some("th07_01.wav"));
     }
 }

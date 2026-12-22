@@ -1,129 +1,14 @@
 //! Touhou 07 `.msg` dialogue VM with `face_*.anm` character portraits and
 //! pure-Rust `ab_glyph` Japanese TrueType text rasterization.
 
-use std::sync::OnceLock;
-
-use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
-
 use crate::anm::{draw_solid_rect, global_anm};
 use crate::core::button;
 use crate::game::ShotType;
 use crate::sound::global_sound;
 use crate::ui::ascii_manager::{draw_text_shadow, draw_text_shadow_with_anm};
 use crate::ui::msg_parser::MsgFile;
+use crate::ui::text_helper::{rasterize_line_centered_rgba, rasterize_line_rgba};
 use crate::ui::{PLAYFIELD_H, PLAYFIELD_W, PLAYFIELD_X, PLAYFIELD_Y};
-
-fn jp_font_bytes() -> Option<&'static [u8]> {
-    static BYTES: OnceLock<Option<Vec<u8>>> = OnceLock::new();
-    BYTES
-        .get_or_init(|| {
-            const PATHS: &[&str] = &[
-                "/usr/share/fonts/wqy-microhei-fonts/wqy-microhei.ttc",
-                "/usr/share/fonts/google-noto-sans-cjk-vf-fonts/NotoSansCJK-VF.ttc",
-                "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
-                "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
-                "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-                "/usr/share/fonts/google-droid-sans-fonts/DroidSansFallbackFull.ttf",
-                "/usr/share/fonts/google-droid-sans-fonts/DroidSansJapanese.ttf",
-                "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
-            ];
-            for &p in PATHS {
-                if let Ok(b) = std::fs::read(p)
-                    && FontRef::try_from_slice(&b).is_ok() {
-                        return Some(b);
-                    }
-            }
-            None
-        })
-        .as_deref()
-}
-
-/// Rasterizes a UTF-8 (Japanese + ASCII) string into an RGBA texture via `ab_glyph`.
-pub(crate) fn rasterize_line_rgba(
-    text: &str,
-    px_size: f32,
-    color: u32,
-    width: u32,
-) -> Option<(u32, u32, Vec<u8>)> {
-    rasterize_line_impl(text, px_size, color, width, false)
-}
-
-/// Rasterizes a line horizontally centered inside `width` (used by the boss
-/// title/name `MSG_TEXT_INTRODUCE` lines).
-pub(crate) fn rasterize_line_centered_rgba(
-    text: &str,
-    px_size: f32,
-    color: u32,
-    width: u32,
-) -> Option<(u32, u32, Vec<u8>)> {
-    rasterize_line_impl(text, px_size, color, width, true)
-}
-
-fn rasterize_line_impl(
-    text: &str,
-    px_size: f32,
-    color: u32,
-    width: u32,
-    centered: bool,
-) -> Option<(u32, u32, Vec<u8>)> {
-    let bytes = jp_font_bytes()?;
-    let font = FontRef::try_from_slice(bytes).ok()?;
-    let scaled = font.as_scaled(PxScale::from(px_size));
-
-    let height = (px_size.ceil() as u32 + 8).max(20);
-    let mut rgba = vec![0u8; (width * height * 4) as usize];
-
-    let cr = ((color >> 16) & 0xff) as u8;
-    let cg = ((color >> 8) & 0xff) as u8;
-    let cb = (color & 0xff) as u8;
-
-    let start_x = if centered {
-        let total: f32 = text
-            .chars()
-            .filter(|ch| !ch.is_control())
-            .map(|ch| scaled.h_advance(scaled.scaled_glyph(ch).id))
-            .sum();
-        ((width as f32 - total) * 0.5).max(2.0)
-    } else {
-        4.0
-    };
-    let mut caret_x = start_x;
-    let baseline_y = scaled.ascent() + 2.0;
-
-    for ch in text.chars() {
-        if ch.is_control() {
-            continue;
-        }
-        let mut glyph = scaled.scaled_glyph(ch);
-        glyph.position = ab_glyph::point(caret_x, baseline_y);
-        let adv = scaled.h_advance(glyph.id);
-        if let Some(outline) = scaled.outline_glyph(glyph) {
-            let bounds = outline.px_bounds();
-            let left = bounds.min.x.floor() as i32;
-            let top = bounds.min.y.floor() as i32;
-            outline.draw(|gx, gy, cov| {
-                let px = left + gx as i32;
-                let py = top + gy as i32;
-                if px >= 0 && py >= 0 && px < width as i32 && py < height as i32 {
-                    let idx = ((py as u32 * width + px as u32) * 4) as usize;
-                    let a = (cov.clamp(0.0, 1.0) * 255.0) as u8;
-                    if a > rgba[idx + 3] {
-                        rgba[idx] = cr;
-                        rgba[idx + 1] = cg;
-                        rgba[idx + 2] = cb;
-                        rgba[idx + 3] = a;
-                    }
-                }
-            });
-        }
-        caret_x += adv;
-        if caret_x > (width as f32 - px_size) {
-            break;
-        }
-    }
-
-    Some((width, height, rgba))
-}
 
 pub struct DialogueVm {
     pub msg_file: Option<MsgFile>,
