@@ -13,8 +13,10 @@
 
 ## Source of truth
 
-- C++ reference: `some100/th07` (`https://github.com/some100/th07`), the matching
-  C++ decompilation of Touhou 07 v1.00b. Full inventory CSV: `resources/csv/funcs.csv`.
+- C++ reference: `Cirno-Labs/th07` (`https://github.com/Cirno-Labs/th07`), the
+  matching C++ decompilation of Touhou 07 v1.00b (GPL-3.0-only, pinned commit
+  `a67fa3569ed179490c3385fe02b05deedaf83d7a`). Do not use other Touhou
+  decompilations or ports as reference.
 - This repository is a pure-Rust port of Touhou 07 (`東方妖々夢　～ Perfect Cherry Blossom.`).
   Preserve `#![forbid(unsafe_code)]`, `#![deny(clippy::unwrap_used, clippy::panic)]`,
   and the existing Wayland/Vulkan/GL + pure-Rust audio architecture.
@@ -41,7 +43,7 @@ cargo run --release --bin verify-ledger -- --check
 - If the C++ checkout is available, also validate the aggregated snapshot:
 
 ```bash
-cargo run --release --bin port-ledger -- --reference /path/to/some100/th07 --check
+cargo run --release --bin port-ledger -- --reference /path/to/Cirno-Labs/th07 --check
 ```
 
 - Commit in English with a summary and technical description. Do not push.
@@ -72,17 +74,19 @@ Whenever a translation, refactor, test or parity change happens:
    module mapping rules as `tools/bin/port-ledger.rs`.
 3. Regenerate docs with `cargo run --release --bin port-ledger -- --write`.
 4. Verify with `cargo run --release --bin port-ledger -- --check` (and
-   `--reference /path/to/some100/th07` when available).
+   `--reference /path/to/Cirno-Labs/th07` when available).
 5. Never hand-edit generated marker blocks:
    `<!-- PORT-LEDGER:START -->` / `<!-- PORT-LEDGER:END -->` and
    `<!-- TRANSLATION-LEDGER:START -->` / `<!-- TRANSLATION-LEDGER:END -->`.
 6. Do not inflate statuses. Coverage percentages measure translated C++ code, not proof
    of full behavioral correctness.
 
-Note: unlike TH10, `some100/th07` does not publish `config/functions.csv`,
-`config/function-origins.csv` or `config/matches.csv`. The snapshot rows are derived from
-`resources/csv/funcs.csv` with owner-based modules and address-span byte approximations;
-see `docs/TRANSLATION_LEDGER.md` for the exact methodology and limitations.
+Note: unlike TH10, the original `resources/csv/funcs.csv` snapshot did not publish
+`config/functions.csv`, `config/function-origins.csv` or `config/matches.csv`. The
+snapshot rows are derived from `resources/csv/funcs.csv` with owner-based modules and
+address-span byte approximations; see `docs/TRANSLATION_LEDGER.md` for the exact
+methodology and limitations. During the Cirno-Labs rewrite, refresh the ledger mapping
+from the pinned Cirno-Labs reference.
 
 ## Verification ledger
 

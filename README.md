@@ -2,7 +2,7 @@
 
 Rust translation of the th07 (東方妖々夢　～ Perfect Cherry Blossom.) decompilation
 
-**Work in progress — playable Linux port.** Pure safe Rust translation of [some100/th07](https://github.com/some100/th07)'s matching C++ decompilation of **東方妖々夢　～ Perfect Cherry Blossom.** (v1.00b) for 64-bit Linux, built on the same architecture as the th06-rs project. Wayland-only, no C/C++ game code, no game data. The repository is `th07-rs`; the Cargo package and binary are `th07`.
+**Work in progress — playable Linux port.** Pure safe Rust port of **東方妖々夢　～ Perfect Cherry Blossom.** (v1.00b) for 64-bit Linux. Primary C++ reference: [Cirno-Labs/th07](https://github.com/Cirno-Labs/th07), a matching C++ decompilation of the original game. Wayland-only, no C/C++ game code, no game data. The repository is `th07-rs`; the Cargo package and binary are `th07`.
 
 ## Install
 
@@ -82,7 +82,8 @@ required runtime scenario rows and repository guardrails.
 
 ## Thanks
 
-- [some100/th07](https://github.com/some100/th07) for the matching C++ decompilation.
+- [Cirno-Labs/th07](https://github.com/Cirno-Labs/th07) for the matching C++ decompilation (GPL-3.0-only).
+- [some100/th07](https://github.com/some100/th07) for the earlier decompilation used by the original port.
 - [GensokyoClub/th06](https://github.com/GensokyoClub/th06) for the decompilation foundation and Rust architecture.
 - Team Shanghai Alice (ZUN) for *東方妖々夢　～ Perfect Cherry Blossom.*
 
@@ -92,4 +93,4 @@ Questions and pull requests are welcome in GitHub Issues. Keep the crate 100% sa
 
 ## License
 
-MIT. See [LICENSE](LICENSE). © 2026 th07-rs contributors, based on some100/th07 (CC0 1.0 Universal). Touhou Project assets remain © Team Shanghai Alice.
+GNU General Public License, version 3 only (`GPL-3.0-only`). See [LICENSE](LICENSE). Copyright © 2026 Nicolás (nicobm) and th07-rs contributors. Based on [Cirno-Labs/th07](https://github.com/Cirno-Labs/th07) (GPL-3.0-only). Touhou Project assets remain © Team Shanghai Alice.

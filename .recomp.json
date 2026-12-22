@@ -7,7 +7,7 @@
   "project": "th07-rs",
   "status": "in-progress",
   "targets": ["Linux"],
-  "approach": "Faithful Rust translation of some100/th07's 100% byte-matching C++ decompilation. Native 64-bit Linux, Wayland + Vulkan (OpenGL/Zink fallback), pure-Rust oxisound-pulse audio, no SDL/X11/C.",
+  "approach": "Faithful Rust translation of Cirno-Labs/th07's matching C++ decompilation (GPL-3.0-only). Native 64-bit Linux, Wayland + Vulkan (OpenGL/Zink fallback), pure-Rust oxisound-pulse audio, no SDL/X11/C.",
   "original": {
     "region": "Japan",
     "revision": "1.00b"
