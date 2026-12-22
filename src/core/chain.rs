@@ -1,9 +1,9 @@
-//! `Chain.hpp` and the chain implementation from `Global.cpp`.
+//! `Cirno-Labs/th07/src/chain.h` and `chain.cpp`.
 //!
-//! This is a priority-sorted callback chain. `ChainElem` and `Chain` keep
-//! their C++ `#[repr(C)]` layouts (0x20 and 0x7c bytes on 32-bit), while
-//! live chain nodes are managed safely in an index-based arena with zero
-//! `unsafe` code.
+//! This is a priority-sorted callback chain. The safe index-based arena keeps
+//! zero `unsafe` code while following the C++ callback/remove/restart order;
+//! the public `ChainElem` / `Chain` structs retain the legacy `#[repr(C)]`
+//! layout used by the existing port.
 
 use crate::compat::c_void;
 use crate::core::result::ZunResult;
@@ -298,7 +298,13 @@ impl ChainArena {
         }
 
         let slot = self.slots[idx].as_mut()?;
-        let added = slot.added_callback.take();
+        // `Chain::AddToCalcChain` clears addedCallback after calling it;
+        // `Chain::AddToDrawChain` leaves it installed (C++ quirk).
+        let added = if list == ChainList::Calc {
+            slot.added_callback.take()
+        } else {
+            slot.added_callback
+        };
         let arg = slot.arg;
         Some((added, arg))
     }
@@ -392,8 +398,10 @@ impl ChainFacade {
     }
 
     fn run_list(&self, list: ChainList, restartable: bool) -> i32 {
-        let mut updated_count = 0i32;
         'restart: loop {
+            // `Chain::RunCalcChain` jumps back to `restart`, which resets
+            // updateCount to zero before starting over.
+            let mut updated_count = 0i32;
             let mut current = G_CHAIN_ARENA.with(|arena| arena.borrow().head(list));
             'walk: while let Some(idx) = current {
                 let entry = G_CHAIN_ARENA.with(|arena| {
@@ -490,6 +498,37 @@ mod tests {
         let sibling = TEST_SIBLING.with(Cell::get);
         func_chain().cut(sibling);
         ZunResult::ZunSuccess
+    }
+
+    thread_local! {
+        static RESTART_CALLS: Cell<u32> = const { Cell::new(0) };
+    }
+
+    extern "C" fn restart_second(_arg: *mut c_void) -> ChainCallbackResult {
+        let calls = RESTART_CALLS.with(|c| {
+            let next = c.get() + 1;
+            c.set(next);
+            next
+        });
+        if calls == 2 {
+            ChainCallbackResult::RestartFromFirstJob
+        } else {
+            ChainCallbackResult::Continue
+        }
+    }
+
+    #[test]
+    fn calc_restart_resets_update_count_like_cpp() {
+        let chain = func_chain();
+        chain.release();
+        RESTART_CALLS.with(|c| c.set(0));
+        let first = chain.create_elem(restart_second);
+        let second = chain.create_elem(restart_second);
+        let _ = chain.add_to_calc_chain(first, 1);
+        let _ = chain.add_to_calc_chain(second, 2);
+        assert_eq!(chain.run_calc_chain(), 2);
+        assert_eq!(RESTART_CALLS.with(Cell::get), 4);
+        chain.release();
     }
 
     #[test]
