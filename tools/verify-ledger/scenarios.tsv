@@ -23,7 +23,7 @@ stage1_boss_and_spellcard	live-assets	-	Full stage 1 boss fight and spellcard fl
 pause_menu	live-assets	example:tools/verify_gameplay.rs::pause_menu	Pause menu overlay renders over Stage 1 after scripted Escape and differs from unpaused control
 retry_flow	live-assets	-	Player death, continue and retry menu flow not scripted yet
 options_and_key_config_screens	live-assets	example:tools/verify_gameplay.rs::options_and_key_config_screens	Options menu and Key Config screen render after scripted title-menu navigation
-options_save	live-assets	example:tools/verify_gameplay.rs::options_save	Changing Initial Lives in Options writes a parseable 56-byte Th07.cfg with the new value
+options_save	live-assets	example:tools/verify_gameplay.rs::options_save	Changing Initial Lives in Options writes a parseable 56-byte Th07.cfg in an isolated temp sandbox
 options_key_remap	live-assets	-	Live key capture and rebinding from real keyboard events not scripted yet
 music_room_navigation	live-assets	example:tools/verify_gameplay.rs::music_room_navigation	Music room list renders and selecting a track updates the comment frame
 result_menu_navigation	live-assets	example:tools/verify_gameplay.rs::result_menu_navigation	Result menu difficulty-select screen and selected-difficulty score page render

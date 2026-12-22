@@ -115,4 +115,6 @@ Automated gameplay verification uses `TH07_HEADLESS=1`, `TH07_FAST_FRAMES=1` and
 and 60 Hz logic fast-forwards without swapchain presentation except at capture frames.
 These hooks are only for the automated harness: never set them for human play, manual
 debugging or interactive playtests. Normal runs without these variables keep the visible
-fullscreen Wayland window.
+fullscreen Wayland window. Cases that write `Th07.cfg`, `score.dat` or `replay/` must use
+a temporary sandbox with links to the real assets instead of modifying the user's asset
+directory.

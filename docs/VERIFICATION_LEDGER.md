@@ -102,6 +102,9 @@ For automated `verify_gameplay` runs only, the harness sets
   backend before dumping the PNG.
 - `TH07_FAST_BOOT=1` is reserved for harness fast startup; `TH07_NO_AUDIO=1`
   disables live audio for deterministic captures.
+- Cases that write `Th07.cfg`, `score.dat` or `replay/` use a temporary sandbox
+  directory with links to the real assets, so the user's asset directory is
+  never modified.
 
 Do **not** set these variables for human play, visual debugging or interactive
 playtests: normal runs leave them unset and keep the visible fullscreen Wayland
@@ -218,7 +221,7 @@ Guardrails passing: 3 / 3 (100.00%).
 | pause_menu | live-assets | `example:tools/verify_gameplay.rs::pause_menu` | covered | Pause menu overlay renders over Stage 1 after scripted Escape and differs from unpaused control |
 | retry_flow | live-assets | — | uncovered | Player death, continue and retry menu flow not scripted yet |
 | options_and_key_config_screens | live-assets | `example:tools/verify_gameplay.rs::options_and_key_config_screens` | covered | Options menu and Key Config screen render after scripted title-menu navigation |
-| options_save | live-assets | `example:tools/verify_gameplay.rs::options_save` | covered | Changing Initial Lives in Options writes a parseable 56-byte Th07.cfg with the new value |
+| options_save | live-assets | `example:tools/verify_gameplay.rs::options_save` | covered | Changing Initial Lives in Options writes a parseable 56-byte Th07.cfg in an isolated temp sandbox |
 | options_key_remap | live-assets | — | uncovered | Live key capture and rebinding from real keyboard events not scripted yet |
 | music_room_navigation | live-assets | `example:tools/verify_gameplay.rs::music_room_navigation` | covered | Music room list renders and selecting a track updates the comment frame |
 | result_menu_navigation | live-assets | `example:tools/verify_gameplay.rs::result_menu_navigation` | covered | Result menu difficulty-select screen and selected-difficulty score page render |

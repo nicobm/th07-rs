@@ -25,33 +25,59 @@ const CASE_DEMO_REPLAY: &str = "demo_replay_playback";
 const CASE_STAGE1_VULKAN: &str = "stage1_vulkan";
 const CASE_GL_ZINK_FALLBACK: &str = "gl_zink_fallback";
 
-struct ConfigFileGuard {
-    path: PathBuf,
-    original: Option<Vec<u8>>,
+fn link_asset(src: &Path, dst: &Path) -> Result<(), String> {
+    if std::fs::hard_link(src, dst).is_ok() {
+        return Ok(());
+    }
+    if std::os::unix::fs::symlink(src, dst).is_ok() {
+        return Ok(());
+    }
+    std::fs::copy(src, dst)
+        .map(|_| ())
+        .map_err(|e| format!("copy {} -> {}: {e}", src.display(), dst.display()))
 }
 
-impl ConfigFileGuard {
-    fn new(assets_dir: &Path) -> Self {
+/// Temporary asset sandbox for cases that write `Th07.cfg`, `score.dat` or
+/// `replay/`. Real assets are linked read-only; the user's asset directory is
+/// never modified.
+struct SandboxDir {
+    path: PathBuf,
+}
+
+impl SandboxDir {
+    fn for_assets(assets_dir: &Path) -> Result<Self, String> {
+        let path = std::env::temp_dir().join(format!(
+            "th07_verify_sandbox_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path)
+            .map_err(|e| format!("create sandbox {}: {e}", path.display()))?;
         let index = th07::assets::AssetIndex::scan(assets_dir);
-        let path = index
+        let dat = index
             .th07_dat
-            .and_then(|dat| dat.parent().map(|parent| parent.join("Th07.cfg")))
-            .unwrap_or_else(|| assets_dir.join("Th07.cfg"));
-        let original = std::fs::read(&path).ok();
-        Self { path, original }
+            .ok_or_else(|| format!("Th07.dat not found under {}", assets_dir.display()))?;
+        if let Err(error) = link_asset(&dat, &path.join("Th07.dat")) {
+            let _ = std::fs::remove_dir_all(&path);
+            return Err(error);
+        }
+        if let Some(bgm) = index.thbgm_dat
+            && let Err(error) = link_asset(&bgm, &path.join("Thbgm.dat"))
+        {
+            let _ = std::fs::remove_dir_all(&path);
+            return Err(error);
+        }
+        Ok(Self { path })
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
     }
 }
 
-impl Drop for ConfigFileGuard {
+impl Drop for SandboxDir {
     fn drop(&mut self) {
-        match &self.original {
-            Some(bytes) => {
-                let _ = std::fs::write(&self.path, bytes);
-            }
-            None => {
-                let _ = std::fs::remove_file(&self.path);
-            }
-        }
+        let _ = std::fs::remove_dir_all(&self.path);
     }
 }
 
@@ -219,24 +245,28 @@ fn main() {
     );
 
     println!("[4/10] {CASE_OPTIONS_SAVE}: Changing Initial Lives and verifying Th07.cfg save...");
-    let config_guard = ConfigFileGuard::new(&assets_dir);
-    let base_config = config_guard
-        .original
-        .as_deref()
-        .and_then(|bytes| th07::replay::Th07Config::from_bytes(bytes).ok())
-        .unwrap_or_default();
+    let sandbox = SandboxDir::for_assets(&assets_dir).expect("create config sandbox");
+    let base_config = th07::replay::Th07Config::default();
     let expected_lives = {
         let current = base_config.life_count.min(4);
         if current >= 4 { 0 } else { current + 1 }
     };
     let options_save_script = "20-23:s,30-33:s,40-43:s,50-53:s,60-63:s,70-73:z,90-93:d";
-    let (osw, osh, os_colors) =
-        run_capture(&bin, &assets_dir, &options_save_png, 130, 140, options_save_script, None)
-            .expect("options save capture failed");
+    let (osw, osh, os_colors) = run_capture(
+        &bin,
+        sandbox.path(),
+        &options_save_png,
+        130,
+        140,
+        options_save_script,
+        None,
+    )
+    .expect("options save capture failed");
     println!("  OK options save: {osw}x{osh}, {os_colors} quantized colors");
     assert!(os_colors > 40, "options save frame looks blank");
-    let saved_bytes = std::fs::read(&config_guard.path)
-        .expect("options change should write Th07.cfg");
+    let cfg_path = sandbox.path().join("Th07.cfg");
+    let saved_bytes =
+        std::fs::read(&cfg_path).expect("options change should write Th07.cfg in sandbox");
     assert_eq!(saved_bytes.len(), th07::replay::CFG_SIZE);
     let saved_config = th07::replay::Th07Config::from_bytes(&saved_bytes)
         .expect("saved Th07.cfg should parse");
@@ -244,7 +274,7 @@ fn main() {
         saved_config.life_count, expected_lives,
         "saved Th07.cfg should reflect the changed Initial Lives value"
     );
-    drop(config_guard);
+    drop(sandbox);
 
     println!("[5/10] {CASE_MUSIC_ROOM}: Capturing Music Room list and selected-track comment...");
     let music_script = "20-23:s,30-33:s,40-43:s,50-53:s,60-63:z";
