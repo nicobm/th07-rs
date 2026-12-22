@@ -1,0 +1,57 @@
+# Cirno-Labs rewrite plan
+
+This branch (`rewrite/cirno-labs`) replaces the port's C++ reference with the
+clean-room matching decompilation
+[`Cirno-Labs/th07`](https://github.com/Cirno-Labs/th07), pinned at commit
+`a67fa3569ed179490c3385fe02b05deedaf83d7a`.
+
+## Policy
+
+- Sole C++ reference: `Cirno-Labs/th07` (GPL-3.0-only). Do not use other
+  Touhou decompilations or ports as reference while rewriting.
+- Repository license: GPL-3.0-only, matching the reference.
+- Preserve the pure-Rust architecture: `#![forbid(unsafe_code)]`,
+  `#![deny(clippy::unwrap_used, clippy::panic)]`, Wayland + Vulkan/GL,
+  pure-Rust audio, and no non-Rust tooling.
+- Keep the existing automated verification, ledgers and formats covered while
+  modules are replaced. The final cutover to `main` happens only after all
+  modules compile, pass tests/clippy, and the ledgers are regenerated for the
+  Cirno-Labs module layout.
+- Platform-specific Windows APIs in the C++ reference are mapped to the
+  existing pure-Rust Linux backends rather than copied literally.
+
+## Module map
+
+| Cirno-Labs C++ source(s) | Rust target(s) | Rewrite status |
+| :--- | :--- | :--- |
+| `src/lzss.cpp`, `src/lzss.h` | `src/pbg4/lzss.rs` | ported from Cirno-Labs exact tree codec |
+| `src/archive.cpp`, `src/archive.h`, `src/file.cpp`, `src/file_globals.cpp`, `src/filemodes.cpp` | `src/pbg4/archive.rs`, `src/assets/mod.rs`, `src/installer/mod.rs` | pending |
+| `src/timer.h`, `src/unsorted437903.cpp` (`Timer::Add/Sub`), `src/unsorted.h` (`Tick`), `src/ascii.cpp` (`NextTick`) | `src/core/timer.rs` | pending |
+| `src/chain.cpp`, `src/chain.h` | `src/core/chain.rs` | pending |
+| `src/unsorted.cpp`, `src/unsorted*.cpp` (math/globals/helpers) | `src/core/*`, `src/compat/*` | pending |
+| `src/spriteengine.cpp`, `src/sprite.h` | `src/anm/mod.rs`, `src/anm/parser.rs` | pending |
+| `src/enemy.cpp`, `src/enemy.h`, `src/enemyscript.cpp`, `src/enemyscript.h` | `src/combat/mod.rs`, `src/combat/ecl_parser.rs` | pending |
+| `src/bullet.cpp`, `src/bullet.h` | `src/combat/bullet_manager.rs`, `src/player/shots.rs` | pending |
+| `src/item.cpp`, `src/item.h` | `src/combat/item_manager.rs`, `src/game/mod.rs` | pending |
+| `src/player.cpp`, `src/player.h` | `src/player/mod.rs`, `src/player/shots.rs`, `src/player/sht_parser.rs` | pending |
+| `src/bomb.cpp` | `src/player/bomb_data.rs` | pending |
+| `src/effect.cpp`, `src/effect.h`, `src/screeneffect.cpp`, `src/screeneffect.h` | `src/effect/mod.rs`, `src/effect/screen_effect.rs` | pending |
+| `src/stage.cpp`, `src/stage.h` | `src/player/stage.rs`, `src/player/std_parser.rs` | pending |
+| `src/gamemanager.cpp`, `src/gamemanager.h` | `src/game/mod.rs`, `src/system/mod.rs`, `src/replay/controller.rs` | pending |
+| `src/replay.cpp`, `src/replay.h`, `src/replay_globals.cpp` | `src/replay/file_format.rs`, `src/replay/controller.rs` | pending |
+| `src/gui.cpp`, `src/gui.h` | `src/ui/mod.rs`, `src/ui/dialogue.rs`, `src/ui/msg_parser.rs` | pending |
+| `src/ascii.cpp`, `src/ascii.h` | `src/ui/ascii_manager.rs`, `src/ui/pause_menu.rs`, `src/ui/retry_menu.rs` | pending |
+| `src/mainmenu.cpp`, `src/mainmenu.h`, `src/musicscreen.cpp`, `src/musicscreen.h`, `src/resultscreen.cpp`, `src/resultscreen.h` | `src/screens/*` | pending |
+| `src/ending.cpp`, `src/ending.h` | `src/screens/ending.rs`, `src/screens/end_script.rs` | pending |
+| `src/sound.cpp`, `src/sound.h`, `src/dsutil.cpp`, `src/dsutil.h`, `src/midi.cpp`, `src/midi.h` | `src/sound/*`, `src/audio/*`, `src/core/midi.rs` | pending |
+| `src/app.h`, `src/input_globals.cpp`, `src/renderer_globals.cpp`, `src/debugprint.cpp`, `src/common.h` | `src/system/mod.rs`, `src/platform/mod.rs`, `src/core/*` | pending |
+
+## Cutover checklist
+
+- [x] Relicense repository to GPL-3.0-only and pin the Cirno-Labs reference.
+- [x] Port `lzss.cpp` exact tree compressor/decompressor.
+- [ ] Port remaining modules in the map above.
+- [ ] Regenerate translation ledger mapping against Cirno-Labs.
+- [ ] Regenerate verification ledger evidence.
+- [ ] `cargo test`, clippy, release build, ledgers, `th07 --version` green.
+- [ ] Replace `main` in a single cutover merge.

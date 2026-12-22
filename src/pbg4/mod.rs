@@ -1,5 +1,6 @@
-//! PBG4 archive format and LZSS compression/decompression, translated from
-//! `some100/th07/src/th07/pbg4/` (`Pbg4Archive.cpp`, `Lzss.cpp`).
+//! PBG4 archive format and LZSS compression/decompression.
+//! `lzss` is translated from `Cirno-Labs/th07/src/lzss.cpp`; the archive
+//! reader is pending the Cirno-Labs rewrite of `archive.cpp`.
 
 pub mod archive;
 pub mod lzss;
