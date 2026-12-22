@@ -45,7 +45,7 @@ clean-room matching decompilation
 | `src/screeneffect.cpp`, `src/screeneffect.h` | `src/screeneffect.rs` | ported types 0-4 order/callbacks; `effect` shim kept |
 | `src/effect.cpp`, `src/effect.h` | `src/effect.rs` | moved to top-level and aligned SpawnEffect/SpawnEffectWithVelocity/SpawnReservedEffect/OnUpdate/OnDraw/Added/Deleted names; tests retained |
 | `src/stage.cpp`, `src/stage.h` | `src/stage.rs`, `src/stage/std_parser.rs` | moved to top-level; HermiteInterpolate named/aligned, stage VM/camera/fog/draw tests retained; legacy `player::stage`/`player::std_parser` re-export shims |
-| `src/gamemanager.cpp`, `src/gamemanager.h` | `src/gamemanager.rs`, `src/app.rs`, `src/replay/controller.rs` | moved to top-level; IsInPlayArea/ChecksumBytes/IncrementStatCounter/AddSubRank/SubSubRank aligned, legacy `crate::game` shim kept |
+| `src/gamemanager.cpp`, `src/gamemanager.h` | `src/gamemanager.rs`, `src/app.rs`, `src/replay/controller.rs` | moved to top-level; IsInPlayArea/ChecksumBytes/IncrementStatCounter/AddSubRank/SubSubRank and checksum-key reroll ordering aligned, legacy `crate::game` shim kept |
 | `src/replay.cpp`, `src/replay.h`, `src/replay_globals.cpp` | `src/replay.rs`, `src/replay/file_format.rs`, `src/replay/controller.rs` | moved to top-level replay module; format/controller tests retained |
 | `src/unsorted431a0f.cpp`, `src/gdisurface.h` | `src/gdisurface.rs` | text/DIB surface format table, alpha inversion, texture copy and rasterizer pipeline moved to top-level; legacy `ui::text_helper` shim kept |
 | `src/gui.cpp`, `src/gui.h` | `src/gui.rs`, `src/gui/dialogue.rs`, `src/gui/msg_parser.rs` | moved to top-level gui module; HUD/dialogue MSG tests retained; legacy `crate::ui` shim kept |

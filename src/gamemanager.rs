@@ -3,6 +3,7 @@
 //! sakura petal effects and the 20-track Music Room.
 
 use crate::anm::AnmVm;
+use crate::unsorted::Rng;
 
 /// `GameManager::IsInPlayArea` arena bounds (`gamemanager.cpp`).
 pub const PLAY_AREA_WIDTH: f32 = 384.0;
@@ -696,6 +697,123 @@ pub struct PetalParticle {
     pub color: u32,
 }
 
+/// Safe subset of `GameStats` (`gamemanager.h`) holding the checksum keys and
+/// values used by `GameManager::RerollLifeChecksumKeys`,
+/// `GameManager::RerollChecksumKeys` (`ascii.cpp`) and
+/// `RerollStatsChecksumKeys` (`gamemanager.cpp`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct GameStatsChecksum {
+    pub graze_count: i32,
+    pub life_checksum_keys: [u32; 7],
+    pub checksum_keys_d: [i32; 8],
+    pub stats_checksum_keys_a: [f32; 2],
+    pub stats_checksum_keys_b: [f32; 2],
+    pub life_checksum_keys_f: [f32; 3],
+    pub stats_checksum_keys_c: [f32; 2],
+    pub checksum_keys_e: [u32; 5],
+    pub checksum: i32,
+    pub computed_checksum: i32,
+    pub checksum_value: f32,
+}
+
+impl Default for GameStatsChecksum {
+    fn default() -> Self {
+        Self {
+            graze_count: 0,
+            life_checksum_keys: [0; 7],
+            checksum_keys_d: [0; 8],
+            stats_checksum_keys_a: [0.0; 2],
+            stats_checksum_keys_b: [0.0; 2],
+            life_checksum_keys_f: [0.0; 3],
+            stats_checksum_keys_c: [0.0; 2],
+            checksum_keys_e: [0; 5],
+            checksum: 0,
+            computed_checksum: 0,
+            checksum_value: 0.0,
+        }
+    }
+}
+
+impl GameStatsChecksum {
+    fn next_key_u32(rng: &mut Rng) -> u32 {
+        rng.get_random_u32_in_range(100_000) + 6543
+    }
+
+    fn next_key_f32(rng: &mut Rng) -> f32 {
+        rng.get_random_f32() * 100_000.0 + 6543.0
+    }
+
+    /// `GameManager::RerollLifeChecksumKeys` (`player.cpp`): rerolls
+    /// `lifeChecksumKeys[0..5]` and all three `lifeChecksumKeysF` values.
+    pub fn reroll_life_checksum_keys(&mut self, rng: &mut Rng) {
+        for key in &mut self.life_checksum_keys[..5] {
+            *key = Self::next_key_u32(rng);
+        }
+        for key in &mut self.life_checksum_keys_f {
+            *key = Self::next_key_f32(rng);
+        }
+    }
+
+    /// `GameManager::RerollChecksumKeys` (`ascii.cpp`): rerolls the two
+    /// active keys, sets `checksum`, then fills computed checksum/value.
+    pub fn reroll_checksum_keys(
+        &mut self,
+        rng: &mut Rng,
+        compute_checksum: impl FnOnce(&Self) -> i32,
+    ) {
+        self.life_checksum_keys[2] = Self::next_key_u32(rng);
+        self.checksum_keys_d[3] = Self::next_key_u32(rng) as i32;
+        self.checksum = self.life_checksum_keys[2] as i32;
+        let sum = compute_checksum(self);
+        self.computed_checksum = sum;
+        self.checksum_value = sum as f32 + self.checksum_keys_d[3] as f32;
+    }
+
+    /// `GameManager::SetBombs` (`ascii.cpp`): keeps the keys but refreshes
+    /// checksum fields.
+    pub fn set_bombs_checksum(&mut self, compute_checksum: impl FnOnce(&Self) -> i32) {
+        self.checksum = self.life_checksum_keys[2] as i32;
+        let sum = compute_checksum(self);
+        self.computed_checksum = sum;
+        self.checksum_value = sum as f32 + self.checksum_keys_d[3] as f32;
+    }
+
+    /// `RerollStatsChecksumKeys` (`gamemanager.cpp`): rerolls every checksum
+    /// key in the exact C++ order and recomputes the checksum value.
+    pub fn reroll_stats_checksum_keys(
+        &mut self,
+        rng: &mut Rng,
+        compute_checksum: impl FnOnce(&Self) -> i32,
+    ) {
+        self.graze_count = Self::next_key_u32(rng) as i32;
+        for key in &mut self.life_checksum_keys {
+            *key = Self::next_key_u32(rng);
+        }
+        for key in &mut self.checksum_keys_d {
+            *key = Self::next_key_u32(rng) as i32;
+        }
+        for key in &mut self.stats_checksum_keys_a {
+            *key = Self::next_key_f32(rng);
+        }
+        for key in &mut self.stats_checksum_keys_b {
+            *key = Self::next_key_f32(rng);
+        }
+        for key in &mut self.life_checksum_keys_f {
+            *key = Self::next_key_f32(rng);
+        }
+        for key in &mut self.stats_checksum_keys_c {
+            *key = Self::next_key_f32(rng);
+        }
+        for key in &mut self.checksum_keys_e {
+            *key = Self::next_key_u32(rng);
+        }
+        self.checksum = self.life_checksum_keys[2] as i32;
+        let sum = compute_checksum(self);
+        self.computed_checksum = sum;
+        self.checksum_value = sum as f32 + self.checksum_keys_d[3] as f32;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -929,5 +1047,57 @@ mod tests {
         st.sub_sub_rank(150);
         assert_eq!(st.rank, rank);
         assert_eq!(st.subrank, 0);
+    }
+
+    #[test]
+    fn checksum_key_rerolls_follow_cirno_order() {
+        let mut keys = GameStatsChecksum::default();
+        let mut rng = Rng::new(0x1234);
+        let mut seen_checksum = 0;
+        keys.reroll_stats_checksum_keys(&mut rng, |s| {
+            seen_checksum = s.checksum;
+            777
+        });
+        assert_eq!(seen_checksum, keys.life_checksum_keys[2] as i32);
+        assert_eq!(keys.computed_checksum, 777);
+        assert_eq!(keys.checksum_value, 777.0 + keys.checksum_keys_d[3] as f32);
+
+        let mut check = Rng::new(0x1234);
+        assert_eq!(
+            keys.graze_count,
+            (check.get_random_u32_in_range(100_000) + 6543) as i32
+        );
+        for &actual in &keys.life_checksum_keys {
+            assert_eq!(actual, check.get_random_u32_in_range(100_000) + 6543);
+        }
+        for &actual in &keys.checksum_keys_d {
+            assert_eq!(
+                actual,
+                (check.get_random_u32_in_range(100_000) + 6543) as i32
+            );
+        }
+        for &actual in &keys.stats_checksum_keys_a {
+            assert_eq!(actual, check.get_random_f32() * 100_000.0 + 6543.0);
+        }
+        let mut life = GameStatsChecksum::default();
+        let mut life_rng = Rng::new(7);
+        life.reroll_life_checksum_keys(&mut life_rng);
+        let mut life_check = Rng::new(7);
+        for &actual in &life.life_checksum_keys[..5] {
+            assert_eq!(actual, life_check.get_random_u32_in_range(100_000) + 6543);
+        }
+        assert_eq!(life.life_checksum_keys[5], 0);
+        for &actual in &life.life_checksum_keys_f {
+            assert_eq!(actual, life_check.get_random_f32() * 100_000.0 + 6543.0);
+        }
+        let mut reroll_rng = Rng::new(9);
+        let before = keys.life_checksum_keys[0];
+        keys.reroll_checksum_keys(&mut reroll_rng, |s| s.life_checksum_keys[2] as i32);
+        assert_eq!(keys.life_checksum_keys[0], before);
+        assert_eq!(keys.computed_checksum, keys.life_checksum_keys[2] as i32);
+        assert_eq!(
+            keys.checksum_value,
+            keys.computed_checksum as f32 + keys.checksum_keys_d[3] as f32
+        );
     }
 }
