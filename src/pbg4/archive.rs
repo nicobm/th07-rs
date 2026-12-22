@@ -1,4 +1,5 @@
-//! `Pbg4Archive` reader matching `some100/th07/src/th07/pbg4/Pbg4Archive.cpp`.
+//! `DatArchive` PBG4 reader matching `Cirno-Labs/th07/src/archive.cpp`
+//! (`Pbg4Archive` is the legacy public name of `DatArchive`).
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -14,7 +15,8 @@ pub struct Pbg4Entry {
     pub data_offset: u32,
     pub compressed_size: u32,
     pub decompressed_size: u32,
-    pub extra: u32,
+    /// `DatArchiveEntry::checksum`.
+    pub checksum: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -158,14 +160,14 @@ fn parse_entries(data: &[u8], count: usize, header_offset: u32) -> Result<Vec<Pb
             data[cursor + 6],
             data[cursor + 7],
         ]);
-        let extra = u32::from_le_bytes([
+        let checksum = u32::from_le_bytes([
             data[cursor + 8],
             data[cursor + 9],
             data[cursor + 10],
             data[cursor + 11],
         ]);
         cursor += 12;
-        raw.push((filename, data_offset, decompressed_size, extra));
+        raw.push((filename, data_offset, decompressed_size, checksum));
     }
 
     let mut entries = Vec::with_capacity(count);
@@ -181,7 +183,7 @@ fn parse_entries(data: &[u8], count: usize, header_offset: u32) -> Result<Vec<Pb
             data_offset: raw[i].1,
             compressed_size,
             decompressed_size: raw[i].2,
-            extra: raw[i].3,
+            checksum: raw[i].3,
         });
     }
 
