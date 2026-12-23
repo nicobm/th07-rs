@@ -1,5 +1,5 @@
 format	family	evidence	notes
-PBG4 archive container	archive	test:src/pbg4/archive.rs::synthetic_pbg4_roundtrip	PBG4 header, entry table, case-insensitive lookup and per-entry decompression
+PBG4 archive container	archive	test:src/archive.rs::synthetic_pbg4_roundtrip	PBG4 header, entry table, case-insensitive lookup and per-entry decompression
 PBG4 LZSS codec	archive	test:tools/byte_exact.rs::lzss_roundtrip_matches_pbg4_codec	LZSS compress/decompress round-trip matching the PBG4 codec
 Th07.cfg 56-byte layout	config	test:tools/byte_exact.rs::th07_cfg_roundtrip_exact_56_bytes	0x38-byte configuration struct round-trip
 T7RP replay header and stages	replay	test:src/replay/file_format.rs::replay_roundtrip_keeps_header_data_and_stages	0x54-byte T7RP header, stage blocks and input payload round-trip
@@ -7,18 +7,18 @@ T7RP replay checksum validation	replay	test:src/replay/file_format.rs::corrupted
 T7RP replay obfuscation	replay	test:tools/byte_exact.rs::replay_obfuscation_and_checksum	Replay encrypt/decrypt and checksum stability
 thbgm.fmt 52-byte record	audio	test:tools/byte_exact.rs::thbgm_fmt_record_parsing	0x34-byte track record layout, offsets, loop and PCM format fields
 WAV PCM parser and stereo mixer	audio	test:src/audio/output.rs::wav_parser_reads_8bit_mono_with_junk_and_rejects_unsupported_depth	RIFF/WAVE chunk parsing for 8/16-bit PCM, mono/stereo upmix and unsupported-depth rejection
-MIDI SMF parsing and playback	audio	test:src/core/midi.rs::playback_delivers_note_messages_and_loops	SMF parsing, tempo/loop sequencing and software-synth note delivery
-TextHelper DIB/texture pipeline	ui	test:src/ui/text_helper.rs::render_text_to_texture_pipeline_clips_to_dest_rect_and_honors_x_pos	2x supersampled glyph rasterization, alpha inversion, surface copy and destination-rect clipping
-ANM bytecode VM	anm	test:src/anm/mod.rs::anm_jump_uses_the_byte_offset_and_time	ANM instruction offsets, jump targets and script timing
+MIDI SMF parsing and playback	audio	test:src/midi.rs::playback_delivers_note_messages_and_loops	SMF parsing, tempo/loop sequencing and software-synth note delivery
+TextHelper DIB/texture pipeline	ui	test:src/gdisurface.rs::render_text_to_texture_pipeline_clips_to_dest_rect_and_honors_x_pos	2x supersampled glyph rasterization, alpha inversion, surface copy and destination-rect clipping
+ANM bytecode VM	anm	test:src/spriteengine.rs::anm_jump_uses_the_byte_offset_and_time	ANM instruction offsets, jump targets and script timing
 SHT shot-data parsing	player	test:src/player/sht_parser.rs::parses_synthetic_sht_header_and_levels	SHT header, shot levels and bullet entries
-STD stage-script execution	stage	test:src/player/stage.rs::jump_uses_instruction_index_and_time	STD script instruction indexing and jump timing
+STD stage-script execution	stage	test:src/stage.rs::jump_uses_instruction_index_and_time	STD script instruction indexing and jump timing
 Shift-JIS/CP932 decoder	text	test:src/compat/shift_jis.rs::decodes_fullwidth_music_note_and_kanji	CP932 fullwidth/kanji and music-note decoding
-score.dat TH7K container	score	test:src/screens/score_file.rs::score_dat_th7k_roundtrip	TH7K high-score container serialization and parse round-trip
-score.dat checksum and CLRD/PSCR	score	test:src/screens/score_file.rs::decode_official_score_dat_computes_rotl3_checksum	ROTL3 official score.dat checksum, CLRD/PSCR state and unlock flags
-Ending .end script parser	ending	test:src/screens/end_script.rs::parses_core_end_script_directives_and_text	Shift-JIS .end directive and dialogue parser
-Ending fade curve	ending	test:src/screens/end_script.rs::fade_overlay_matches_ending_cpp_bounds	Fade-out/in black/white curve and completion bounds
+score.dat TH7K container	score	test:src/resultscreen.rs::score_dat_th7k_roundtrip	TH7K high-score container serialization and parse round-trip
+score.dat checksum and CLRD/PSCR	score	test:src/resultscreen.rs::decode_official_score_dat_computes_rotl3_checksum	ROTL3 official score.dat checksum, CLRD/PSCR state and unlock flags
+Ending .end script parser	ending	test:src/ending.rs::parses_core_end_script_directives_and_text	Shift-JIS .end directive and dialogue parser
+Ending fade curve	ending	test:src/ending.rs::fade_overlay_matches_ending_cpp_bounds	Fade-out/in black/white curve and completion bounds
 ZUN trig helper	math	test:src/core/zun_math.rs::sincosmul_uses_cos_x_and_sin_y	Inline sincosf/trig helper semantics
-RNG seed sequence	rng	test:src/core/rng.rs::known_seed_sequence	Deterministic TH07 RNG sequence for a known seed
-THTX embedded texture formats	anm	test:src/anm/parser.rs::decode_thtx_formats_match_d3d_pixel_layouts	A8R8G8B8/A1R5G5B5/R5G6B5/R8G8B8/A4R4G4B4/Gray8 THTX pixel conversion
-PNG/JPEG external image decoding	anm	test:src/anm/parser.rs::decode_png_and_jpeg_images_to_rgba8888	Synthetic PNG RGBA and baseline JPEG RGB decode to RGBA8888
+RNG seed sequence	rng	test:src/unsorted.rs::known_seed_sequence	Deterministic TH07 RNG sequence for a known seed
+THTX embedded texture formats	anm	test:src/spriteengine/parser.rs::decode_thtx_formats_match_d3d_pixel_layouts	A8R8G8B8/A1R5G5B5/R5G6B5/R8G8B8/A4R4G4B4/Gray8 THTX pixel conversion
+PNG/JPEG external image decoding	anm	test:src/spriteengine/parser.rs::decode_png_and_jpeg_images_to_rgba8888	Synthetic PNG RGBA and baseline JPEG RGB decode to RGBA8888
 CLI version identity	cli	test:tools/cli.rs::version_reports_package_and_commit_without_assets	--version/-V/version report package SemVer and embedded git commit without assets

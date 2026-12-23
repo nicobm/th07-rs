@@ -10,9 +10,9 @@ fn main() {
 
     let idx = th07::assets::AssetIndex::scan(&dir);
     let dat = idx.th07_dat.expect("Th07.dat not found");
-    let arc = th07::pbg4::Pbg4Archive::open(&dat).expect("open PBG4");
-    let raw = arc.read_entry(&name).expect("read ANM entry");
-    let anm = th07::anm::AnmFile::parse(&raw).expect("parse ANM");
+    let arc = th07::archive::DatArchive::open(&dat).expect("open PBG4");
+    let raw = arc.decode(&name).expect("read ANM entry");
+    let anm = th07::spriteengine::AnmFile::parse(&raw).expect("parse ANM");
 
     println!("{name}: {} entries", anm.entries.len());
     for (i, e) in anm.entries.iter().enumerate() {

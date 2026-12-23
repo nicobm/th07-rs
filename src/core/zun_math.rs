@@ -112,26 +112,11 @@ pub fn ramp_down(val: f32, time: f32, duration: f32) -> f32 {
     ramp_down_range(val, val, time, duration)
 }
 
-/// Keeps an angle in `[-PI, PI]`. Mirrors `ReduceAngleAdd` (`Global.cpp`).
+/// Keeps an angle in `[-PI, PI]`. Delegates to Cirno-Labs'
+/// `AddNormalizeAngle` implementation.
 #[must_use]
 pub fn reduce_angle_add(angle: f32, add: f32) -> f32 {
-    let mut angle = angle + add;
-    let mut iters = 0;
-    while angle > ZUN_PI {
-        angle -= ZUN_2PI;
-        iters += 1;
-        if iters > 16 {
-            break;
-        }
-    }
-    while angle < -ZUN_PI {
-        angle += ZUN_2PI;
-        iters += 1;
-        if iters > 16 {
-            break;
-        }
-    }
-    angle
+    crate::unsorted::add_normalize_angle(angle, add)
 }
 
 #[must_use]
@@ -140,9 +125,7 @@ pub fn reduce_angle(angle: f32) -> f32 {
 }
 
 pub fn rotate_point(out: &mut D3DXVECTOR3, point: &D3DXVECTOR3, angle: f32) {
-    let (s, c) = angle.sin_cos();
-    out.x = c * point.x + s * point.y;
-    out.y = c * point.y - s * point.x;
+    crate::unsorted::rotate_2d(out, point, angle);
     out.z = point.z;
 }
 

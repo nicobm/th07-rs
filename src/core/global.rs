@@ -2,7 +2,8 @@
 //! the memory manager, the error log and the simple file-system helpers.
 
 use crate::compat::{BOOL, FALSE};
-use crate::core::{Rng, ZunMemory};
+use crate::core::ZunMemory;
+use crate::unsorted::Rng;
 use std::ffi::CStr;
 use std::io::Write;
 use std::sync::atomic::{AtomicI32, AtomicU16, Ordering};
@@ -243,7 +244,7 @@ pub mod file_system {
     use crate::compat::BOOL;
 
     /// The game reads loose files from disk; PBG4 archives are opened through
-    /// `Pbg4Archive` instead.
+    /// `DatArchive` instead.
     ///
     /// Note: `assets::read_game_file` takes the global asset lock itself, so
     /// this must **not** wrap it in `with_assets` (that would re-enter a

@@ -8,40 +8,36 @@ published numbers.
 
 ## What the percentages mean
 
-The denominator is the 694 game-code functions listed in the reference C++
-repository `some100/th07`, using its bundled inventory
-`resources/csv/funcs.csv` (`address|name|type`). Entries with
-`type == library` (893 import/CRT/library functions before and after the game
-code) are excluded. The bundled snapshot `tools/port-ledger/cxx-authored.csv`
-contains their aggregate function and address-span byte counts per module.
+The denominator is the 694 game-code functions listed in the primary C++
+reference repository `Cirno-Labs/th07` (pinned commit
+`a67fa3569ed179490c3385fe02b05deedaf83d7a`), using its function inventory
+`config/symbols.csv` (`address,size,name,symbol`). Entries with a non-empty
+`size` whose address is below the first library entry at `0x00461a90` are game
+functions. The bundled snapshot `tools/port-ledger/cxx-authored.csv` contains
+their exact recorded function and code-size totals per module.
 
 ### Reference-data differences and limitations
 
-`some100/th07` does not publish the `config/functions.csv`,
-`config/function-origins.csv` and `config/matches.csv` ledgers used by the
-`th10-rs` tool. Its authoritative available inventory is
-`resources/csv/funcs.csv` from Ghidra, which has no module, size, authorship or
-match columns. Therefore, for this repository:
+The secondary reference `some100/th07` publishes
+`resources/csv/funcs.csv`, which has no module or size columns. This repository
+uses `Cirno-Labs/th07/config/symbols.csv` directly as the primary source of
+truth:
 
-- **Module assignment is derived from the owner class/source unit** of each
-  C++ symbol (for example `PauseMenu` and `RetryMenu` belong to
-  `AsciiManager`, and `ShtData`/`PlayerBullet` belong to `Player`). Inline
-  helpers emitted into the game binary are placed in `D3DXMath` and `ZunMath`,
-  and the source-less `WinMain` in `Main`. The tool applies the same mapping
-  when validating the snapshot against a reference checkout.
-- **Bytes are address spans, not exact instruction sizes.** For each function,
-  the span is `next_function_address - address` over the sorted `function`
-  entries; the last function (`Pbg4Archive::CopyFileName` at `0x45ffc0`) ends at
-  the inferred `.text` boundary `0x460000`, just before the first `library`
-  entry at `0x461a90`. These spans include inter-function alignment padding and
-  depend on that final boundary assumption, so they are a stable size proxy
-  rather than an exact machine-code byte count.
-- `funcs.csv` does not distinguish authored game code from inlined library
-  helpers or no-op debug log helpers. Those small functions are included in the
-  694-function denominator; library/import entries after the game-code region
-  are excluded. The reference repository's own progress badge states 100%
-  implemented and 99.78% accuracy for its 694 functions, but exact-match status
-  is not encoded in `funcs.csv`.
+- **Module assignment follows the Cirno-Labs owner class or defining
+  translation unit.** Legacy names from the secondary reference are mapped to
+  the closest Rust module (`SpriteEngine`/`Sprite` to `AnmManager`, `App` to
+  `Supervisor`, `EnemyScripts` to `EclManager`, `DatArchive`/`File` to the
+  archive/file modules). Free functions are mapped by the `.cpp` file that
+  defines them; inline `D3DX*` copies and `SinCos` keep their `D3DXMath` and
+  `ZunMath` modules. The tool applies the same mapping when validating the
+  snapshot against a reference checkout.
+- **Bytes are exact recorded code sizes.** Each game-function `size` from
+  `config/symbols.csv` is summed directly, avoiding address-span padding and
+  the old inferred `.text` boundary. Data symbols and library/import entries
+  (at or above `0x00461a90`) are excluded.
+- `config/symbols.csv` still does not encode per-function behavioral match
+  accuracy. The ledger therefore measures translated C++ function coverage and
+  module-level test presence, not proof of identical runtime behavior.
 
 Each C++ module is mapped to one or more Rust targets in
 `tools/port-ledger/ledger.tsv` with one of four conservative statuses:
@@ -83,13 +79,16 @@ cargo run --release --bin port-ledger -- --write
 # CI-style check that generated sections are current
 cargo run --release --bin port-ledger -- --check
 
-# Also validate the bundled C++ snapshot against a local reference checkout
-cargo run --release --bin port-ledger -- --reference /path/to/some100/th07 --check
+# Also validate the bundled C++ snapshot against the primary Cirno-Labs checkout
+cargo run --release --bin port-ledger -- --reference /path/to/Cirno-Labs/th07 --check
+
+# Refresh tools/port-ledger/cxx-authored.csv from that checkout
+cargo run --release --bin port-ledger -- --reference /path/to/Cirno-Labs/th07 --refresh-snapshot
 ```
 
 When C++ coverage changes, update `tools/port-ledger/cxx-authored.csv` from the
-reference checkout (`resources/csv/funcs.csv`, `type == function` entries
-aggregated by module using the same rules), adjust
+primary reference checkout (`config/symbols.csv`, game functions with non-empty
+size below `0x00461a90`, aggregated by module using the same rules), adjust
 `tools/port-ledger/ledger.tsv`, then run `--write` and `--check`.
 
 ## Generated ledger
@@ -101,47 +100,47 @@ aggregated by module using the same rules), adjust
 
 | Measure | Functions | Authored C++ bytes |
 | :--- | ---: | ---: |
-| C++ reference authored functions exact | 694 / 694 (100.00%) | 389,120 / 389,120 (100.00%) |
-| Rust implementation present (verified + ported + partial) | 694 / 694 (100.00%) | 389,120 / 389,120 (100.00%) |
-| Rust verified by module tests | 694 / 694 (100.00%) | 389,120 / 389,120 (100.00%) |
-| Rust ported (not unit-verified per module) | 0 / 694 (0.00%) | 0 / 389,120 (0.00%) |
-| Rust partial / approximate | 0 / 694 (0.00%) | 0 / 389,120 (0.00%) |
-| Excluded (debug-only C++ code) | 0 / 694 (0.00%) | 0 / 389,120 (0.00%) |
+| C++ reference authored functions exact | 694 / 694 (100.00%) | 381,170 / 381,170 (100.00%) |
+| Rust implementation present (verified + ported + partial) | 694 / 694 (100.00%) | 381,170 / 381,170 (100.00%) |
+| Rust verified by module tests | 694 / 694 (100.00%) | 381,170 / 381,170 (100.00%) |
+| Rust ported (not unit-verified per module) | 0 / 694 (0.00%) | 0 / 381,170 (0.00%) |
+| Rust partial / approximate | 0 / 694 (0.00%) | 0 / 381,170 (0.00%) |
+| Excluded (debug-only C++ code) | 0 / 694 (0.00%) | 0 / 381,170 (0.00%) |
 
 ### Per-module ledger
 
 | C++ module | Rust target(s) | Status | Functions | Bytes | Notes |
 | :--- | :--- | :--- | ---: | ---: | :--- |
-| `EclManager` | `src/combat/ecl_parser.rs`<br>`src/combat/mod.rs` | verified | 14 | 38,608 | ECL VM: variables, interpolation, spellcard start/end, synchronous spawn cores and RunEcl instruction dispatch |
-| `AnmManager` | `src/anm/mod.rs`<br>`src/anm/parser.rs` | verified | 56 | 33,729 | ANM VM execution, script opcodes, sprites/textures, 2D/3D transforms, rendering and VM group helpers |
-| `Player` | `src/player/mod.rs`<br>`src/player/shots.rs`<br>`src/player/sht_parser.rs` | verified | 53 | 29,808 | Player movement, options, shooting/ShtData, collisions, death/respawn, bombs and Border state |
-| `MainMenu` | `src/screens/mod.rs` | verified | 23 | 29,371 | Title menu, difficulty/shot/practice/replay select, options and key config screens |
-| `BombData` | `src/player/bomb_data.rs` | verified | 27 | 24,624 | Supernatural Border bomb calculations and draws for all six shot types |
-| `ResultScreen` | `src/screens/result_screen.rs`<br>`src/screens/score_file.rs` | verified | 29 | 23,532 | Result screen input/drawing, score.dat encryption/checksum and high-score persistence |
-| `Gui` | `src/ui/mod.rs`<br>`src/ui/dialogue.rs`<br>`src/ui/msg_parser.rs` | verified | 31 | 23,168 | HUD, spellcard/boss gauges, dialogue VM (MSG) and dialogue rendering |
-| `EnemyManager` | `src/combat/mod.rs` | verified | 26 | 18,880 | Enemy pool, synchronous SpawnEnemy/SpawnEnemyEx, despawn, ECL timeline, callbacks, collision and boss drawing |
-| `BulletManager` | `src/combat/bullet_manager.rs`<br>`src/combat/mod.rs` | verified | 37 | 18,544 | Bullet pools, enemy bullet commands/shooters, lasers, spawn/cancel/update/draw |
-| `AsciiManager` | `src/ui/ascii_manager.rs`<br>`src/ui/pause_menu.rs`<br>`src/ui/retry_menu.rs` | verified | 24 | 14,960 | ASCII glyph/text queues, popups, pause and retry menus (PauseMenu/RetryMenu live in AsciiManager.cpp) |
-| `Stage` | `src/player/stage.rs`<br>`src/player/std_parser.rs` | verified | 16 | 13,168 | Stage std/background script VM, camera/fog interpolation, object update and 3D stage drawing |
-| `EffectManager` | `src/effect/mod.rs` | verified | 35 | 12,144 | Effect pool, weather/particle init and update physics, effect drawing |
-| `Supervisor` | `src/system/mod.rs` | verified | 32 | 11,737 | Supervisor state machine, timing/config/audio orchestration, FPS counter and main loop |
-| `GameManager` | `src/game/mod.rs`<br>`src/system/mod.rs`<br>`src/screens/score_file.rs` | verified | 35 | 10,121 | Stage/game session state, score/cherry/rank rules, integrity checks and run progression |
-| `EnemyEclInstr` | `src/combat/mod.rs` | verified | 25 | 9,856 | 24-entry EX instruction table (Alice, Youmu, Yuyuko, Prismriver and generic behaviors) |
-| `Main` | `src/bin/th07.rs`<br>`src/version.rs`<br>`build.rs`<br>`src/platform/mod.rs` | verified | 14 | 8,432 | Win32 entry point, game window procedure and D3D8 presentation replaced by Wayland/winit + wgpu Vulkan/GL facade; CLI (including --version/-V/version with SemVer label and embedded git commit plus --help), input/key binding, window defaults, render-state defaults, vertex layout, ARGB decode, backend order and CSD font handling verified by Rust tests |
-| `Global` | `src/core/global.rs`<br>`src/core/chain.rs`<br>`src/core/rng.rs`<br>`src/core/zun_math.rs`<br>`src/core/debug_print.rs`<br>`src/core/memory.rs`<br>`src/system/controller.rs`<br>`src/assets/mod.rs` | verified | 33 | 8,308 | Chain, controller/file-system globals, error log, RNG, math helpers and no-op debug print |
-| `SoundPlayer` | `src/sound/mod.rs`<br>`src/sound/bgm.rs`<br>`src/audio/output.rs` | verified | 17 | 7,888 | Sound effect queue, BGM track lookup/preload and playback control over oxisound-pulse |
-| `DSound` | `src/audio/output.rs`<br>`src/sound/bgm.rs` | verified | 34 | 7,680 | DirectSound manager/buffer/streaming WAV classes replaced by pure-Rust oxisound-pulse mixer and WAV/PCM decoders; WAV parsing, streaming loop/restart, fade-out, SFX voice pool and millibel gain verified by Rust tests |
-| `ReplayManager` | `src/replay/controller.rs`<br>`src/replay/file_format.rs` | verified | 12 | 7,675 | Replay recording/playback control, RNG sync and T7RP save/validation |
-| `ItemManager` | `src/combat/item_manager.rs`<br>`src/game/mod.rs` | verified | 8 | 6,240 | Item spawn, gravity, collection, cancel and draw |
-| `MidiOutput` | `src/core/midi.rs`<br>`src/audio/output.rs`<br>`src/sound/mod.rs` | verified | 31 | 6,129 | SMF parsing, per-track sequencing, running status, tempo/loops, fade-out and channel state verified by tests; Windows MIDI device replaced by pure-Rust software synth backend |
-| `Ending` | `src/screens/ending.rs`<br>`src/screens/end_script.rs` | verified | 10 | 6,048 | Ending script parsing, epilogue/staff-roll screen and fade helpers |
-| `ScreenEffect` | `src/effect/screen_effect.rs`<br>`src/effect/mod.rs` | verified | 14 | 4,272 | Fade, pulse, fullscreen/playfield colors and screen-shake effects |
-| `MusicRoom` | `src/screens/music_room.rs`<br>`src/screens/mod.rs` | verified | 8 | 3,877 | Music Room track title/comment parsing, CJK title/comment textures and menu interaction |
-| `TextHelper` | `src/ui/text_helper.rs`<br>`src/ui/dialogue.rs`<br>`src/ui/ascii_manager.rs` | verified | 11 | 2,993 | Win32 GDI TextOut is replaced by a pure-Rust ab_glyph rasterizer writing into TextHelper DIB buffers; format table, fallback allocation, pixel formats, alpha inversion, scratch surface copy and the 2x supersampled RenderTextToTextureBold pipeline are implemented and tested |
-| `Lzss` | `src/pbg4/lzss.rs` | verified | 9 | 2,992 | PBG4 LZSS compress/decompress and dictionary tree |
-| `Pbg4Archive` | `src/pbg4/archive.rs` | verified | 12 | 2,432 | PBG4 archive open/lookup/decompress lifecycle and entry metadata |
-| `Pbg4File` | `src/pbg4/archive.rs` | verified | 14 | 1,488 | PBG4 file reader wrapper and in-memory archive access |
-| `D3DXMath` | `src/compat/d3dx.rs` | verified | 3 | 368 | Inline D3DX vector/matrix helpers emitted into the game binary |
-| `ZunMath` | `src/core/zun_math.rs` | verified | 1 | 48 | Header inline sincosf helper |
+| `EclManager` | `src/enemyscript.rs`<br>`src/enemy.rs` | verified | 15 | 37,025 | ECL VM: variables, interpolation, spellcard start/end, synchronous spawn cores and RunEcl instruction dispatch |
+| `AnmManager` | `src/spriteengine.rs`<br>`src/spriteengine/parser.rs` | verified | 55 | 32,851 | ANM VM execution, script opcodes, sprites/textures, 2D/3D transforms, rendering and VM group helpers |
+| `Player` | `src/player.rs`<br>`src/player/shots.rs`<br>`src/player/sht_parser.rs` | verified | 53 | 29,252 | Player movement, options, shooting/ShtData, collisions, death/respawn, bombs and Border state |
+| `MainMenu` | `src/mainmenu.rs` | verified | 23 | 29,237 | Title menu, difficulty/shot/practice/replay select, options and key config screens |
+| `BombData` | `src/bomb.rs` | verified | 27 | 24,373 | Supernatural Border bomb calculations and draws for all six shot types |
+| `Gui` | `src/gui.rs`<br>`src/gui/dialogue.rs`<br>`src/gui/msg_parser.rs` | verified | 31 | 23,044 | HUD, spellcard/boss gauges, dialogue VM (MSG) and dialogue rendering |
+| `ResultScreen` | `src/resultscreen.rs` | verified | 28 | 22,963 | Result screen input/drawing, score.dat encryption/checksum and high-score persistence |
+| `EnemyManager` | `src/enemy.rs` | verified | 25 | 18,430 | Enemy pool, synchronous SpawnEnemy/SpawnEnemyEx, despawn, ECL timeline, callbacks, collision and boss drawing |
+| `BulletManager` | `src/bullet.rs`<br>`src/enemy.rs` | verified | 37 | 18,101 | Bullet pools, enemy bullet commands/shooters, lasers, spawn/cancel/update/draw |
+| `AsciiManager` | `src/ascii.rs`<br>`src/ascii/pause_menu.rs`<br>`src/ascii/continue_menu.rs` | verified | 24 | 14,695 | ASCII glyph/text queues, popups, pause and continue menus (PauseMenu/ContinueMenu live in ascii.cpp) |
+| `Stage` | `src/stage.rs`<br>`src/stage/std_parser.rs` | verified | 16 | 12,867 | Stage std/background script VM, camera/fog interpolation, object update and 3D stage drawing |
+| `EffectManager` | `src/effect.rs` | verified | 34 | 11,778 | Effect pool, weather/particle init and update physics, effect drawing |
+| `Supervisor` | `src/app.rs` | verified | 32 | 11,711 | Supervisor state machine, timing/config/audio orchestration, FPS counter and main loop |
+| `GameManager` | `src/gamemanager.rs`<br>`src/app.rs`<br>`src/resultscreen.rs` | verified | 36 | 10,530 | Stage/game session state, score/cherry/rank rules, integrity checks and run progression |
+| `EnemyEclInstr` | `src/enemy.rs` | verified | 25 | 9,680 | 24-entry EX instruction table (Alice, Youmu, Yuyuko, Prismriver and generic behaviors) |
+| `Main` | `src/bin/th07.rs`<br>`src/version.rs`<br>`build.rs`<br>`src/platform/mod.rs` | verified | 14 | 8,312 | Win32 entry point, game window procedure and D3D8 presentation replaced by Wayland/winit + wgpu Vulkan/GL facade; CLI (including --version/-V/version with SemVer label and embedded git commit plus --help), input/key binding, window defaults, render-state defaults, vertex layout, ARGB decode, backend order and CSD font handling verified by Rust tests |
+| `Global` | `src/core/global.rs`<br>`src/chain.rs`<br>`src/timer.rs`<br>`src/unsorted.rs`<br>`src/core/zun_math.rs`<br>`src/debugprint.rs`<br>`src/core/memory.rs`<br>`src/app/controller.rs`<br>`src/assets/mod.rs` | verified | 33 | 8,265 | Chain, timer, controller/file-system globals, error log, RNG, math helpers and no-op debug print |
+| `SoundPlayer` | `src/sound.rs`<br>`src/dsutil.rs`<br>`src/audio/output.rs` | verified | 17 | 7,712 | Sound effect queue, BGM track lookup/preload and playback control over oxisound-pulse |
+| `ReplayManager` | `src/replay/controller.rs`<br>`src/replay/file_format.rs` | verified | 13 | 7,617 | Replay recording/playback control, RNG sync and T7RP save/validation |
+| `DSound` | `src/audio/output.rs`<br>`src/dsutil.rs` | verified | 34 | 7,435 | DirectSound manager/buffer/streaming WAV classes replaced by pure-Rust oxisound-pulse mixer and WAV/PCM decoders; WAV parsing, streaming loop/restart, fade-out, SFX voice pool and millibel gain verified by Rust tests |
+| `ItemManager` | `src/item.rs`<br>`src/gamemanager.rs`<br>`src/enemy.rs` | verified | 8 | 6,115 | Item spawn, gravity, collection, cancel and draw |
+| `Ending` | `src/ending.rs` | verified | 10 | 5,709 | Ending script parsing, epilogue/staff-roll screen and fade helpers |
+| `MidiOutput` | `src/midi.rs`<br>`src/audio/output.rs`<br>`src/sound.rs` | verified | 33 | 5,614 | SMF parsing, per-track sequencing, running status, tempo/loops, fade-out and channel state verified by tests; Windows MIDI device replaced by pure-Rust software synth backend |
+| `ScreenEffect` | `src/screeneffect.rs`<br>`src/effect.rs` | verified | 14 | 4,168 | Fade, pulse, fullscreen/playfield colors and screen-shake effects |
+| `MusicRoom` | `src/musicscreen.rs`<br>`src/mainmenu.rs` | verified | 8 | 3,871 | Music Room track title/comment parsing, CJK title/comment textures and menu interaction |
+| `TextHelper` | `src/gdisurface.rs`<br>`src/gui/dialogue.rs`<br>`src/ascii.rs` | verified | 11 | 2,992 | Win32 GDI TextOut is replaced by a pure-Rust ab_glyph rasterizer writing into TextHelper DIB buffers; format table, fallback allocation, pixel formats, alpha inversion, scratch surface copy and the 2x supersampled RenderTextToTextureBold pipeline are implemented and tested |
+| `Lzss` | `src/lzss.rs` | verified | 9 | 2,920 | PBG4 LZSS compress/decompress and dictionary tree |
+| `Pbg4Archive` | `src/archive.rs` | verified | 12 | 2,396 | PBG4 archive open/lookup/decompress lifecycle and entry metadata |
+| `Pbg4File` | `src/file.rs` | verified | 13 | 1,115 | File/FileBase safe Rust wrapper over host file I/O matching Cirno-Labs file.cpp APIs |
+| `D3DXMath` | `src/compat/d3dx.rs` | verified | 3 | 359 | Inline D3DX vector/matrix helpers emitted into the game binary |
+| `ZunMath` | `src/core/zun_math.rs` | verified | 1 | 33 | Header inline sincosf helper |
 
 <!-- TRANSLATION-LEDGER:END -->

@@ -5,12 +5,12 @@
 //! `ShtData::Update*`, `ShtData::Draw*`, `ShtData::Hit*` and
 //! `Player::CalcDamageToEnemy`.
 
-use crate::anm::{AnmManager, AnmVm};
-use crate::core::rng::Rng;
+use crate::spriteengine::{AnmManager, AnmVm};
+use crate::unsorted::Rng;
 use crate::core::zun_math::{reduce_angle_add, ZUN_PI};
-use crate::game::{GameState, ShotType};
+use crate::gamemanager::{GameState, ShotType};
 use crate::sound::global_sound;
-use crate::ui::{PLAYFIELD_H, PLAYFIELD_W, PLAYFIELD_X, PLAYFIELD_Y};
+use crate::gui::{PLAYFIELD_H, PLAYFIELD_W, PLAYFIELD_X, PLAYFIELD_Y};
 
 use super::sht_parser::{
     ShtDrawFunc, ShtEntry, ShtFireFunc, ShtHitFunc, ShtUpdateFunc,
@@ -506,7 +506,7 @@ impl Player {
         let in_bomb = self.bomb_timer > 0 || self.active_bomb.is_some();
         let marisa_b_bomb = self.shot_type == ShotType::MarisaB && in_bomb;
         if has_ticked && !marisa_b_bomb {
-            let guard = crate::anm::global_anm().lock().ok();
+            let guard = crate::spriteengine::global_anm().lock().ok();
             self.spawn_bullets(self.fire_bullet_timer, power, guard.as_deref());
         }
         self.fire_bullet_prev = self.fire_bullet_timer;
@@ -658,7 +658,7 @@ impl Player {
     }
 
     pub(crate) fn update_shots_with_msg_flag(&mut self, msg_active: bool) {
-        let guard = crate::anm::global_anm().lock().ok();
+        let guard = crate::spriteengine::global_anm().lock().ok();
         self.update_shots_with_mgr_msg(guard.as_deref(), msg_active);
     }
 

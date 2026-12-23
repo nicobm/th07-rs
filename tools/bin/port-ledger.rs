@@ -1,12 +1,12 @@
 //! Translation ledger: computes C++ -> Rust coverage and verification metrics
 //! from the bundled C++ function snapshot and the Rust module ledger.
 //!
-//! The TH07 reference repository (`some100/th07`) does not publish
-//! `config/functions.csv` or `config/function-origins.csv`. Its authoritative
-//! inventory is `resources/csv/funcs.csv` (`address|name|type`). Functions with
-//! `type == function` are grouped into modules by owner class/source unit and
-//! measured as address spans between consecutive function entry points; the
-//! final game function ends at the inferred `.text` boundary `0x460000`.
+//! The primary TH07 reference repository (`Cirno-Labs/th07`, pinned commit
+//! `a67fa3569ed179490c3385fe02b05deedaf83d7a`) publishes its function
+//! inventory in `config/symbols.csv` (`address,size,name,symbol`). Game-code
+//! entries with a non-empty size below the first library entry at
+//! `0x00461a90` are grouped into modules by owner class/source unit and summed
+//! using their exact recorded code sizes.
 //! See `docs/TRANSLATION_LEDGER.md` for the full methodology and limitations.
 //!
 //! Usage:
@@ -24,10 +24,10 @@ const README_END: &str = "<!-- PORT-LEDGER:END -->";
 const DOC_START: &str = "<!-- TRANSLATION-LEDGER:START -->";
 const DOC_END: &str = "<!-- TRANSLATION-LEDGER:END -->";
 
-/// End of the game-code span used for the last function in `funcs.csv`.
-/// The first library entry starts at `0x461a90`; `0x460000` is the inferred
-/// page-aligned end of the game `.text` section.
-const LAST_FUNCTION_END: u64 = 0x0046_0000;
+/// First imported/library entry in `Cirno-Labs/th07/config/symbols.csv`
+/// (`DirectInput8Create` at `0x00461a90`). Game functions have a non-empty size
+/// and an address below this threshold.
+const FIRST_LIBRARY_ADDRESS: u64 = 0x0046_1a90;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -277,121 +277,292 @@ fn validate_targets(root: &Path, ledger: &[LedgerRow]) -> Result<()> {
     Ok(())
 }
 
-/// Maps a TH07 C++ function name from `resources/csv/funcs.csv` to its module.
-///
-/// The reference repository has no `module` column, so modules follow the
-/// owning class/source unit (`AnmManager.cpp`, `Player.cpp`, ...). Inline
-/// helpers emitted into the game binary get their own small modules.
+/// Maps a TH07 C++ function name from `Cirno-Labs/th07/config/symbols.csv` to
+/// its module. Cirno-Labs uses demangled descriptive names and splits some
+/// legacy classes across source files; owner classes map to the closest Rust
+/// module, and free functions map by the `.cpp` translation unit that defines
+/// them.
 fn classify_module(name: &str) -> Option<&'static str> {
-    if name.starts_with("D3DX") {
-        return Some("D3DXMath");
+    if name.starts_with("Lzss") {
+        return Some("Lzss");
+    }
+    if name.starts_with("EffectInit") || name.starts_with("EffectUpdate") {
+        return Some("EffectManager");
     }
     match name {
-        "sincosf" => return Some("ZunMath"),
-        "WinMain" => return Some("Main"),
-        "AddNormalizeAngle" | "Rotate" => return Some("Global"),
+        // `bullet.cpp`
+        "AccelerateAlongVelocity" | "BounceOffWalls" | "DrawBullet" | "RunBulletCommands"
+        | "ShowSpawnSprite" | "SlowBulletStart" | "StopTurnAndRestart" | "StopTurnToAngle"
+        | "StopTurnToPlayer" | "TurnAndAccelerate" => return Some("BulletManager"),
+        // `unsorted417af0.cpp` (EnemyEclInstr EX helpers)
+        "AimTurnedBulletsAtPlayer"
+        | "BurstBulletsByDifficulty"
+        | "BurstBulletsFixedCount"
+        | "CopyBossMoveStart"
+        | "CountUnturnedBullets"
+        | "DeflectBulletsOffLasers"
+        | "EndSlowdown"
+        | "FireAimedBulletPattern1"
+        | "FireAimedBulletPattern2"
+        | "FireBackFromUnturned"
+        | "FireBackwardFans"
+        | "FlashScreen"
+        | "NoOp"
+        | "PointInRotatedBox"
+        | "ReplaceBulletsWithEnemies"
+        | "ReplaceTallBulletWithEffect"
+        | "ScriptFadeOutMusic"
+        | "ScriptPlayMusic"
+        | "ShakeAndSpinBullets"
+        | "ShakeAndStartFallingPetals"
+        | "SpawnFansFromNearbyBullets"
+        | "StartSlowdown"
+        | "TurnNearbyBullets"
+        | "UpdateLaserEdgeBullets"
+        | "WarpToBoss" => return Some("EnemyEclInstr"),
+        // `bomb.cpp`
+        "DimPlayAreaForBomb" | "SetBombDrain" | "SpawnBombAura" => return Some("BombData"),
+        "DrawMarisaABomb"
+        | "DrawMarisaABombFocused"
+        | "DrawMarisaBBomb"
+        | "DrawMarisaBBombFocused"
+        | "DrawReimuABomb"
+        | "DrawReimuABombFocused"
+        | "DrawReimuBBomb"
+        | "DrawReimuBBombFocused"
+        | "DrawSakuyaABomb"
+        | "DrawSakuyaABombFocused"
+        | "DrawSakuyaBBomb"
+        | "DrawSakuyaBBombFocused"
+        | "UpdateMarisaABomb"
+        | "UpdateMarisaABombFocused"
+        | "UpdateMarisaBBomb"
+        | "UpdateMarisaBBombFocused"
+        | "UpdateReimuABomb"
+        | "UpdateReimuABombFocused"
+        | "UpdateReimuBBomb"
+        | "UpdateReimuBBombFocused"
+        | "UpdateSakuyaABomb"
+        | "UpdateSakuyaABombFocused"
+        | "UpdateSakuyaBBomb"
+        | "UpdateSakuyaBBombFocused" => return Some("BombData"),
+        // `player.cpp`
+        "BurstHitEffect" | "DrawBullets" | "DrawHitBullets" | "DrawTrailLaserBullet"
+        | "FireAimedShot" | "FireHomingShot" | "FireLaser" | "FireShot" | "FireShots"
+        | "FireTrailLaser" | "HandleInput" | "LoadShotTypeFile" | "ResetHomingAndText"
+        | "StartBombState" | "TryFireShot" | "UpdateAcceleratingBullet" | "UpdateBombShot"
+        | "UpdateBombState" | "UpdateBullets" | "UpdateDyingState" | "UpdateFiring"
+        | "UpdateHitAreas" | "UpdateHomingOrb" | "UpdateHomingOrbFast"
+        | "UpdateInvulnerability" | "UpdateLaserBullet" | "UpdateRespawningState"
+        | "UpdateTrailLaserBullet" => return Some("Player"),
+        // `mainmenu.cpp`
+        "SetUpTitleScene" => return Some("MainMenu"),
+        // `gui.cpp`
+        "CopySpriteToTexture" => return Some("Gui"),
+        // `stage.cpp`
+        "HermiteInterpolate" | "UpdateEasedVector" => return Some("Stage"),
+        // `effect.cpp`
+        "OffsetPetalEffects" | "StartPetalsFalling" => return Some("EffectManager"),
+        // `screeneffect.cpp`
+        "ClearScreen" | "ClearViewport" | "DrawColorRect" | "DrawGradientRect" => {
+            return Some("ScreenEffect");
+        }
+        // `gamemanager.cpp`
+        "ChecksumBytes" | "DrawLoadingScreen" | "IncrementStatCounter" | "LoadScoreFile"
+        | "RegisterGameManagerChain" | "RemoveGameManagerChain"
+        | "RerollStatsChecksumKeys" => return Some("GameManager"),
+        // `resultscreen.cpp`
+        "FormatTodayDate"
+        | "FreeListNodes"
+        | "InsertScore"
+        | "LoadClears"
+        | "LoadHighScores"
+        | "LoadLsnmChunk"
+        | "LoadPlstChunk"
+        | "LoadPracticeScores"
+        | "LoadScoreDat"
+        | "LoadScreenPlstChunk"
+        | "LoadSpellCards"
+        | "MoveCursorHorizontal"
+        | "MoveCursorVertical"
+        | "ReleaseScoreDat"
+        | "SaveScoreDat" => return Some("ResultScreen"),
+        // `replay.cpp`
+        "ResaveReplay" | "SaveReplay" | "ValidateReplay" => return Some("ReplayManager"),
+        // `sound.cpp`
+        "BgmNotificationProc" | "FindRiffChunk" => return Some("SoundPlayer"),
+        // `midi.cpp`
+        "ReadVarLen" | "SwapBytes16" => return Some("MidiOutput"),
+        // `enemyscript.cpp`
+        "EndSpellCard" | "GetFloatOperand" | "GetIntOperand" | "ResolveFloatOperand"
+        | "ResolveOperand" | "ScriptMoveAngle" | "ScriptMoveHermite" | "ScriptMoveLinear"
+        | "ScriptMovePos" | "StartSpellCard" => return Some("EclManager"),
+        // `enemy.cpp`
+        "LerpAngle" | "MoveEnemyEffects" | "ReleaseEnemyEffects" => {
+            return Some("EnemyManager");
+        }
+        // `ascii.cpp`
+        "IncrementCounterCapped" => return Some("AsciiManager"),
+        // `unsorted433e90.cpp` (startup/window/display)
+        "AppendCapsFlagText"
+        | "CheckSingleInstance"
+        | "ChecksumExecutable"
+        | "CreateD3d"
+        | "CreateGameWindow"
+        | "ForceForegroundWindow"
+        | "FormatCapsReport"
+        | "InitD3dDevice"
+        | "PresentFrame"
+        | "ResolveShortcut"
+        | "SetDefaultRenderStates"
+        | "WindowProc"
+        | "WinMain" => return Some("Main"),
+        // `unsorted431a0f.cpp` (GUI text surfaces)
+        "CreateTextSurface" | "ReleaseTextSurface" | "RenderTextToTexture" => {
+            return Some("TextHelper");
+        }
+        // `unsorted437903.cpp` (App chain/timing/config/open)
+        "DebugPrint2" | "DrawFps" | "EnumAxesCallback" | "EnumJoysticksCallback"
+        | "InitDirectInput" | "MeasureRefreshRate" | "OpenGameArchive" => {
+            return Some("Supervisor");
+        }
+        // `unsorted.cpp` / `debugprint.cpp` / `file.cpp` helpers
+        "AddNormalizeAngle" | "DebugPrint" | "FileExists" | "GetPadButtons" | "InitJoystick"
+        | "LoadFileData" | "LogError" | "LogPrintf" | "MakeFullPath" | "ReadButtons"
+        | "ReadJoystick" | "ResetKeyboard" | "Rotate2D" | "SetButtonFromDirectInput"
+        | "SetButtonFromJoystick" | "WriteToFile" => return Some("Global"),
+        // Inline D3DX/ZUN math copies emitted into the game code.
+        "D3DXMatrixIdentity" | "D3DXVec3Cross" | "D3DXVec3Length" => return Some("D3DXMath"),
+        "SinCos" => return Some("ZunMath"),
         _ => {}
     }
     let owner = name.split("::").next().unwrap_or(name);
     let module = match owner {
-        "AnmManager" | "AnmVm" | "AnmVmBase" => "AnmManager",
-        "AsciiManager" | "PauseMenu" | "RetryMenu" => "AsciiManager",
-        "BombData" => "BombData",
-        "BulletManager" | "Bullet" | "BulletTypeSprites" | "EnemyBulletShooter" | "Laser" => {
+        "App" => "Supervisor",
+        "AsciiText" | "PauseMenu" | "ContinueMenu" => "AsciiManager",
+        "Bullet" | "BulletManager" | "BulletShooter" | "BulletTypeSprites" | "Laser" => {
             "BulletManager"
         }
-        "EclManager" => "EclManager",
-        "EffectManager" | "Effect" => "EffectManager",
-        "Ending" => "Ending",
-        "EnemyEclInstr" => "EnemyEclInstr",
-        "EnemyManager" | "Enemy" | "EnemyEclContext" => "EnemyManager",
-        "GameManager" => "GameManager",
-        "Chain" | "ChainElem" | "Controller" | "FileSystem" | "GameErrorContext" | "Rng"
-        | "Float2" | "utils" => "Global",
-        "Gui" | "GuiImpl" | "GuiMsgVm" => "Gui",
-        "ItemManager" | "Item" => "ItemManager",
-        "GameWindow" => "Main",
-        "MainMenu" => "MainMenu",
-        "MidiDevice" | "MidiTimer" | "DummyMidiTimer" | "MidiOutput" => "MidiOutput",
-        "MusicRoom" => "MusicRoom",
-        "Player" | "PlayerBullet" | "PlayerBombInfo" | "PlayerBombProjectile" | "ShtData" => {
-            "Player"
+        "Chain" | "ChainElem" | "ControllerMapping" | "File" | "FileBase" | "Log" | "Rng"
+        | "Vector2" => {
+            if matches!(owner, "File" | "FileBase") {
+                "Pbg4File"
+            } else {
+                "Global"
+            }
         }
+        "CSound" | "CSoundManager" | "CStreamingSound" | "CWaveFile" => "DSound",
+        "DatArchive" | "DatArchiveEntry" => "Pbg4Archive",
+        "Effect" | "EffectManager" => "EffectManager",
+        "Ending" => "Ending",
+        "Enemy" | "EnemyManager" | "EnemyTimeline" => "EnemyManager",
+        "EnemyScripts" | "EnemyScriptState" => "EclManager",
+        "GameManager" => "GameManager",
+        "GameWindow" => "Main",
+        "GdiSurface" => "TextHelper",
+        "Gui" | "GuiImpl" | "GuiMsg" => "Gui",
+        "Item" | "ItemManager" => "ItemManager",
+        "MainMenu" => "MainMenu",
+        "MidiDevice" | "MidiPlayer" | "MidiTimer" | "MmTimer" => "MidiOutput",
+        "MusicScreen" => "MusicRoom",
+        "Player" | "PlayerBullet" | "PlayerBomb" | "PlayerBombPart" => "Player",
         "ReplayManager" => "ReplayManager",
         "ResultScreen" => "ResultScreen",
         "ScreenEffect" => "ScreenEffect",
         "SoundPlayer" => "SoundPlayer",
+        "Sprite" | "SpriteBase" | "SpriteEngine" => "AnmManager",
         "Stage" => "Stage",
-        "Supervisor" | "ZunTimer" => "Supervisor",
+        "Timer" => "Supervisor",
         "TextHelper" => "TextHelper",
-        "CSoundManager" | "CSound" | "CStreamingSound" | "CWaveFile" => "DSound",
-        "Pbg4File" | "IPbg4File" => "Pbg4File",
-        "Pbg4Archive" | "Pbg4Entry" => "Pbg4Archive",
-        "Lzss" => "Lzss",
         _ => return None,
     };
     Some(module)
 }
 
-fn parse_reference_functions(raw: &str) -> Result<Vec<(u64, String)>> {
+fn parse_reference_functions(raw: &str) -> Result<Vec<(String, u64)>> {
+    let rows = parse_csv(raw)?;
+    let Some(header) = rows.first() else {
+        return Err("symbols.csv is empty".to_owned());
+    };
+    let address_col = header
+        .iter()
+        .position(|h| h == "address")
+        .ok_or_else(|| "symbols.csv: missing address column".to_owned())?;
+    let size_col = header
+        .iter()
+        .position(|h| h == "size")
+        .ok_or_else(|| "symbols.csv: missing size column".to_owned())?;
+    let name_col = header
+        .iter()
+        .position(|h| h == "name")
+        .ok_or_else(|| "symbols.csv: missing name column".to_owned())?;
     let mut functions = Vec::new();
-    for (index, line) in raw.lines().enumerate() {
-        let line = line.trim();
-        if line.is_empty() {
+    for (index, row) in rows.iter().enumerate().skip(1) {
+        let address_text = row
+            .get(address_col)
+            .ok_or_else(|| format!("symbols.csv row {} missing address", index + 1))?;
+        let size_text = row
+            .get(size_col)
+            .ok_or_else(|| format!("symbols.csv row {} missing size", index + 1))?;
+        if size_text.trim().is_empty() {
             continue;
         }
-        let fields: Vec<&str> = line.split('|').map(str::trim).collect();
-        if index == 0 && fields == ["address", "name", "type"] {
+        let address = parse_address(address_text)?;
+        if address >= FIRST_LIBRARY_ADDRESS {
             continue;
         }
-        if fields.len() != 3 {
-            return Err(format!(
-                "funcs.csv line {}: expected address|name|type",
-                index + 1
-            ));
+        let name = row
+            .get(name_col)
+            .ok_or_else(|| format!("symbols.csv row {} missing name", index + 1))?
+            .trim();
+        if name.is_empty() {
+            continue;
         }
-        if fields[2] == "function" {
-            functions.push((parse_address(fields[0])?, fields[1].to_owned()));
+        let size = parse_u64(size_text)?;
+        if size == 0 {
+            continue;
         }
+        functions.push((name.to_owned(), size));
     }
     if functions.is_empty() {
-        return Err("funcs.csv contains no function entries".to_owned());
+        return Err("symbols.csv contains no game functions".to_owned());
     }
     Ok(functions)
 }
 
-fn aggregate_functions(
-    mut functions: Vec<(u64, String)>,
-    last_end: u64,
-) -> Result<BTreeMap<String, Stat>> {
-    functions.sort_by_key(|(address, _)| *address);
+fn aggregate_functions(functions: Vec<(String, u64)>) -> Result<BTreeMap<String, Stat>> {
     let mut out = BTreeMap::<String, Stat>::new();
-    for (index, (address, name)) in functions.iter().enumerate() {
-        if *address >= LAST_FUNCTION_END {
-            return Err(format!(
-                "function {name} at {address:#x} is outside the game-code span"
-            ));
-        }
-        let end = functions
-            .get(index + 1)
-            .map_or(last_end, |(next, _)| *next);
-        if end <= *address {
-            return Err(format!("non-increasing function address at {name}"));
-        }
-        let module = classify_module(name)
+    for (name, size) in functions {
+        let module = classify_module(&name)
             .ok_or_else(|| format!("unclassified C++ function {name}"))?;
         let entry = out.entry(module.to_owned()).or_default();
         entry.functions += 1;
-        entry.bytes += end - address;
+        entry.bytes += size;
     }
     Ok(out)
 }
 
-fn validate_reference(root: &Path, snapshot: &BTreeMap<String, Stat>) -> Result<()> {
-    let path = root.join("resources/csv/funcs.csv");
+fn load_reference_snapshot(root: &Path) -> Result<BTreeMap<String, Stat>> {
+    let path = root.join("config/symbols.csv");
     let raw = fs::read_to_string(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
     let functions = parse_reference_functions(&raw)?;
-    let computed = aggregate_functions(functions, LAST_FUNCTION_END)?;
+    aggregate_functions(functions)
+}
+
+fn write_snapshot(path: &Path, snapshot: &BTreeMap<String, Stat>) -> Result<()> {
+    let mut rows: Vec<(&String, &Stat)> = snapshot.iter().collect();
+    rows.sort_by(|(name_a, stat_a), (name_b, stat_b)| {
+        stat_b.bytes.cmp(&stat_a.bytes).then_with(|| name_a.cmp(name_b))
+    });
+    let mut text = String::from("module,functions,bytes\n");
+    for (module, stat) in rows {
+        text.push_str(&format!("{module},{},{}\n", stat.functions, stat.bytes));
+    }
+    fs::write(path, text).map_err(|e| format!("write {}: {e}", path.display()))
+}
+
+fn validate_reference(root: &Path, snapshot: &BTreeMap<String, Stat>) -> Result<()> {
+    let computed = load_reference_snapshot(root)?;
     if &computed != snapshot {
         let keys: Vec<&String> = computed
             .keys()
@@ -595,10 +766,11 @@ fn find_root(start: &Path) -> Result<PathBuf> {
     }
 }
 
-fn parse_args() -> Result<(Mode, Option<PathBuf>, PathBuf)> {
+fn parse_args() -> Result<(Mode, Option<PathBuf>, PathBuf, bool)> {
     let mut mode = Mode::Print;
     let mut reference = None;
     let mut root = None;
+    let mut refresh_snapshot = false;
     let mut iter = std::env::args().skip(1);
     while let Some(arg) = iter.next() {
         match arg.as_str() {
@@ -614,6 +786,7 @@ fn parse_args() -> Result<(Mode, Option<PathBuf>, PathBuf)> {
                 }
                 mode = Mode::Check;
             }
+            "--refresh-snapshot" => refresh_snapshot = true,
             "--reference" => {
                 reference = Some(PathBuf::from(
                     iter.next()
@@ -627,7 +800,7 @@ fn parse_args() -> Result<(Mode, Option<PathBuf>, PathBuf)> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Usage: port-ledger [--write|--check] [--reference <th07-cxx-dir>] [--root <repo-dir>]"
+                    "Usage: port-ledger [--write|--check] [--reference <th07-cxx-dir>] [--refresh-snapshot] [--root <repo-dir>]"
                 );
                 std::process::exit(0);
             }
@@ -641,11 +814,20 @@ fn parse_args() -> Result<(Mode, Option<PathBuf>, PathBuf)> {
             find_root(&cwd)?
         }
     };
-    Ok((mode, reference, root))
+    Ok((mode, reference, root, refresh_snapshot))
 }
 
 fn main() -> Result<()> {
-    let (mode, reference, root) = parse_args()?;
+    let (mode, reference, root, refresh_snapshot) = parse_args()?;
+    if refresh_snapshot {
+        let reference =
+            reference.ok_or_else(|| "--refresh-snapshot requires --reference DIR".to_owned())?;
+        let snapshot = load_reference_snapshot(&reference)?;
+        let path = root.join("tools/port-ledger/cxx-authored.csv");
+        write_snapshot(&path, &snapshot)?;
+        println!("refreshed {} from {}", path.display(), reference.display());
+        return Ok(());
+    }
     let snapshot = parse_snapshot(&root.join("tools/port-ledger/cxx-authored.csv"))?;
     let ledger = parse_ledger(&root.join("tools/port-ledger/ledger.tsv"))?;
     validate_snapshot(&snapshot, &ledger)?;
@@ -718,48 +900,50 @@ mod tests {
     #[test]
     fn module_classification_follows_th07_sources() {
         assert_eq!(
-            classify_module("AnmManager::ExecuteScript"),
+            classify_module("SpriteEngine::LoadAnm"),
             Some("AnmManager")
         );
-        assert_eq!(classify_module("PauseMenu::OnUpdate"), Some("AsciiManager"));
-        assert_eq!(classify_module("ShtData::LoadShtData"), Some("Player"));
+        assert_eq!(classify_module("PauseMenu::UpdatePauseMenu"), Some("AsciiManager"));
+        assert_eq!(classify_module("Player::CalcDamage"), Some("Player"));
         assert_eq!(
-            classify_module("Pbg4Entry::`vector deleting destructor'"),
+            classify_module("DatArchiveEntry::`vector deleting destructor'"),
             Some("Pbg4Archive")
         );
         assert_eq!(classify_module("D3DXVec3Length"), Some("D3DXMath"));
-        assert_eq!(classify_module("sincosf"), Some("ZunMath"));
+        assert_eq!(classify_module("SinCos"), Some("ZunMath"));
+        assert_eq!(classify_module("WarpToBoss"), Some("EnemyEclInstr"));
         assert_eq!(classify_module("Unknown::Thing"), None);
     }
 
     #[test]
-    fn reference_aggregation_uses_entry_spans() -> Result<()> {
-        let csv = "address|name|type\n\
-                   00401000|AnmManager::ExecuteScript|function\n\
-                   00401010|D3DXVec3Length|function\n\
-                   00401020|sincosf|function\n\
-                   00401030|_External@4|library\n";
+    fn reference_aggregation_uses_recorded_symbol_sizes() -> Result<()> {
+        let csv = "address,size,name,symbol\n\
+                   0x00401000,16,SpriteEngine::LoadAnm,?LoadAnm@SpriteEngine@@QAEHHPADH@Z\n\
+                   0x00401010,10,D3DXVec3Length,?D3DXVec3Length@@YIMPBUD3DXVECTOR3@@@Z\n\
+                   0x0040101a,24,SinCos,?SinCos@@YIXPAM0M@Z\n\
+                   0x00401040,,g_App,?g_App@@3VApp@@A\n\
+                   0x00461a90,,DirectInput8Create,_DirectInput8Create@20\n";
         let functions = parse_reference_functions(csv)?;
-        let computed = aggregate_functions(functions, 0x0040_1030)?;
+        let computed = aggregate_functions(functions)?;
         assert_eq!(
             computed.get("AnmManager"),
             Some(&Stat {
                 functions: 1,
-                bytes: 0x10
+                bytes: 16
             })
         );
         assert_eq!(
             computed.get("D3DXMath"),
             Some(&Stat {
                 functions: 1,
-                bytes: 0x10
+                bytes: 10
             })
         );
         assert_eq!(
             computed.get("ZunMath"),
             Some(&Stat {
                 functions: 1,
-                bytes: 0x10
+                bytes: 24
             })
         );
         Ok(())

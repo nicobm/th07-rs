@@ -163,7 +163,7 @@ them.
 | All required scenarios | 36 | 36 | 100.00% |
 | Engineering guardrails | 3 | 3 | 100.00% |
 
-Detected Rust `#[test]` functions: 377.
+Detected Rust `#[test]` functions: 407.
 
 ### Engineering guardrails
 
@@ -179,7 +179,7 @@ Guardrails passing: 3 / 3 (100.00%).
 
 | Check | Family | Evidence | Status | Notes |
 | :--- | :--- | :--- | :--- | :--- |
-| PBG4 archive container | archive | `test:src/pbg4/archive.rs::synthetic_pbg4_roundtrip` | covered | PBG4 header, entry table, case-insensitive lookup and per-entry decompression |
+| PBG4 archive container | archive | `test:src/archive.rs::synthetic_pbg4_roundtrip` | covered | PBG4 header, entry table, case-insensitive lookup and per-entry decompression |
 | PBG4 LZSS codec | archive | `test:tools/byte_exact.rs::lzss_roundtrip_matches_pbg4_codec` | covered | LZSS compress/decompress round-trip matching the PBG4 codec |
 | Th07.cfg 56-byte layout | config | `test:tools/byte_exact.rs::th07_cfg_roundtrip_exact_56_bytes` | covered | 0x38-byte configuration struct round-trip |
 | T7RP replay header and stages | replay | `test:src/replay/file_format.rs::replay_roundtrip_keeps_header_data_and_stages` | covered | 0x54-byte T7RP header, stage blocks and input payload round-trip |
@@ -187,20 +187,20 @@ Guardrails passing: 3 / 3 (100.00%).
 | T7RP replay obfuscation | replay | `test:tools/byte_exact.rs::replay_obfuscation_and_checksum` | covered | Replay encrypt/decrypt and checksum stability |
 | thbgm.fmt 52-byte record | audio | `test:tools/byte_exact.rs::thbgm_fmt_record_parsing` | covered | 0x34-byte track record layout, offsets, loop and PCM format fields |
 | WAV PCM parser and stereo mixer | audio | `test:src/audio/output.rs::wav_parser_reads_8bit_mono_with_junk_and_rejects_unsupported_depth` | covered | RIFF/WAVE chunk parsing for 8/16-bit PCM, mono/stereo upmix and unsupported-depth rejection |
-| MIDI SMF parsing and playback | audio | `test:src/core/midi.rs::playback_delivers_note_messages_and_loops` | covered | SMF parsing, tempo/loop sequencing and software-synth note delivery |
-| TextHelper DIB/texture pipeline | ui | `test:src/ui/text_helper.rs::render_text_to_texture_pipeline_clips_to_dest_rect_and_honors_x_pos` | covered | 2x supersampled glyph rasterization, alpha inversion, surface copy and destination-rect clipping |
-| ANM bytecode VM | anm | `test:src/anm/mod.rs::anm_jump_uses_the_byte_offset_and_time` | covered | ANM instruction offsets, jump targets and script timing |
+| MIDI SMF parsing and playback | audio | `test:src/midi.rs::playback_delivers_note_messages_and_loops` | covered | SMF parsing, tempo/loop sequencing and software-synth note delivery |
+| TextHelper DIB/texture pipeline | ui | `test:src/gdisurface.rs::render_text_to_texture_pipeline_clips_to_dest_rect_and_honors_x_pos` | covered | 2x supersampled glyph rasterization, alpha inversion, surface copy and destination-rect clipping |
+| ANM bytecode VM | anm | `test:src/spriteengine.rs::anm_jump_uses_the_byte_offset_and_time` | covered | ANM instruction offsets, jump targets and script timing |
 | SHT shot-data parsing | player | `test:src/player/sht_parser.rs::parses_synthetic_sht_header_and_levels` | covered | SHT header, shot levels and bullet entries |
-| STD stage-script execution | stage | `test:src/player/stage.rs::jump_uses_instruction_index_and_time` | covered | STD script instruction indexing and jump timing |
+| STD stage-script execution | stage | `test:src/stage.rs::jump_uses_instruction_index_and_time` | covered | STD script instruction indexing and jump timing |
 | Shift-JIS/CP932 decoder | text | `test:src/compat/shift_jis.rs::decodes_fullwidth_music_note_and_kanji` | covered | CP932 fullwidth/kanji and music-note decoding |
-| score.dat TH7K container | score | `test:src/screens/score_file.rs::score_dat_th7k_roundtrip` | covered | TH7K high-score container serialization and parse round-trip |
-| score.dat checksum and CLRD/PSCR | score | `test:src/screens/score_file.rs::decode_official_score_dat_computes_rotl3_checksum` | covered | ROTL3 official score.dat checksum, CLRD/PSCR state and unlock flags |
-| Ending .end script parser | ending | `test:src/screens/end_script.rs::parses_core_end_script_directives_and_text` | covered | Shift-JIS .end directive and dialogue parser |
-| Ending fade curve | ending | `test:src/screens/end_script.rs::fade_overlay_matches_ending_cpp_bounds` | covered | Fade-out/in black/white curve and completion bounds |
+| score.dat TH7K container | score | `test:src/resultscreen.rs::score_dat_th7k_roundtrip` | covered | TH7K high-score container serialization and parse round-trip |
+| score.dat checksum and CLRD/PSCR | score | `test:src/resultscreen.rs::decode_official_score_dat_computes_rotl3_checksum` | covered | ROTL3 official score.dat checksum, CLRD/PSCR state and unlock flags |
+| Ending .end script parser | ending | `test:src/ending.rs::parses_core_end_script_directives_and_text` | covered | Shift-JIS .end directive and dialogue parser |
+| Ending fade curve | ending | `test:src/ending.rs::fade_overlay_matches_ending_cpp_bounds` | covered | Fade-out/in black/white curve and completion bounds |
 | ZUN trig helper | math | `test:src/core/zun_math.rs::sincosmul_uses_cos_x_and_sin_y` | covered | Inline sincosf/trig helper semantics |
-| RNG seed sequence | rng | `test:src/core/rng.rs::known_seed_sequence` | covered | Deterministic TH07 RNG sequence for a known seed |
-| THTX embedded texture formats | anm | `test:src/anm/parser.rs::decode_thtx_formats_match_d3d_pixel_layouts` | covered | A8R8G8B8/A1R5G5B5/R5G6B5/R8G8B8/A4R4G4B4/Gray8 THTX pixel conversion |
-| PNG/JPEG external image decoding | anm | `test:src/anm/parser.rs::decode_png_and_jpeg_images_to_rgba8888` | covered | Synthetic PNG RGBA and baseline JPEG RGB decode to RGBA8888 |
+| RNG seed sequence | rng | `test:src/unsorted.rs::known_seed_sequence` | covered | Deterministic TH07 RNG sequence for a known seed |
+| THTX embedded texture formats | anm | `test:src/spriteengine/parser.rs::decode_thtx_formats_match_d3d_pixel_layouts` | covered | A8R8G8B8/A1R5G5B5/R5G6B5/R8G8B8/A4R4G4B4/Gray8 THTX pixel conversion |
+| PNG/JPEG external image decoding | anm | `test:src/spriteengine/parser.rs::decode_png_and_jpeg_images_to_rgba8888` | covered | Synthetic PNG RGBA and baseline JPEG RGB decode to RGBA8888 |
 | CLI version identity | cli | `test:tools/cli.rs::version_reports_package_and_commit_without_assets` | covered | --version/-V/version report package SemVer and embedded git commit without assets |
 
 ### Required scenario coverage
@@ -208,21 +208,21 @@ Guardrails passing: 3 / 3 (100.00%).
 | Scenario | Kind | Evidence | Status | Notes |
 | :--- | :--- | :--- | :--- | :--- |
 | config_roundtrip | headless | `test:src/replay/file_format.rs::config_roundtrip_56_bytes` | covered | Th07.cfg 0x38-byte layout round-trip validation |
-| score_dat_serialization | headless | `test:src/screens/score_file.rs::score_dat_th7k_roundtrip` | covered | TH7K score table serialization and parse round-trip |
+| score_dat_serialization | headless | `test:src/resultscreen.rs::score_dat_th7k_roundtrip` | covered | TH7K score table serialization and parse round-trip |
 | replay_validation | headless | `test:src/replay/file_format.rs::corrupted_replay_fails_the_checksum` | covered | Corrupted replay checksum rejection |
-| midi_playback | headless | `test:src/core/midi.rs::playback_delivers_note_messages_and_loops` | covered | SMF parsing, looping and software-synth note delivery |
+| midi_playback | headless | `test:src/midi.rs::playback_delivers_note_messages_and_loops` | covered | SMF parsing, looping and software-synth note delivery |
 | wav_dsound_streaming | headless | `test:src/audio/output.rs::streaming_bgm_loops_after_intro_and_stops_when_not_looping` | covered | WAV/PCM staging, loop restart and non-loop stop |
-| text_helper_pipeline | headless | `test:src/ui/text_helper.rs::render_text_to_texture_pipeline_clips_to_dest_rect_and_honors_x_pos` | covered | DIB glyph rasterization through alpha inversion and texture blit |
-| anm_vm | headless | `test:src/anm/mod.rs::anm_jump_uses_the_byte_offset_and_time` | covered | ANM bytecode interpreter execution and timing |
-| ecl_vm | headless | `test:src/combat/mod.rs::move_pos_time_reaches_the_target_with_easing` | covered | ECL interpolation and movement instruction execution |
-| player_collision | headless | `test:src/player/mod.rs::player_collision_boxes_match_sht_header_and_cpp_rules` | covered | Player hitbox, graze and item collection checks |
-| stage_script | headless | `test:src/player/stage.rs::jump_uses_instruction_index_and_time` | covered | STD stage-script VM and camera jump timing |
-| music_room_parser | headless | `test:src/screens/music_room.rs::parses_multiple_tracks_and_comment_lines` | covered | Music room track/comment parser |
-| ending_fades | headless | `test:src/screens/end_script.rs::fade_overlay_matches_ending_cpp_bounds` | covered | Ending fade timing and overlay bounds |
-| result_name_entry | headless | `test:src/screens/result_screen.rs::result_screen_name_entry_and_replay_save_flow_match_result_screen_cpp` | covered | Result-screen name entry and replay-save state flow |
-| dialogue_msg | headless | `test:src/ui/dialogue.rs::msg_intro_lines_appear_enemy_and_freeze_match_gui_cpp` | covered | MSG dialogue intro timing and freeze behavior |
+| text_helper_pipeline | headless | `test:src/gdisurface.rs::render_text_to_texture_pipeline_clips_to_dest_rect_and_honors_x_pos` | covered | DIB glyph rasterization through alpha inversion and texture blit |
+| anm_vm | headless | `test:src/spriteengine.rs::anm_jump_uses_the_byte_offset_and_time` | covered | ANM bytecode interpreter execution and timing |
+| ecl_vm | headless | `test:src/enemy.rs::move_pos_time_reaches_the_target_with_easing` | covered | ECL interpolation and movement instruction execution |
+| player_collision | headless | `test:src/player.rs::player_collision_boxes_match_sht_header_and_cpp_rules` | covered | Player hitbox, graze and item collection checks |
+| stage_script | headless | `test:src/stage.rs::jump_uses_instruction_index_and_time` | covered | STD stage-script VM and camera jump timing |
+| music_room_parser | headless | `test:src/musicscreen.rs::parses_multiple_tracks_and_comment_lines` | covered | Music room track/comment parser |
+| ending_fades | headless | `test:src/ending.rs::fade_overlay_matches_ending_cpp_bounds` | covered | Ending fade timing and overlay bounds |
+| result_name_entry | headless | `test:src/resultscreen.rs::result_screen_name_entry_and_replay_save_flow_match_result_screen_cpp` | covered | Result-screen name entry and replay-save state flow |
+| dialogue_msg | headless | `test:src/gui/dialogue.rs::msg_intro_lines_appear_enemy_and_freeze_match_gui_cpp` | covered | MSG dialogue intro timing and freeze behavior |
 | key_config | headless | `test:src/platform/mod.rs::key_rebinding_swaps_conflicts_and_restores_defaults` | covered | Primary key rebinding, conflict swap and reset |
-| service_loop_replay | headless | `test:src/system/mod.rs::supervisor_records_and_replays_player_movement_deterministically` | covered | Supervisor frame loop deterministic replay of player movement |
+| service_loop_replay | headless | `test:src/app.rs::supervisor_records_and_replays_player_movement_deterministically` | covered | Supervisor frame loop deterministic replay of player movement |
 | title_vulkan | live-assets | `example:tools/verify_gameplay.rs::title_vulkan` | covered | Boot title frame on Vulkan with real assets |
 | stage1_vulkan | live-assets | `example:tools/verify_gameplay.rs::stage1_vulkan` | covered | Stage 1 gameplay frame differs from title and is non-blank |
 | gl_zink_fallback | live-assets | `example:tools/verify_gameplay.rs::gl_zink_fallback` | covered | Title renders through OpenGL/Mesa Zink fallback |

@@ -13,15 +13,23 @@
 
 ## Source of truth
 
-- C++ reference: `Cirno-Labs/th07` (`https://github.com/Cirno-Labs/th07`), the
-  matching C++ decompilation of Touhou 07 v1.00b (GPL-3.0-only, pinned commit
-  `a67fa3569ed179490c3385fe02b05deedaf83d7a`). Do not use other Touhou
-  decompilations or ports as reference.
+- Primary C++ reference (layout, names and ordering): `Cirno-Labs/th07`
+  (`https://github.com/Cirno-Labs/th07`), the matching C++ decompilation of
+  Touhou 07 v1.00b (GPL-3.0-only, pinned commit
+  `a67fa3569ed179490c3385fe02b05deedaf83d7a`).
+- Secondary references allowed for behavior/parity cross-checking:
+  - `some100/th07` (`https://github.com/some100/th07`, CC0-1.0)
+  - `N0zoM1z0/th07` (`https://github.com/N0zoM1z0/th07`, MIT, © 2026 N0zoM1z0)
+- The repository remains GPL-3.0-only: it is compatible with both CC0-1.0 and
+  MIT, and Cirno-Labs-derived code requires GPL-3.0-only. Keep the notices in
+  `THIRD_PARTY_NOTICES.md` when incorporating work from any reference.
 - This repository is a pure-Rust port of Touhou 07 (`東方妖々夢　～ Perfect Cherry Blossom.`).
   Preserve `#![forbid(unsafe_code)]`, `#![deny(clippy::unwrap_used, clippy::panic)]`,
   and the existing Wayland/Vulkan/GL + pure-Rust audio architecture.
-- Compare behavior directly against the C++ reference. Do not invent or “improve”
-  game behavior. Match existing architecture, naming and local style.
+- Compare behavior directly against the references; prefer Cirno-Labs for
+  module/function names and use the secondary references to resolve behavior
+  differences. Do not invent or “improve” game behavior. Match existing
+  architecture, naming and local style.
 - Add or update tests for pure logic, formats, replay, ECL, RNG, collisions and edge cases.
 - Avoid long visual-debug loops: locate concrete differences with the C++ source, logs
   and unit tests first. Use screenshots only to verify rendering/UI when necessary.
@@ -70,8 +78,10 @@ Whenever a translation, refactor, test or parity change happens:
 
 1. Update the matching row(s) in `tools/port-ledger/ledger.tsv`.
 2. If C++ coverage changed, refresh `tools/port-ledger/cxx-authored.csv` from the
-   reference checkout (`resources/csv/funcs.csv`, `type == function`) using the same
-   module mapping rules as `tools/bin/port-ledger.rs`.
+   pinned Cirno-Labs checkout (`config/symbols.csv`, game functions with non-empty
+   size below `0x00461a90`) using `cargo run --release --bin port-ledger --
+   --reference /path/to/Cirno-Labs/th07 --refresh-snapshot` and the module mapping
+   rules in `tools/bin/port-ledger.rs`.
 3. Regenerate docs with `cargo run --release --bin port-ledger -- --write`.
 4. Verify with `cargo run --release --bin port-ledger -- --check` (and
    `--reference /path/to/Cirno-Labs/th07` when available).
@@ -81,12 +91,10 @@ Whenever a translation, refactor, test or parity change happens:
 6. Do not inflate statuses. Coverage percentages measure translated C++ code, not proof
    of full behavioral correctness.
 
-Note: unlike TH10, the original `resources/csv/funcs.csv` snapshot did not publish
-`config/functions.csv`, `config/function-origins.csv` or `config/matches.csv`. The
-snapshot rows are derived from `resources/csv/funcs.csv` with owner-based modules and
-address-span byte approximations; see `docs/TRANSLATION_LEDGER.md` for the exact
-methodology and limitations. During the Cirno-Labs rewrite, refresh the ledger mapping
-from the pinned Cirno-Labs reference.
+Note: `Cirno-Labs/th07` publishes `config/symbols.csv` (`address,size,name,symbol`)
+rather than the older `resources/csv/funcs.csv` address-span list. The snapshot rows
+use recorded function sizes with owner/source-unit-based modules; see
+`docs/TRANSLATION_LEDGER.md` for the exact methodology and limitations.
 
 ## Verification ledger
 
