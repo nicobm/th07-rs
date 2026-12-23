@@ -4,6 +4,7 @@
 use crate::gui::{PLAYFIELD_H, PLAYFIELD_W, PLAYFIELD_X, PLAYFIELD_Y};
 use crate::sound::global_sound;
 use crate::spriteengine::{AnmManager, AnmVm};
+use crate::unsorted::Rng;
 
 /// Official `g_BulletColorsArray[28]` (`BulletManager.cpp:74-79`).
 pub const BULLET_COLORS_ARRAY: [u32; 28] = [
@@ -846,6 +847,246 @@ pub(crate) fn apply_laser_ops(
                     }
                 }
             }
+        }
+    }
+
+    /// `SetSpawnEffect` / `CopyBulletSpriteData` offset selection for bullet
+    /// spawn-effect and donut VMs based on the bullet sprite height.
+    #[must_use]
+pub(crate) fn bullet_effect_sprite_offset(
+        mgr: Option<&AnmManager>,
+        props: &BulletProps,
+    ) -> i32 {
+        let height = bullet_height_px(
+            mgr,
+            props.bullet_type,
+            props.anm_entry,
+            props.sprite_id,
+        );
+        if height <= 16.0 {
+            BULLET_SPRITE_OFFSET_16PX[props.sprite_offset.rem_euclid(16) as usize]
+        } else if height <= 32.0 {
+            crate::bullet::BULLET_SPRITE_OFFSET_32PX
+                [props.sprite_offset.rem_euclid(8) as usize]
+        } else {
+            props.sprite_offset
+        }
+    }
+
+    /// Builds one bullet spawn-effect VM from the template (`BulletManager::
+    /// AddedCallback` executes the script once, then spawn copies its state).
+    #[must_use]
+pub(crate) fn make_bullet_effect_vm(
+        mgr: Option<&AnmManager>,
+        props: &BulletProps,
+        script_id: u32,
+    ) -> AnmVm {
+        let mut vm = AnmVm::with_script("etama.anm", script_id);
+        vm.z_write_disable = true;
+        if let Some(mgr) = mgr {
+            vm.tick(mgr);
+        }
+        if vm.active_sprite_id >= 0 {
+            vm.active_sprite_id += bullet_effect_sprite_offset(mgr, props);
+        }
+        vm
+    }
+
+    /// Switches a bullet to `BULLET_DESPAWN` (donut animation) and lazily
+    /// creates the donut VM for synthetic bullets built without one.
+pub(crate) fn enter_bullet_despawn(b: &mut EnemyBullet, mgr: Option<&AnmManager>) {
+        if b.spawn_state == BulletSpawnState::Despawn {
+            return;
+        }
+        b.spawn_state = BulletSpawnState::Despawn;
+        b.spawn_timer = 0;
+        b.spawn_vm = None;
+        if b.despawn_vm.is_none() {
+            let (_, _, _, _, donut_script) = bullet_script_ids(b.bullet_type);
+            let base = bullet_type_layout(b.bullet_type).1;
+            let props = BulletProps {
+                bullet_type: b.bullet_type,
+                anm_entry: b.anm_entry,
+                sprite_offset: b.sprite_offset,
+                sprite_id: (base + b.sprite_offset).max(0),
+                ..BulletProps::default()
+            };
+            b.despawn_vm = Some(make_bullet_effect_vm(mgr, &props, donut_script));
+        }
+    }
+
+    /// Core `SpawnBulletPattern` emitter usable both from enemy ECL opcodes
+    /// and from EX instructions spawning patterns at arbitrary bullet positions.
+    #[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_bullet_props_at(
+        origin_x: f32,
+        origin_y: f32,
+        props: &BulletProps,
+        player_x: f32,
+        player_y: f32,
+        framerate_mul: f32,
+        mgr: Option<&AnmManager>,
+        rng: &mut Rng,
+        dest: &mut Vec<EnemyBullet>,
+    ) {
+        let angle_to_player = (player_y - origin_y).atan2(player_x - origin_x);
+        let two_pi = std::f32::consts::TAU;
+        let count1_f = props.count1.max(1) as f32;
+
+        // Outer loop = count2 (`layer` picks the interpolated speed), inner
+        // loop = count1 (the ring/spread slot).
+        for layer in 0..props.count2 {
+            let layer_speed = if props.count2 > 1 {
+                props.speed1
+                    - (props.speed1 - props.speed2) * layer as f32 / props.count2 as f32
+            } else {
+                props.speed1
+            };
+            for slot in 0..props.count1 {
+                let mut speed = layer_speed;
+                let mut angle = 0.0f32;
+                match props.aim_mode {
+                    // BULLET_AIM_SPREAD_AIMED / _ABSOLUTE
+                    0 | 1 => {
+                        if props.count1 & 1 != 0 {
+                            angle += props.angle2 * ((slot + 1) / 2) as f32;
+                        } else {
+                            angle += (slot / 2) as f32 * props.angle2 + props.angle2 * 0.5;
+                        }
+                        if slot & 1 != 0 {
+                            angle = -angle;
+                        }
+                        if props.aim_mode == 0 {
+                            angle += angle_to_player;
+                        }
+                        angle += props.angle1;
+                    }
+                    // BULLET_AIM_RING_AIMED / _ABSOLUTE
+                    2 | 3 => {
+                        if props.aim_mode == 2 {
+                            angle += angle_to_player;
+                        }
+                        angle += slot as f32 * two_pi / count1_f;
+                        angle += layer as f32 * props.angle2 + props.angle1;
+                    }
+                    // BULLET_AIM_RING_SHIFTED_AIMED / _ABSOLUTE
+                    4 | 5 => {
+                        if props.aim_mode == 4 {
+                            angle += angle_to_player;
+                        }
+                        angle += std::f32::consts::PI / count1_f;
+                        angle += slot as f32 * two_pi / count1_f;
+                        angle += props.angle1;
+                    }
+                    // BULLET_AIM_ANGLE_RANDOM
+                    6 => {
+                        angle =
+                            rng.get_random_f32_in_range(props.angle1 - props.angle2) + props.angle2;
+                    }
+                    // BULLET_AIM_RING_SPEED_RANDOM
+                    7 => {
+                        speed =
+                            rng.get_random_f32_in_range(props.speed1 - props.speed2) + props.speed2;
+                        angle += slot as f32 * two_pi / count1_f;
+                        angle += layer as f32 * props.angle2 + props.angle1;
+                    }
+                    // BULLET_AIM_RANDOM
+                    _ => {
+                        angle =
+                            rng.get_random_f32_in_range(props.angle1 - props.angle2) + props.angle2;
+                        speed =
+                            rng.get_random_f32_in_range(props.speed1 - props.speed2) + props.speed2;
+                    }
+                }
+
+                let vx = angle.cos() * speed * framerate_mul;
+                let vy = angle.sin() * speed * framerate_mul;
+                // `BulletManager::SpawnSingleBullet`: flags 2 / 4 / 8 select
+                // fast / normal / slow spawn animations and pull back by `4 * vel`.
+                let (spawn_state, x, y) = if props.flags & 2 != 0 {
+                    (
+                        BulletSpawnState::SpawningFast,
+                        origin_x - vx * 4.0,
+                        origin_y - vy * 4.0,
+                    )
+                } else if props.flags & 4 != 0 {
+                    (
+                        BulletSpawnState::SpawningNormal,
+                        origin_x - vx * 4.0,
+                        origin_y - vy * 4.0,
+                    )
+                } else if props.flags & 8 != 0 {
+                    (
+                        BulletSpawnState::SpawningSlow,
+                        origin_x - vx * 4.0,
+                        origin_y - vy * 4.0,
+                    )
+                } else {
+                    (BulletSpawnState::Normal, origin_x, origin_y)
+                };
+
+                let (
+                    normal_script,
+                    fast_script,
+                    normal_spawn_script,
+                    slow_script,
+                    donut_script,
+                ) = bullet_script_ids(props.bullet_type);
+                let mut vm = AnmVm::with_script("etama.anm", normal_script);
+                vm.z_write_disable = true;
+                if let Some(mgr) = mgr {
+                    vm.tick(mgr);
+                }
+                let spawn_script = match spawn_state {
+                    BulletSpawnState::SpawningFast => Some(fast_script),
+                    BulletSpawnState::SpawningNormal => Some(normal_spawn_script),
+                    BulletSpawnState::SpawningSlow => Some(slow_script),
+                    BulletSpawnState::Normal | BulletSpawnState::Despawn => None,
+                };
+                let spawn_vm = spawn_script.map(|script| {
+                    make_bullet_effect_vm(mgr, props, script)
+                });
+                let despawn_vm = Some(make_bullet_effect_vm(mgr, props, donut_script));
+                let mut bullet = EnemyBullet {
+                    x,
+                    y,
+                    vx,
+                    vy,
+                    angle: crate::core::zun_math::reduce_angle(angle),
+                    speed,
+                    radius: props.radius,
+                    bullet_type: props.bullet_type,
+                    anm_entry: props.anm_entry,
+                    sprite_offset: props.sprite_offset,
+                    sprite_id: props.sprite_id,
+                    base_sprite_id: bullet_type_layout(props.bullet_type).1,
+                    color: props.color,
+                    grazed: false,
+                    active: true,
+                    commands: props.commands,
+                    cmd_states: [BulletCmdState::default(); 5],
+                    cur_cmd: 0,
+                    sound_idx: props.sound_override,
+                    ex_flags: 0,
+                    more_flags: props.flags,
+                    timer2: 0,
+                    spawn_delay: 0,
+                    spawn_state,
+                    spawn_timer: 0,
+                    vm,
+                    spawn_vm,
+                    despawn_vm,
+                    state2: 0,
+                    out_of_bounds_time: 0,
+                };
+                // `SpawnSingleBullet` runs the command list right after the
+                // bullet is initialised.
+                run_bullet_commands(&mut bullet, framerate_mul);
+                dest.push(bullet);
+            }
+        }
+        if props.flags & 0x200 != 0 {
+            play_bullet_sound(props.sound_idx);
         }
     }
 
