@@ -147,7 +147,9 @@ impl ReplayController {
             power_item_count_for_score: state.power_item_count_for_score.clamp(0, 255) as u8,
             spell_cards_captured: state.spell_cards_captured.clamp(0, 255) as u8,
             unused_28: 0,
-            inputs: Vec::with_capacity(4096),
+            // `ReplayManager::RecordAddedCallback` (`replay.cpp:195`) opens
+            // the stage with an empty input frame at `frames[0]`.
+            inputs: vec![ReplayDataInput::default()],
             fps: Vec::with_capacity(256),
         });
     }
@@ -176,7 +178,7 @@ impl ReplayController {
         let Some(stage) = &mut self.recording_stage else {
             return;
         };
-        let frame_id = stage.inputs.len();
+        let frame_id = stage.inputs.len().saturating_sub(1);
         if stage.inputs.len() < MAX_REPLAY_INPUTS {
             stage.inputs.push(ReplayDataInput {
                 frame_num: input,
@@ -194,11 +196,30 @@ impl ReplayController {
         if self.mode != ReplayMode::Recording {
             return;
         }
-        if let (Some(slot), Some(stage)) = (self.active_stage_idx.take(), self.recording_stage.take())
-            && slot < REPLAY_STAGE_COUNT && !stage.inputs.is_empty() {
-                self.bundle.stages[slot] = Some(Box::new(stage));
-            }
+        if let (Some(slot), Some(mut stage)) =
+            (self.active_stage_idx.take(), self.recording_stage.take())
+            && slot < REPLAY_STAGE_COUNT
+            && !stage.inputs.is_empty()
+        {
+            // `ReplayStage::score` is the score the stage ended with; it is
+            // written when the next stage starts / on save rather than at
+            // stage creation (`ReplayManager::RecordAddedCallback`).
+            stage.score = current_score.min(u64::from(u32::MAX)) as u32;
+            // `ReplayManager::EndStage` (`replay.cpp:449-465`) closes every
+            // finished stage with an empty input frame.
+            stage.inputs.push(ReplayDataInput::default());
+            self.bundle.stages[slot] = Some(Box::new(stage));
+        }
         self.bundle.data.score = current_score.min(i32::MAX as u64) as i32;
+    }
+
+    /// `ReplayManager::SaveReplay` calls `EndStage` once more before packing
+    /// (`replay.cpp:506`), leaving a second empty frame on the current/final
+    /// stage.
+    fn append_save_end_marker(&mut self) {
+        if let Some(stage) = self.bundle.stages.iter_mut().rev().flatten().next() {
+            stage.inputs.push(ReplayDataInput::default());
+        }
     }
 
     /// Serializes the recorded replay to `T7RP` bytes (committing any in-progress stage).
@@ -211,6 +232,7 @@ impl ReplayController {
         if self.bundle.stages.iter().all(Option::is_none) {
             return None;
         }
+        self.append_save_end_marker();
         Some(serialize_replay(&self.bundle))
     }
 
@@ -257,6 +279,7 @@ impl ReplayController {
         if self.bundle.stages.iter().all(Option::is_none) {
             return Err("no recorded replay frames to save".to_owned());
         }
+        self.append_save_end_marker();
         std::fs::create_dir_all(replay_dir)
             .map_err(|e| format!("create {}: {e}", replay_dir.display()))?;
         let slot = slot_idx.min(14) + 1;
@@ -333,7 +356,20 @@ impl ReplayController {
         let stage = self.bundle.stages.get(slot)?.as_deref()?;
         self.active_stage_idx = Some(slot);
         self.playback_cursor = 0;
-        state.score = u64::from(stage.score);
+        // `ReplayStage::score` is the score at the end of that stage. A new
+        // stage restores the previous stage's score (stages 2..=6), while the
+        // first stage / Extra / Phantasm starts from zero
+        // (`ReplayManager::PlayAddedCallback`, `replay.cpp:329-335`).
+        let previous_score = if (2..=6).contains(&stage_num) && slot > 0 {
+            self.bundle.stages.get(slot - 1)
+                .and_then(|prev| prev.as_deref())
+                .map_or(0, |prev| u64::from(prev.score))
+        } else {
+            0
+        };
+        state.score = previous_score;
+        state.gui_score = (previous_score / 10).min(999_999_999) as u32;
+        state.gui_score_difference = 0;
         state.point_items = stage.point_items_collected_for_extend;
         state.cherry = stage.cherry;
         state.cherry_max = stage.cherry_max.max(50_000);
@@ -464,22 +500,32 @@ mod tests {
             .apply_stage_playback_snapshot(1, &mut restored)
             .expect("stage snapshot");
         assert_eq!(seed, 0x4321);
-        assert_eq!(restored.score, 42_000);
+        assert_eq!(
+            restored.score, 0,
+            "playback starts the first stage from zero; stage snapshot score is the ending score"
+        );
         assert_eq!(restored.cherry, 12_340);
         assert_eq!(restored.lives, 4);
 
         let bundle = parse_replay(&bytes).expect("parse replay for field check");
         let stage = bundle.stages[0].as_ref().expect("stage 0");
-        assert_eq!(stage.inputs[0].frame_num, inputs[0]);
-        assert_eq!(stage.inputs[0].input_key, flags[0]);
-        assert_eq!(stage.inputs[4].frame_num, inputs[4]);
-        assert_eq!(stage.inputs[4].input_key, flags[4]);
+        assert_eq!(stage.inputs[0], ReplayDataInput::default());
+        assert_eq!(stage.inputs[1].frame_num, inputs[0]);
+        assert_eq!(stage.inputs[1].input_key, flags[0]);
+        assert_eq!(stage.inputs[5].frame_num, inputs[4]);
+        assert_eq!(stage.inputs[5].input_key, flags[4]);
+        // DeletedCallback/stage-end marker plus SaveReplay's extra marker.
+        assert_eq!(stage.inputs[6], ReplayDataInput::default());
+        assert_eq!(stage.inputs[7], ReplayDataInput::default());
 
         let mut replayed = Vec::new();
         while let Some(inp) = play.next_playback_input() {
             replayed.push(inp);
         }
-        assert_eq!(replayed, inputs);
+        let mut expected = vec![0];
+        expected.extend_from_slice(&inputs);
+        expected.extend_from_slice(&[0, 0]);
+        assert_eq!(replayed, expected);
     }
 
     #[test]
@@ -509,5 +555,29 @@ mod tests {
             }
         }
         assert_eq!(samples, [(59, false), (40, true)]);
+    }
+
+    #[test]
+    fn playback_restores_previous_stage_score_for_later_stages() {
+        let mut rec = ReplayController::new();
+        rec.begin_recording(Difficulty::Normal, ShotType::ReimuA, Th07Config::default());
+        let mut stage1 = GameState::new(Difficulty::Normal, ShotType::ReimuA, 1, false);
+        stage1.score = 12_345;
+        rec.begin_stage_recording(1, &stage1, 1);
+        rec.record_frame(0, 0, 60.0);
+        rec.commit_active_recording(1_988_005);
+
+        let stage2 = GameState::new(Difficulty::Normal, ShotType::ReimuA, 2, false);
+        rec.begin_stage_recording(2, &stage2, 2);
+        rec.record_frame(0, 0, 60.0);
+        let bytes = rec.export_recorded_bytes(7_332_785).expect("replay bytes");
+
+        let mut play = ReplayController::new();
+        play.load_for_playback(&bytes).expect("load replay");
+        let mut state = GameState::default();
+        play.apply_stage_playback_snapshot(2, &mut state)
+            .expect("stage 2 snapshot");
+        assert_eq!(state.score, 1_988_005);
+        assert_eq!(state.gui_score, 198_800);
     }
 }

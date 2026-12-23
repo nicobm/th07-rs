@@ -25,6 +25,10 @@ path = "tools/check_anm.rs"
 name = "verify_gameplay"
 path = "tools/verify_gameplay.rs"
 
+[[example]]
+name = "replay_audit"
+path = "tools/replay_audit.rs"
+
 [[bin]]
 name = "port-ledger"
 path = "tools/bin/port-ledger.rs"

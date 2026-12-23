@@ -68,6 +68,25 @@ against [`some100/th07`](https://github.com/some100/th07) and
 | `src/sound.cpp`, `src/sound.h`, `src/dsutil.cpp`, `src/dsutil.h`, `src/midi.cpp`, `src/midi.h` | `src/sound.rs`, `src/dsutil.rs`, `src/midi.rs`, `src/audio/*` | sound, streaming/BgmFormat and midi top-level with `BgmFormat`/`FindTrackIndex`/`QueueSound`/`PlayQueuedSounds` (queued preload/load/stop/fade/pause/resume commands), `MidiShortMsg`/`MidiChunk`/`SwapBytes16`/`ReadVarLen`/`MidiPlayer`; DSound/MIDI backends reused |
 | `src/app.h`, `src/unsorted437903.cpp` (`App`), `src/input_globals.cpp`, `src/renderer_globals.cpp`, `src/debugprint.cpp`, `src/common.h` | `src/app.rs`, `src/app/controller.rs`, `src/platform/mod.rs`, `src/core/*` | app/supervisor top-level; Linux Wayland/winit/Vulkan/GL and oxisound backends reused |
 
+## Replay corpus audit
+
+`Cirno-Labs/th07/replays/` ships a 36-recording world-record corpus covering
+all six shot types and difficulties. The pure-Rust audit tool parses the whole
+corpus with the port's `T7RP` reader:
+
+```bash
+cargo run --release --example replay_audit -- /path/to/Cirno-Labs/th07/replays
+```
+
+All 36 files parse successfully (header/checksum/LZSS/stage layout). Replay
+recording was also aligned with the reference layout: an initial empty frame,
+one empty frame at each stage end, a second empty frame added on save, the
+stage-ending score stored in `ReplayStage::score`, stage-2..6 playback
+restoring the previous stage's score, and one-frame-delayed live gameplay
+input matching `g_PlayButtons`/`RecordOnUpdate` ordering. Full-route live
+playback of the external corpus still exposes gameplay/RNG-order divergence
+and remains a future verification target beyond the 20-scenario live harness.
+
 ## Cutover checklist
 
 - [x] Relicense repository to GPL-3.0-only and pin the Cirno-Labs reference.

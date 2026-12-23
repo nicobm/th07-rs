@@ -167,6 +167,15 @@ pub fn with_rng<R>(f: impl FnOnce(&mut Rng) -> R) -> R {
     RNG.with(|rng| f(&mut rng.borrow_mut()))
 }
 
+#[must_use]
+pub fn get_rng() -> Rng {
+    RNG.with(|rng| *rng.borrow())
+}
+
+pub fn set_rng(rng: Rng) {
+    RNG.with(|slot| *slot.borrow_mut() = rng);
+}
+
 thread_local! {
     pub static ZUN_MEMORY_MGR: std::cell::RefCell<ZunMemory> =
         const { std::cell::RefCell::new(ZunMemory::new()) };

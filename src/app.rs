@@ -67,6 +67,10 @@ pub struct Supervisor {
     pub max_retries: i32,
     pub prev_input: u16,
     pub prev_game_input: u16,
+    /// One-frame delayed hardware input for live gameplay (`g_PlayButtons` is
+    /// updated by `ReplayManager::OnUpdateRecord` after the player callback,
+    /// while playback writes the recorded frame before the player callback).
+    pub live_input_delay: u16,
     pub stage_fade_frames: i32,
     pub frame: i32,
     pub fps: f32,
@@ -138,6 +142,7 @@ impl Supervisor {
             max_retries: 3,
             prev_input: 0,
             prev_game_input: 0,
+            live_input_delay: 0,
             stage_fade_frames: 0,
             frame: 0,
             fps: 60.0,
@@ -474,6 +479,7 @@ impl Supervisor {
         Self::reset_stage_effects(stage_num);
         let combat = CombatWorld::new(stage_num);
         let seed = combat.rng.get_seed();
+        crate::core::global::init_rng(seed);
         self.combat = Some(combat);
         self.dialogue = Some(DialogueVm::load(stage_num, shot_type));
         self.popups.clear();
@@ -485,6 +491,7 @@ impl Supervisor {
         self.replay.begin_recording(difficulty, shot_type, self.config);
         self.replay.begin_stage_recording(stage_num, &self.game, seed);
         self.prev_game_input = 0;
+        self.live_input_delay = 0;
         self.game_time_mark = Some(Instant::now());
         self.state = SupervisorState::InGame;
     }
@@ -536,6 +543,9 @@ impl Supervisor {
             .apply_stage_playback_snapshot(stage_num, &mut self.game)
         {
             combat.rng = Rng::new(seed);
+            crate::core::global::init_rng(seed);
+        } else {
+            crate::core::global::init_rng(combat.rng.get_seed());
         }
         self.combat = Some(combat);
         self.dialogue = Some(DialogueVm::load(stage_num, shot_type));
@@ -546,6 +556,7 @@ impl Supervisor {
             self.gui.reset_for_stage(true, anm.as_deref());
         }
         self.prev_game_input = 0;
+        self.live_input_delay = 0;
         self.game_time_mark = None;
         self.state = SupervisorState::InGame;
     }
@@ -632,6 +643,7 @@ impl Supervisor {
         self.game.gui_score = displayed;
         self.game.gui_score_difference = 0;
         self.prev_game_input = 0;
+        self.live_input_delay = 0;
         self.player.reset_stage_shots();
         self.player.active_bomb = None;
         self.player.bomb_timer = 0;
@@ -642,6 +654,7 @@ impl Supervisor {
         Self::reset_stage_effects(next);
         let combat = CombatWorld::new(next);
         let seed = combat.rng.get_seed();
+        crate::core::global::init_rng(seed);
         self.combat = Some(combat);
         self.dialogue = Some(DialogueVm::load(next, self.game.shot_type));
         self.popups.clear();
@@ -808,6 +821,8 @@ impl Supervisor {
                             self.bullet_lag_time = 0;
                         }
                     }
+                    let live_delayed_input = self.live_input_delay;
+                    self.live_input_delay = input;
                     let game_input = if self.replay.is_playing() {
                         match self.replay.next_playback_frame() {
                             Some((recorded, fps_sample)) => {
@@ -824,7 +839,7 @@ impl Supervisor {
                             }
                         }
                     } else {
-                        input
+                        live_delayed_input
                     };
                     let mut next_level = false;
                     let mut stage_results = false;
@@ -866,7 +881,7 @@ impl Supervisor {
                     }
                     if next_level {
                         self.prev_game_input = game_input;
-                        self.record_live_frame(game_input);
+                        self.record_live_frame(input);
                         self.advance_next_stage();
                         self.prev_input = input;
                         return;
@@ -922,11 +937,13 @@ impl Supervisor {
                     };
                     if let Ok(anm) = crate::spriteengine::global_anm().lock()
                         && let Ok(mut fx) = crate::effect::global_effects().lock() {
+                            fx.rng = crate::core::global::get_rng();
                             fx.framerate_multiplier = self
                                 .combat
                                 .as_ref()
                                 .map_or(1.0, |c| c.effective_framerate_multiplier);
                             fx.on_update(&anm, &fx_ctx);
+                            crate::core::global::set_rng(fx.rng);
                         }
                     let mut game_over = false;
                     let mut stage_done = false;
@@ -938,7 +955,9 @@ impl Supervisor {
                     let mut pending_end_spellcard_banner = false;
                     let mut spellcard_seconds = None;
                     if let Some(combat) = &mut self.combat {
+                        combat.rng = crate::core::global::get_rng();
                         game_over = combat.update(&mut self.player, &mut self.game, bomb, msg_wait);
+                        crate::core::global::set_rng(combat.rng);
                         spellcard_seconds = combat.spellcard_seconds_remaining;
                         popup_requests = std::mem::take(&mut combat.pending_popups);
                         pending_spellcard_begin = combat.pending_spellcard_begin.take();
@@ -1101,7 +1120,7 @@ impl Supervisor {
                     if let Ok(anm) = crate::spriteengine::global_anm().lock() {
                         self.gui.tick_vms(&anm);
                     }
-                    self.record_live_frame(game_input);
+                    self.record_live_frame(input);
                     if game_over {
                         // `Player::UpdateDeath` sets isInContinueMenu when
                         // livesRemaining <= 0; the chain freezes gameplay
@@ -1468,13 +1487,19 @@ pub fn run_game_loop() -> Result<(), String> {
                 .map(|c| (c.enemies.len(), c.bullets.len(), c.items.len()))
                 .unwrap_or((0, 0, 0));
             eprintln!(
-                "[th07] frame={} state={:?} stage={} enemies={} bullets={} items={} fps={:.1}",
+                "[th07] frame={} state={:?} stage={} enemies={} bullets={} items={} score={} lives={} bombs={} player=({:.1},{:.1}) replay={} fps={:.1}",
                 supervisor.frame,
                 supervisor.state,
                 supervisor.game.stage,
                 enemies,
                 bullets,
                 items,
+                supervisor.game.score,
+                supervisor.game.lives,
+                supervisor.game.bombs,
+                supervisor.player.x,
+                supervisor.player.y,
+                supervisor.replay.is_playing(),
                 supervisor.fps
             );
         }
@@ -1686,6 +1711,15 @@ mod tests {
         assert_eq!(sup.game.lives, 8);
         sup.start_stage(Difficulty::Extra, ShotType::ReimuA, 7, false);
         assert_eq!(sup.game.lives, 2);
+    }
+
+    #[test]
+    fn supervisor_start_stage_seeds_shared_global_rng_from_stage_seed() {
+        let mut sup = Supervisor::new();
+        sup.start_stage(Difficulty::Normal, ShotType::ReimuA, 1, false);
+        let combat_seed = sup.combat.as_ref().expect("combat").rng.get_seed();
+        let global_seed = crate::core::global::with_rng(|rng| rng.get_seed());
+        assert_eq!(global_seed, combat_seed);
     }
 
     #[test]
@@ -1952,8 +1986,11 @@ mod tests {
             recorded_y
         );
 
-        // One more tick exhausts the 20 recorded frames and returns to MainMenu.
-        replay_sup.tick(0);
+        // Drain the last delayed hardware frame plus the two empty stage-end /
+        // save markers, then the exhausted stream returns to MainMenu.
+        for _ in 0..4 {
+            replay_sup.tick(0);
+        }
         assert_eq!(replay_sup.state, SupervisorState::MainMenu);
         assert!(!replay_sup.replay.is_playing());
     }
