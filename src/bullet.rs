@@ -1,5 +1,9 @@
-//! `Cirno-Labs/th07/src/bullet.cpp` / `bullet.h`: bullet lookup tables,
-//! type infos and hitbox classification rules.
+//! `Cirno-Labs/th07/src/bullet.cpp` / `bullet.h`: bullet/laser types,
+//! lookup tables, command state and hitbox classification rules.
+
+use crate::gui::{PLAYFIELD_H, PLAYFIELD_W, PLAYFIELD_X, PLAYFIELD_Y};
+use crate::sound::global_sound;
+use crate::spriteengine::{AnmManager, AnmVm};
 
 /// Official `g_BulletColorsArray[28]` (`BulletManager.cpp:74-79`).
 pub const BULLET_COLORS_ARRAY: [u32; 28] = [
@@ -119,8 +123,6 @@ pub fn bullet_color(color_idx: usize) -> u32 {
 pub fn default_bullet_color(color_idx: usize) -> u32 {
     DEFAULT_BULLET_COLORS[color_idx.min(DEFAULT_BULLET_COLORS.len() - 1)]
 }
-
-use crate::spriteengine::AnmVm;
 
 /// `BulletCommand` from `BulletManager.hpp`: a per-bullet movement command
 /// added by `ECL_INIT_BULLET_CMD` (79).
@@ -477,6 +479,245 @@ pub enum LaserOp {
         end: f32,
     },
 }
+
+
+pub(crate) fn play_bullet_sound(idx: i32) {
+        if idx >= 0
+            && let Ok(snd) = global_sound().lock()
+        {
+            snd.play_sfx(idx as usize);
+        }
+    }
+
+    /// `Bullet::RunCommands`: activates pending commands (`0x2000` continues
+    /// through `goto next` like the original).
+pub(crate) fn run_bullet_commands(b: &mut EnemyBullet, framerate_mul: f32) {
+        loop {
+            if b.cur_cmd >= b.commands.len() {
+                return;
+            }
+            let cmd = b.commands[b.cur_cmd];
+            if cmd.kind == 0 {
+                return;
+            }
+            if cmd.flag == 0 && b.ex_flags != 0 {
+                return;
+            }
+            if (b.more_flags & cmd.kind) == 0 {
+                b.cur_cmd += 1;
+                continue;
+            }
+            match cmd.kind {
+                1 => {
+                    b.ex_flags |= 1;
+                    b.cmd_states[0] = BulletCmdState::default();
+                }
+                0x10 => {
+                    b.ex_flags |= 0x10;
+                    let angle = if cmd.angle > -990.0 { cmd.angle } else { b.angle };
+                    let mag = cmd.speed * framerate_mul;
+                    b.cmd_states[1] = BulletCmdState {
+                        speed: cmd.speed,
+                        angle,
+                        vec: [angle.cos() * mag, angle.sin() * mag],
+                        duration: cmd.duration,
+                        ..Default::default()
+                    };
+                    if b.cur_cmd != 0 && b.sound_idx >= 0 {
+                        play_bullet_sound(b.sound_idx);
+                    }
+                }
+                0x20 => {
+                    b.ex_flags |= 0x20;
+                    b.cmd_states[2] = BulletCmdState {
+                        speed: cmd.speed,
+                        angle: cmd.angle,
+                        duration: cmd.duration,
+                        ..Default::default()
+                    };
+                    if b.cur_cmd != 0 && b.sound_idx >= 0 {
+                        play_bullet_sound(b.sound_idx);
+                    }
+                }
+                0x40 | 0x80 | 0x100 => {
+                    b.ex_flags |= cmd.kind;
+                    let fallback_speed = b.speed;
+                    b.cmd_states[3] = BulletCmdState {
+                        // ZUN quirk: the command's `speed` becomes the state's
+                        // angle, and vice versa.
+                        angle: cmd.speed,
+                        speed: if cmd.angle > -999.0 {
+                            cmd.angle
+                        } else {
+                            fallback_speed
+                        },
+                        duration: cmd.duration,
+                        max_times: cmd.loop_count,
+                        ..Default::default()
+                    };
+                }
+                0x2000 => {
+                    b.spawn_delay = cmd.duration;
+                    b.cur_cmd += 1;
+                    continue;
+                }
+                0x400 | 0x800 => {
+                    b.ex_flags |= cmd.kind;
+                    let fallback_speed = b.speed;
+                    b.cmd_states[4] = BulletCmdState {
+                        speed: if cmd.speed >= 0.0 {
+                            cmd.speed
+                        } else {
+                            fallback_speed
+                        },
+                        // `duration` is the bounce counter, `maxTimes` the limit.
+                        max_times: cmd.duration,
+                        ..Default::default()
+                    };
+                }
+                _ => {}
+            }
+            b.cur_cmd += 1;
+            return;
+        }
+    }
+
+    /// Per-frame command handlers from `BulletManager.cpp` (`725-910`),
+    /// including the `effectiveFramerateMultiplier` scaling and loop sounds.
+pub(crate) fn update_bullet_commands(
+        b: &mut EnemyBullet,
+        player_x: f32,
+        player_y: f32,
+        framerate_mul: f32,
+        mgr: Option<&AnmManager>,
+    ) {
+        // 1: burst speed (the spawn "pop").
+        if b.ex_flags & 1 != 0 {
+            if b.cmd_states[0].timer <= 16 {
+                let boost = 5.0 - b.cmd_states[0].timer as f32 * 5.0 / 16.0;
+                let mag = (boost + b.speed) * framerate_mul;
+                b.vx = b.angle.cos() * mag;
+                b.vy = b.angle.sin() * mag;
+            } else {
+                b.ex_flags ^= 1;
+            }
+            b.cmd_states[0].timer += 1;
+        }
+
+        // 0x10: accelerate toward a target velocity.
+        if b.ex_flags & 0x10 != 0 {
+            if b.cmd_states[1].timer >= b.cmd_states[1].duration {
+                b.ex_flags &= !0x10;
+            } else {
+                b.vx += b.cmd_states[1].vec[0] * framerate_mul;
+                b.vy += b.cmd_states[1].vec[1] * framerate_mul;
+                if b.vx.abs() > 0.0001 || b.vy.abs() > 0.0001 {
+                    b.angle = b.vy.atan2(b.vx);
+                }
+            }
+            b.cmd_states[1].timer += 1;
+        }
+
+        // 0x20: angular acceleration / deceleration.
+        if b.ex_flags & 0x20 != 0 {
+            if b.cmd_states[2].timer >= b.cmd_states[2].duration {
+                b.ex_flags &= !0x20;
+            } else {
+                b.angle = crate::core::zun_math::reduce_angle(
+                    b.angle + b.cmd_states[2].angle * framerate_mul,
+                );
+                b.speed += b.cmd_states[2].speed * framerate_mul;
+                let mag = b.speed * framerate_mul;
+                b.vx = b.angle.cos() * mag;
+                b.vy = b.angle.sin() * mag;
+            }
+            b.cmd_states[2].timer += 1;
+        }
+
+        // 0x40 relative / 0x100 absolute / 0x80 aim-at-player direction
+        // changes, each with the resume-speed ramp.
+        for (flag, mode) in [(0x40u32, 0u8), (0x100, 1u8), (0x80, 2u8)] {
+            if b.ex_flags & flag == 0 {
+                continue;
+            }
+            let duration = b.cmd_states[3].duration.max(1);
+            let step_speed;
+            if b.cmd_states[3].timer >= b.cmd_states[3].duration {
+                play_bullet_sound(b.sound_idx);
+                b.cmd_states[3].min_times += 1;
+                if b.cmd_states[3].min_times >= b.cmd_states[3].max_times {
+                    b.ex_flags &= !flag;
+                }
+                b.angle = match mode {
+                    0 => b.angle + b.cmd_states[3].angle,
+                    1 => b.cmd_states[3].angle,
+                    _ => {
+                        let dx = player_x - b.x;
+                        let dy = player_y - b.y;
+                        let aim = if dx == 0.0 && dy == 0.0 {
+                            std::f32::consts::FRAC_PI_2
+                        } else {
+                            dy.atan2(dx)
+                        };
+                        crate::core::zun_math::reduce_angle(aim + b.cmd_states[3].angle)
+                    }
+                };
+                b.speed = b.cmd_states[3].speed;
+                step_speed = b.speed;
+                b.cmd_states[3].timer = 0;
+            } else {
+                step_speed =
+                    b.speed - b.cmd_states[3].timer as f32 * b.speed / duration as f32;
+            }
+            let mag = step_speed * framerate_mul;
+            b.vx = b.angle.cos() * mag;
+            b.vy = b.angle.sin() * mag;
+            b.cmd_states[3].timer += 1;
+        }
+
+        // 0x400 / 0x800: bounce off the playfield walls.
+        if b.ex_flags & 0xc00 != 0 {
+            update_bullet_bounce(b, framerate_mul, mgr);
+        }
+    }
+
+pub(crate) fn update_bullet_bounce(
+        b: &mut EnemyBullet,
+        framerate_mul: f32,
+        mgr: Option<&AnmManager>,
+    ) {
+        // `GameManager::IsInBounds` uses the active bullet sprite dimensions
+        // in playfield-local coordinates.
+        let (bw, bh) = mgr
+            .and_then(|m| m.get_entry_sprite("etama.anm", b.anm_entry, b.sprite_id))
+            .map_or((16.0, bullet_type_layout(b.bullet_type).2), |sp| {
+                (sp.width, sp.height)
+            });
+        let x = b.x - PLAYFIELD_X;
+        let y = b.y - PLAYFIELD_Y;
+        let in_bounds = bw / 2.0 + x >= 0.0
+            && x - bw / 2.0 <= PLAYFIELD_W
+            && bh / 2.0 + y >= 0.0
+            && y - bh / 2.0 <= PLAYFIELD_H;
+        if in_bounds {
+            return;
+        }
+        play_bullet_sound(b.sound_idx);
+        if x < 0.0 || x >= PLAYFIELD_W {
+            b.angle = crate::core::zun_math::reduce_angle(-b.angle - std::f32::consts::PI);
+        }
+        if y < 0.0 || (y >= PLAYFIELD_H && b.ex_flags & 0x400 != 0) {
+            b.angle = -b.angle;
+        }
+        b.speed = b.cmd_states[4].speed;
+        let mag = b.speed * framerate_mul;
+        b.vx = b.angle.cos() * mag;
+        b.vy = b.angle.sin() * mag;
+        b.cmd_states[4].duration += 1;
+        if b.cmd_states[4].duration >= b.cmd_states[4].max_times {
+            b.ex_flags &= !0xc00;
+        }
+    }
 
 
 #[cfg(test)]
