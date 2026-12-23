@@ -107,41 +107,11 @@ pub struct BulletCmdState {
 }
 
 /// `Bullet::state` spawning phases from `BulletManager.cpp`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum BulletSpawnState {
-    #[default]
-    Normal,
-    /// `flags & 2`: `BULLET_SPAWNING_FAST` (spawn VM script duration, `vel / 2.0`).
-    SpawningFast,
-    /// `flags & 4`: `BULLET_SPAWNING_NORMAL` (`vel / 2.5`).
-    SpawningNormal,
-    /// `flags & 8`: `BULLET_SPAWNING_SLOW` (`vel / 3.0`).
-    SpawningSlow,
-    /// `BULLET_DESPAWN`: donut spawn-effect VM plays while moving at `vel / 2`.
-    Despawn,
-}
-
+use crate::bullet::{
+    BULLET_SPRITE_OFFSET_16PX, BulletSpawnState, bullet_despawn_duration, bullet_script_ids,
+    bullet_spawn_duration, bullet_type_layout,
+};
 use crate::screeneffect::{ScreenEffect, ScreenEffectType};
-
-/// Maps a TH07 bullet type (`0..=10`) to `(etama_entry, base_sprite_id, default_height_px)`.
-/// Matches `g_BulletTypeInfos` / `AnmIdx.hpp` (`ANM_OFFSET_BULLETS_0/1`).
-#[must_use]
-fn bullet_type_layout(bullet_type: i32) -> (usize, i32, f32) {
-    match bullet_type {
-        0 => (0, 0, 8.0),    // pellet (16 colors)
-        1 => (0, 16, 16.0),  // ring ball (16 colors)
-        2 => (0, 32, 16.0),  // rice (16 colors)
-        3 => (0, 48, 16.0),  // ball (16 colors)
-        4 => (0, 64, 16.0),  // kunai (16 colors)
-        5 => (0, 80, 16.0),  // shard (16 colors)
-        6 => (0, 96, 16.0),  // arrowhead (16 colors; 111 = white)
-        7 => (0, 112, 32.0), // big ball (8 colors)
-        8 => (0, 120, 32.0), // butterfly (8 colors; 124 = lblue, 127 = white)
-        9 => (0, 128, 32.0), // knife (8 colors)
-        10 => (1, 0, 64.0),  // bubble (4 colors, etama entry 1)
-        _ => (0, (bullet_type * 16).max(0), 16.0),
-    }
-}
 
 /// Exact port of `IsPointInRotatedRect` (`EnemyEclInstr.cpp`, `0x004185d0`).
 #[must_use]
@@ -504,12 +474,6 @@ pub struct EnemyLaser {
     pub grazed: bool,
     pub active: bool,
 }
-
-/// `g_BulletSpriteOffset16Px[16]` (`BulletManager.cpp:93-94`), used by the
-/// laser orb cap and bullet spawn-effect sprite variants.
-pub const BULLET_SPRITE_OFFSET_16PX: [i32; 16] = [
-    0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 4, 4, 4, 0,
-];
 
 /// `BulletManager::SpawnLaserPattern` (`BulletManager.cpp:683-690`):
 /// `laserShooter->sprite` selects etama laser script 10..13, whose first
@@ -2989,45 +2953,6 @@ impl CombatWorld {
         }
     }
 
-    /// `g_BulletTypeInfos[bulletType]` (`BulletManager.cpp:15-71`):
-    /// `(bulletScript, spawnFastScript, spawnNormalScript, spawnSlowScript,
-    /// spawnDonutScript)` in Rust `etama.anm` global script keys (entry 0
-    /// starts at 0, entry 1 starts at 168 = `ANM_OFFSET_BULLETS_1 - 0x200`).
-    #[must_use]
-    fn bullet_script_ids(bullet_type: i32) -> (u32, u32, u32, u32, u32) {
-        match bullet_type {
-            0 => (0, 18, 19, 20, 15),
-            1..=6 => (bullet_type as u32, 21, 22, 23, 16),
-            7..=9 => (bullet_type as u32, 24, 24, 24, 17),
-            10 => (0xa8, 0xaa, 0xaa, 0xaa, 0xa9),
-            other => (other.max(0) as u32, 24, 24, 24, 17),
-        }
-    }
-
-    /// Script duration (in frames) of the spawn-effect VM; used as a fallback
-    /// when the ANM manager has not loaded `etama.anm` (unit tests).
-    #[must_use]
-    fn bullet_spawn_duration(bullet_type: i32, state: BulletSpawnState) -> i32 {
-        match bullet_type {
-            7..=9 => 32,
-            10 => 24,
-            _ => match state {
-                BulletSpawnState::SpawningFast => 10,
-                BulletSpawnState::SpawningNormal => 16,
-                BulletSpawnState::SpawningSlow => 32,
-                BulletSpawnState::Normal => 0,
-                BulletSpawnState::Despawn => 0,
-            },
-        }
-    }
-
-    /// Script duration (in frames) of the despawn donut VM (entry 0 scripts
-    /// 15/16/17 exit at t=12; the 64px bubble donut script exits at t=16).
-    #[must_use]
-    fn bullet_despawn_duration(bullet_type: i32) -> i32 {
-        if bullet_type == 10 { 16 } else { 12 }
-    }
-
     /// `SetSpawnEffect` / `CopyBulletSpriteData` offset selection for bullet
     /// spawn-effect and donut VMs based on the bullet sprite height.
     #[must_use]
@@ -3080,7 +3005,7 @@ impl CombatWorld {
         b.spawn_timer = 0;
         b.spawn_vm = None;
         if b.despawn_vm.is_none() {
-            let (_, _, _, _, donut_script) = Self::bullet_script_ids(b.bullet_type);
+            let (_, _, _, _, donut_script) = bullet_script_ids(b.bullet_type);
             let base = bullet_type_layout(b.bullet_type).1;
             let props = BulletProps {
                 bullet_type: b.bullet_type,
@@ -3236,7 +3161,7 @@ impl CombatWorld {
                     normal_spawn_script,
                     slow_script,
                     donut_script,
-                ) = Self::bullet_script_ids(props.bullet_type);
+                ) = bullet_script_ids(props.bullet_type);
                 let mut vm = AnmVm::with_script("etama.anm", normal_script);
                 vm.z_write_disable = true;
                 if let Some(mgr) = mgr {
@@ -4004,7 +3929,7 @@ impl CombatWorld {
             radius: b.radius,
             ..BulletProps::default()
         };
-        let (normal, fast, spawn_normal, slow, donut) = Self::bullet_script_ids(5);
+        let (normal, fast, spawn_normal, slow, donut) = bullet_script_ids(5);
         let mut vm = AnmVm::with_script("etama.anm", normal);
         vm.z_write_disable = true;
         if let Some(mgr) = mgr {
@@ -7755,11 +7680,11 @@ impl CombatWorld {
                                 vm.finished
                             } else {
                                 b.spawn_timer
-                                    >= Self::bullet_spawn_duration(b.bullet_type, b.spawn_state)
+                                    >= bullet_spawn_duration(b.bullet_type, b.spawn_state)
                             }
                         } else {
                             b.spawn_timer
-                                >= Self::bullet_spawn_duration(b.bullet_type, b.spawn_state)
+                                >= bullet_spawn_duration(b.bullet_type, b.spawn_state)
                         };
                         if finished {
                             b.spawn_state = BulletSpawnState::Normal;
@@ -7784,10 +7709,10 @@ impl CombatWorld {
                             if has_script {
                                 vm.finished
                             } else {
-                                b.spawn_timer >= Self::bullet_despawn_duration(b.bullet_type)
+                                b.spawn_timer >= bullet_despawn_duration(b.bullet_type)
                             }
                         } else {
-                            b.spawn_timer >= Self::bullet_despawn_duration(b.bullet_type)
+                            b.spawn_timer >= bullet_despawn_duration(b.bullet_type)
                         };
                         if finished {
                             b.active = false;
@@ -12631,30 +12556,30 @@ mod tests {
 
     #[test]
     fn bullet_spawn_script_table_matches_cpp_bullet_types() {
-        assert_eq!(CombatWorld::bullet_script_ids(0), (0, 18, 19, 20, 15));
-        assert_eq!(CombatWorld::bullet_script_ids(1), (1, 21, 22, 23, 16));
-        assert_eq!(CombatWorld::bullet_script_ids(6), (6, 21, 22, 23, 16));
-        assert_eq!(CombatWorld::bullet_script_ids(7), (7, 24, 24, 24, 17));
-        assert_eq!(CombatWorld::bullet_script_ids(9), (9, 24, 24, 24, 17));
-        assert_eq!(CombatWorld::bullet_script_ids(10), (0xa8, 0xaa, 0xaa, 0xaa, 0xa9));
+        assert_eq!(bullet_script_ids(0), (0, 18, 19, 20, 15));
+        assert_eq!(bullet_script_ids(1), (1, 21, 22, 23, 16));
+        assert_eq!(bullet_script_ids(6), (6, 21, 22, 23, 16));
+        assert_eq!(bullet_script_ids(7), (7, 24, 24, 24, 17));
+        assert_eq!(bullet_script_ids(9), (9, 24, 24, 24, 17));
+        assert_eq!(bullet_script_ids(10), (0xa8, 0xaa, 0xaa, 0xaa, 0xa9));
         assert_eq!(
-            CombatWorld::bullet_spawn_duration(0, BulletSpawnState::SpawningFast),
+            bullet_spawn_duration(0, BulletSpawnState::SpawningFast),
             10
         );
         assert_eq!(
-            CombatWorld::bullet_spawn_duration(0, BulletSpawnState::SpawningNormal),
+            bullet_spawn_duration(0, BulletSpawnState::SpawningNormal),
             16
         );
         assert_eq!(
-            CombatWorld::bullet_spawn_duration(0, BulletSpawnState::SpawningSlow),
+            bullet_spawn_duration(0, BulletSpawnState::SpawningSlow),
             32
         );
         assert_eq!(
-            CombatWorld::bullet_spawn_duration(7, BulletSpawnState::SpawningFast),
+            bullet_spawn_duration(7, BulletSpawnState::SpawningFast),
             32
         );
         assert_eq!(
-            CombatWorld::bullet_spawn_duration(10, BulletSpawnState::SpawningSlow),
+            bullet_spawn_duration(10, BulletSpawnState::SpawningSlow),
             24
         );
     }

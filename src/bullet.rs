@@ -120,6 +120,75 @@ pub fn default_bullet_color(color_idx: usize) -> u32 {
     DEFAULT_BULLET_COLORS[color_idx.min(DEFAULT_BULLET_COLORS.len() - 1)]
 }
 
+/// `Bullet` spawn/despawn animation state (`bullet.cpp` / `BulletManager`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BulletSpawnState {
+    #[default]
+    Normal,
+    /// `flags & 2`: `BULLET_SPAWNING_FAST`.
+    SpawningFast,
+    /// `flags & 4`: `BULLET_SPAWNING_NORMAL`.
+    SpawningNormal,
+    /// `flags & 8`: `BULLET_SPAWNING_SLOW`.
+    SpawningSlow,
+    /// `BULLET_DESPAWN`: donut spawn effect plays while moving at `vel / 2`.
+    Despawn,
+}
+
+/// Maps a TH07 bullet type (`0..=10`) to `(etama_entry, base_sprite_id,
+/// default_height_px)` matching `g_BulletTypeInfos` / `AnmIdx.hpp`.
+#[must_use]
+pub fn bullet_type_layout(bullet_type: i32) -> (usize, i32, f32) {
+    match bullet_type {
+        0 => (0, 0, 8.0),
+        1 => (0, 16, 16.0),
+        2 => (0, 32, 16.0),
+        3 => (0, 48, 16.0),
+        4 => (0, 64, 16.0),
+        5 => (0, 80, 16.0),
+        6 => (0, 96, 16.0),
+        7 => (0, 112, 32.0),
+        8 => (0, 120, 32.0),
+        9 => (0, 128, 32.0),
+        10 => (1, 0, 64.0),
+        _ => (0, (bullet_type * 16).max(0), 16.0),
+    }
+}
+
+/// `g_BulletTypeInfos[bulletType]` script indices:
+/// `(bullet, spawnFast, spawnNormal, spawnSlow, spawnDonut)`.
+#[must_use]
+pub fn bullet_script_ids(bullet_type: i32) -> (u32, u32, u32, u32, u32) {
+    match bullet_type {
+        0 => (0, 18, 19, 20, 15),
+        1..=6 => (bullet_type as u32, 21, 22, 23, 16),
+        7..=9 => (bullet_type as u32, 24, 24, 24, 17),
+        10 => (0xa8, 0xaa, 0xaa, 0xaa, 0xa9),
+        other => (other.max(0) as u32, 24, 24, 24, 17),
+    }
+}
+
+/// Fallback spawn-effect duration when `etama.anm` is not loaded.
+#[must_use]
+pub const fn bullet_spawn_duration(bullet_type: i32, state: BulletSpawnState) -> i32 {
+    match bullet_type {
+        7..=9 => 32,
+        10 => 24,
+        _ => match state {
+            BulletSpawnState::SpawningFast => 10,
+            BulletSpawnState::SpawningNormal => 16,
+            BulletSpawnState::SpawningSlow => 32,
+            BulletSpawnState::Normal | BulletSpawnState::Despawn => 0,
+        },
+    }
+}
+
+/// Fallback despawn-effect duration (`bullet.cpp`).
+#[must_use]
+pub const fn bullet_despawn_duration(bullet_type: i32) -> i32 {
+    if bullet_type == 10 { 16 } else { 12 }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
