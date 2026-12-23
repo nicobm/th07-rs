@@ -157,6 +157,19 @@ impl ReplayController {
     /// names are swapped relative to their actual use), plus a periodic FPS
     /// sample every 30 recorded frames.
     pub fn record_frame(&mut self, input: u16, event_flags: u16, fps: f32) {
+        self.record_frame_with_clock(input, event_flags, (fps + 0.5) as i16, false);
+    }
+
+    /// Same as [`Self::record_frame`], storing the rounded FPS sample with the
+    /// `0x80` fast-clock warning bit from `App::fastClockStreak` used by
+    /// `ReplayManager::RecordOnUpdate`.
+    pub fn record_frame_with_clock(
+        &mut self,
+        input: u16,
+        event_flags: u16,
+        rounded_fps: i16,
+        fast_clock: bool,
+    ) {
         if self.mode != ReplayMode::Recording {
             return;
         }
@@ -170,8 +183,9 @@ impl ReplayController {
                 input_key: event_flags,
             });
         }
-        if frame_id % 30 == 0 {
-            stage.fps.push(fps.clamp(0.0, 255.0) as u8);
+        if frame_id.is_multiple_of(30) {
+            let low = (rounded_fps.clamp(0, 0x7f) as u8) | if fast_clock { 0x80 } else { 0 };
+            stage.fps.push(low);
         }
     }
 
@@ -262,7 +276,7 @@ impl ReplayController {
 
         self.bundle.data.score = current_score.min(i32::MAX as u64) as i32;
         self.bundle.data.magic30 = 30;
-        if self.bundle.data.slowdown_rate <= 0.0 {
+        if self.bundle.data.slowdown_rate <= 0.0 && self.bundle.data.slowdown_rate2 <= 0.0 {
             self.bundle.data.slowdown_rate = 100.0;
         }
         self.bundle.data.slowdown_rate2 = self.bundle.data.slowdown_rate + 1.12;
@@ -339,15 +353,44 @@ impl ReplayController {
     /// Returns the next recorded frame's input bits, or `None` once the active
     /// stage's input stream has been exhausted.
     pub fn next_playback_input(&mut self) -> Option<u16> {
+        self.next_playback_frame().map(|(input, _)| input)
+    }
+
+    /// Returns the next recorded input plus, every 30th playback frame, the
+    /// recorded `(rounded_fps, fps_warning)` sample from `ReplayManager::
+    /// PlayOnUpdate` (`replay.cpp:114-120`).
+    pub fn next_playback_frame(&mut self) -> Option<(u16, Option<(i16, bool)>)> {
         if self.mode != ReplayMode::Playing {
             return None;
         }
         let slot = self.active_stage_idx?;
         let stage = self.bundle.stages.get(slot)?.as_deref()?;
-        let entry = stage.inputs.get(self.playback_cursor)?;
+        let cursor = self.playback_cursor;
+        let entry = stage.inputs.get(cursor)?;
+        let sample = if cursor.is_multiple_of(30) {
+            stage
+                .fps
+                .get(cursor / 30)
+                .map(|byte| (i16::from(byte & 0x7f), (byte & 0x80) != 0))
+        } else {
+            None
+        };
         self.playback_cursor += 1;
         // `ReplayManager.cpp:112`: `g_CurFrameGameInput = replayInputs->frameNum`.
-        Some(entry.frame_num)
+        Some((entry.frame_num, sample))
+    }
+
+    /// `SaveReplay` slowdown field (`replay.cpp:532-547`): converts the
+    /// achieved/expected frame counts into the 0..100 slowdown percentage.
+    pub fn set_slowdown_from_frame_counts(&mut self, achieved_frames: f32, expected_frames: f32) {
+        if expected_frames <= 0.0 {
+            return;
+        }
+        let slowdown2 = ((achieved_frames / expected_frames - 0.5) * 2.0).clamp(0.0, 1.0);
+        let slowdown = (1.0 - slowdown2) * 100.0;
+        self.bundle.data.slowdown_rate = slowdown;
+        self.bundle.data.slowdown_rate2 = slowdown + 1.12;
+        self.bundle.data.slowdown_rate3 = slowdown + 2.34;
     }
 
     /// Returns the next recorded stage number after `current_stage`, if any.
@@ -437,5 +480,34 @@ mod tests {
             replayed.push(inp);
         }
         assert_eq!(replayed, inputs);
+    }
+
+    #[test]
+    fn replay_fps_samples_and_slowdown_round_trip() {
+        let mut rec = ReplayController::new();
+        rec.begin_recording(Difficulty::Normal, ShotType::ReimuA, Th07Config::default());
+        rec.begin_stage_recording(1, &GameState::default(), 7);
+        rec.record_frame_with_clock(0, 0, 59, false);
+        for _ in 1..30 {
+            rec.record_frame_with_clock(0, 0, 59, false);
+        }
+        rec.record_frame_with_clock(1, 0, 40, true);
+        rec.set_slowdown_from_frame_counts(30.0, 60.0); // ratio 0.5 -> 100%
+        let bytes = rec.export_recorded_bytes(0).expect("replay bytes");
+
+        let bundle = parse_replay(&bytes).expect("parse replay");
+        assert_eq!(bundle.data.slowdown_rate, 100.0);
+        assert!((bundle.data.slowdown_rate2 - 101.12).abs() < 0.001);
+        assert_eq!(bundle.stages[0].as_ref().expect("stage").fps, [59, 0x80 | 40]);
+
+        let mut play = ReplayController::new();
+        play.load_for_playback(&bytes).expect("load");
+        let mut samples = Vec::new();
+        while let Some((_, sample)) = play.next_playback_frame() {
+            if let Some(sample) = sample {
+                samples.push(sample);
+            }
+        }
+        assert_eq!(samples, [(59, false), (40, true)]);
     }
 }

@@ -79,6 +79,12 @@ pub struct Supervisor {
     pub fast_clock_cycles: i32,
     pub clock_measurement_pending: i32,
     pub state_flags: u32,
+    /// `App::roundedFps` / `fpsWarning` / `achievedFrames` / `expectedFrames`
+    /// (`app.h:255-263`, updated by `DrawFps` in `unsorted437903.cpp:769-878`).
+    pub rounded_fps: i16,
+    pub fps_warning: i32,
+    pub achieved_frames: f32,
+    pub expected_frames: f32,
     /// Attract-mode demo playback (`g_GameManager.demo` / `demoFrames` /
     /// `demoIdx`, `GameManager.cpp:163-184`).
     pub demo_mode: bool,
@@ -141,6 +147,10 @@ impl Supervisor {
             fast_clock_cycles: 0,
             clock_measurement_pending: 0,
             state_flags: 0,
+            rounded_fps: 60,
+            fps_warning: 0,
+            achieved_frames: 0.0,
+            expected_frames: 0.0,
             demo_mode: false,
             demo_frames: 0,
             demo_index: 0,
@@ -215,6 +225,28 @@ impl Supervisor {
         } else {
             self.state_flags &= !APP_STATE_FLAG_NO_SCORE;
         }
+    }
+
+    /// `DrawFps` measurement branch (`unsorted437903.cpp:796-822`): updates
+    /// the achieved/expected frame accumulators and rounded FPS used by replay
+    /// headers and HUD display. `active && draw` corresponds to the original
+    /// `stateFlags >> 2 & 1 && draw` gate.
+    pub fn apply_fps_sample(&mut self, fps: f32, active: bool, draw: bool) {
+        if !(active && draw) {
+            return;
+        }
+        let target = 60.0f32;
+        self.expected_frames += target;
+        if target * 0.9 < fps {
+            self.achieved_frames += target;
+        } else if target * 0.7 < fps {
+            self.achieved_frames += target * 0.8;
+        } else if target * 0.5 < fps {
+            self.achieved_frames += target * 0.6;
+        } else {
+            self.achieved_frames += target * 0.5;
+        }
+        self.rounded_fps = (fps + 0.5) as i16;
     }
 
     /// Demo playback limits from `GameManager::OnUpdate`
@@ -320,7 +352,12 @@ impl Supervisor {
                     Difficulty::Extra | Difficulty::Phantasm
                 );
             if !slow {
-                self.replay.record_frame(input, flags, self.fps);
+                self.replay.record_frame_with_clock(
+                    input,
+                    flags,
+                    self.rounded_fps,
+                    self.fast_clock_streak != 0,
+                );
             }
         }
         self.game.replay_event_flags = 0;
@@ -772,8 +809,14 @@ impl Supervisor {
                         }
                     }
                     let game_input = if self.replay.is_playing() {
-                        match self.replay.next_playback_input() {
-                            Some(recorded) => recorded,
+                        match self.replay.next_playback_frame() {
+                            Some((recorded, fps_sample)) => {
+                                if let Some((rounded, warning)) = fps_sample {
+                                    self.rounded_fps = rounded;
+                                    self.fps_warning = i32::from(warning);
+                                }
+                                recorded
+                            }
                             None => {
                                 self.advance_next_stage();
                                 self.prev_input = input;
@@ -1177,6 +1220,10 @@ impl Supervisor {
                     ResultScreenAction::None => {}
                     ResultScreenAction::SaveReplay { slot, name, date } => {
                         if let Some(replay_dir) = crate::assets::resolve_path("replay") {
+                            self.replay.set_slowdown_from_frame_counts(
+                                self.achieved_frames,
+                                self.expected_frames,
+                            );
                             let _ = self.replay.save_to_slot(
                                 &replay_dir,
                                 slot,
@@ -1441,6 +1488,15 @@ pub fn run_game_loop() -> Result<(), String> {
         let elapsed_fps = fps_timer.elapsed();
         if elapsed_fps >= Duration::from_millis(500) {
             supervisor.fps = fps_frames as f32 / elapsed_fps.as_secs_f32();
+            if !skip_frame_sleep {
+                let active = matches!(
+                    supervisor.state,
+                    SupervisorState::InGame
+                        | SupervisorState::Paused
+                        | SupervisorState::Retry
+                );
+                supervisor.apply_fps_sample(supervisor.fps, active, true);
+            }
             fps_frames = 0;
             fps_timer = Instant::now();
         }
@@ -1581,6 +1637,30 @@ mod tests {
         assert_eq!(sup.fast_clock_cycle_count, 0);
         assert_eq!(sup.fast_clock_cycles, 0);
         assert_eq!(sup.clock_measurement_pending, 0);
+    }
+
+    #[test]
+    fn fps_measurement_weights_and_rounding_match_draw_fps_cpp() {
+        let mut sup = Supervisor::new();
+        sup.apply_fps_sample(59.6, true, true);
+        assert_eq!(sup.rounded_fps, 60);
+        assert_eq!(sup.expected_frames, 60.0);
+        assert_eq!(sup.achieved_frames, 60.0);
+
+        sup.apply_fps_sample(45.0, true, true); // > 42 (0.7*60): 0.8 weight
+        assert_eq!(sup.rounded_fps, 45);
+        assert_eq!(sup.expected_frames, 120.0);
+        assert!((sup.achieved_frames - (60.0 + 48.0)).abs() < 1e-4);
+
+        sup.apply_fps_sample(35.0, true, true); // > 30 (0.5*60): 0.6 weight
+        assert!((sup.achieved_frames - (60.0 + 48.0 + 36.0)).abs() < 1e-4);
+
+        sup.apply_fps_sample(20.0, true, true); // <= 30: 0.5 weight
+        assert!((sup.achieved_frames - (60.0 + 48.0 + 36.0 + 30.0)).abs() < 1e-4);
+
+        let before = (sup.achieved_frames, sup.expected_frames, sup.rounded_fps);
+        sup.apply_fps_sample(10.0, false, true);
+        assert_eq!(before, (sup.achieved_frames, sup.expected_frames, sup.rounded_fps));
     }
 
     #[test]
