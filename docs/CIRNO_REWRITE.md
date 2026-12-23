@@ -77,4 +77,4 @@ against [`some100/th07`](https://github.com/some100/th07) and
 - [x] Port remaining modules/behaviors in the map above; live `verify_gameplay` passed all 20 asset scenarios.
 - [x] Regenerate verification ledger evidence.
 - [x] `cargo test`, clippy, release build, ledgers, `th07 --version` green.
-- [ ] Replace `main` in a single cutover merge.
+- [x] Replace `main` in a single cutover merge.
