@@ -21,9 +21,6 @@ pub enum ScreenEffectType {
     FadeOutFullscreen = 4,
 }
 
-/// Legacy alias used by existing callers.
-pub type ScreenEffectKind = ScreenEffectType;
-
 /// Active screen effect instance mirroring `struct ScreenEffect` (`0x30` bytes
 /// in the reference).
 #[derive(Clone, Debug)]

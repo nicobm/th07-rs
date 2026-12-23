@@ -131,25 +131,9 @@ impl Timer {
         self.current
     }
 
-    /// Legacy alias used by existing code paths.
-    pub fn increment(&mut self, value: i32) {
-        self.add(value, 0, 1.0);
-    }
-
-    /// Legacy alias used by existing code paths.
-    pub fn decrement(&mut self, value: i32) {
-        self.sub(value, 0, 1.0);
-    }
-
     #[must_use]
     pub fn as_float(&self) -> f32 {
         self.current as f32 + self.sub_frame
-    }
-
-    /// Legacy alias for [`Timer::as_float`].
-    #[must_use]
-    pub fn value_f32(&self) -> f32 {
-        self.as_float()
     }
 
     #[must_use]
@@ -192,12 +176,12 @@ impl std::ops::Rem<i32> for Timer {
 }
 impl std::ops::AddAssign<i32> for Timer {
     fn add_assign(&mut self, value: i32) {
-        self.increment(value);
+        self.add(value, 0, 1.0);
     }
 }
 impl std::ops::SubAssign<i32> for Timer {
     fn sub_assign(&mut self, value: i32) {
-        self.decrement(value);
+        self.sub(value, 0, 1.0);
     }
 }
 impl From<Timer> for f32 {

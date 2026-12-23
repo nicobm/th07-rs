@@ -816,7 +816,7 @@ impl Supervisor {
                                 .combat
                                 .as_ref()
                                 .map_or(1.0, |c| c.effective_framerate_multiplier);
-                            fx.update(&anm, &fx_ctx);
+                            fx.on_update(&anm, &fx_ctx);
                         }
                     let mut game_over = false;
                     let mut stage_done = false;

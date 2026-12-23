@@ -12,7 +12,7 @@
 //! original `CalcBillboardTransform` / `DrawProjected` matrices.
 
 pub use crate::screeneffect as screen_effect;
-pub use crate::screeneffect::{ScreenEffect, ScreenEffectKind, ScreenEffectType};
+pub use crate::screeneffect::{ScreenEffect, ScreenEffectType};
 
 use crate::spriteengine::{AnmManager, AnmVm};
 use crate::core::{zun_math, Rng};
@@ -541,28 +541,13 @@ impl EffectManager {
         ctx: &EffectCtx,
         mgr: Option<&AnmManager>,
     ) -> Option<usize> {
-        self.spawn_effect_ex(id, pos, velocity, count, color, ctx, mgr)
-    }
-
-    /// `SpawnEffectEx`: same, with a per-particle `custom` vector.
-    #[allow(clippy::too_many_arguments)]
-    pub fn spawn_effect_ex(
-        &mut self,
-        id: i32,
-        pos: [f32; 3],
-        custom: [f32; 3],
-        count: i32,
-        color: u32,
-        ctx: &EffectCtx,
-        mgr: Option<&AnmManager>,
-    ) -> Option<usize> {
         if id < 0 || id as usize >= EFFECT_MAPPING.len() {
             return None;
         }
         let mut last = None;
         for _ in 0..count.max(0) {
             let slot = self.take_slot()?;
-            self.prepare(slot, id, pos, custom, color, ctx, mgr, false);
+            self.prepare(slot, id, pos, velocity, color, ctx, mgr, false);
             last = Some(slot);
         }
         last
@@ -587,20 +572,6 @@ impl EffectManager {
         let slot = MAX_NORMAL_EFFECTS + slot.clamp(0, 7) as usize;
         self.prepare(slot, id, pos, [0.0; 3], color, ctx, mgr, true);
         Some(slot)
-    }
-
-    /// `SpawnSpecialEffect`: legacy name for `spawn_reserved_effect`.
-    #[allow(clippy::too_many_arguments)]
-    pub fn spawn_special_effect(
-        &mut self,
-        id: i32,
-        pos: [f32; 3],
-        special_idx: i32,
-        color: u32,
-        ctx: &EffectCtx,
-        mgr: Option<&AnmManager>,
-    ) -> Option<usize> {
-        self.spawn_reserved_effect(id, pos, special_idx, 0, color, ctx, mgr)
     }
 
     /// `EffectManager::ModifyEffect1eAcceleration` (`ExInsEffect1eAccel`, EX 9):
@@ -628,11 +599,6 @@ impl EffectManager {
     /// `EffectManager::OnUpdate`: run the per-type callback and the ANM script,
     /// retire finished effects and rebuild the draw layers.
     pub fn on_update(&mut self, mgr: &AnmManager, ctx: &EffectCtx) {
-        self.update(mgr, ctx);
-    }
-
-    /// Legacy name for `on_update`.
-    pub fn update(&mut self, mgr: &AnmManager, ctx: &EffectCtx) {
         self.layer = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
         self.active_effects = 0;
         for i in 0..MAX_EFFECTS {
@@ -1430,7 +1396,7 @@ mod tests {
         assert!(fx.effects[0].velocity[0].abs() > 0.0, "burst velocity set");
 
         let vx = fx.effects[0].velocity[0];
-        fx.update(&mgr, &ctx());
+        fx.on_update(&mgr, &ctx());
         assert_eq!(fx.active_effects, 2);
         assert!(
             (fx.effects[0].pos[0] - (10.0 + vx)).abs() < 1e-4,
@@ -1456,11 +1422,11 @@ mod tests {
             .expect("normal slot");
         assert!(fx.effects[normal].vm.z_write_disable);
         let ex = fx
-            .spawn_effect_ex(3, [0.0; 3], [1.0; 3], 1, 0xffff_ffff, &ctx(), Some(&mgr))
+            .spawn_effect_with_velocity(3, [0.0; 3], [1.0; 3], 1, 0xffff_ffff, &ctx(), Some(&mgr))
             .expect("ex slot");
         assert!(!fx.effects[ex].vm.z_write_disable);
         let special = fx
-            .spawn_special_effect(25, [0.0; 3], 1, 0xffff_ffff, &ctx(), Some(&mgr))
+            .spawn_reserved_effect(25, [0.0; 3], 1, 0, 0xffff_ffff, &ctx(), Some(&mgr))
             .expect("special slot");
         assert!(fx.effects[special].vm.z_write_disable);
     }
@@ -1496,7 +1462,7 @@ mod tests {
         let mut fx = EffectManager::new();
         fx.reset_for_stage(1);
         let slot = fx
-            .spawn_special_effect(25, [0.0; 3], 1, 0xffff_ffff, &ctx(), Some(&mgr))
+            .spawn_reserved_effect(25, [0.0; 3], 1, 0, 0xffff_ffff, &ctx(), Some(&mgr))
             .expect("special slot");
         assert_eq!(slot, MAX_NORMAL_EFFECTS + 1);
         assert!(fx.effects[slot].in_use);
@@ -1513,7 +1479,7 @@ mod tests {
             .spawn_effect(3, [0.0; 3], 1, 0xffff_ffff, &ctx(), Some(&mgr))
             .expect("slot");
         assert!(fx.effects[slot].vm.finished, "spawn executed ANM_EXIT");
-        fx.update(&mgr, &ctx());
+        fx.on_update(&mgr, &ctx());
         assert!(!fx.effects[slot].in_use, "finished effects leave the pool");
     }
 

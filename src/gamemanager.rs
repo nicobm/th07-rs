@@ -477,15 +477,6 @@ impl GameState {
         }
     }
 
-    /// Legacy name for `add_sub_rank`.
-    pub fn increase_subrank(&mut self, amount: i32) {
-        self.add_sub_rank(amount);
-    }
-
-    /// Legacy name for `sub_sub_rank`.
-    pub fn decrease_subrank(&mut self, amount: i32) {
-        self.sub_sub_rank(amount);
-    }
 
     /// Exact point-item extend thresholds from `ItemManager.cpp:288-314`.
     #[must_use]
@@ -543,11 +534,11 @@ impl GameState {
     pub fn extend_from_points(&mut self) -> bool {
         if self.lives < 8 {
             self.lives += 1;
-            self.increase_subrank(200);
+            self.add_sub_rank(200);
             true
         } else if self.bombs < 8 {
             self.bombs += 1;
-            self.increase_subrank(200);
+            self.add_sub_rank(200);
             true
         } else {
             false
@@ -950,13 +941,13 @@ mod tests {
             rank: 31,
             ..Default::default()
         };
-        st.increase_subrank(250);
+        st.add_sub_rank(250);
         assert_eq!(st.rank, 32);
         assert_eq!(st.subrank, 50);
 
         st.rank = 10;
         st.subrank = 10;
-        st.decrease_subrank(50);
+        st.sub_sub_rank(50);
         assert_eq!(st.rank, 10);
         assert_eq!(st.subrank, 60);
 

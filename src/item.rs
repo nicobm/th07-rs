@@ -18,9 +18,6 @@ pub const POWER_ITEM_BONUS: [i32; 31] = [
     10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 2000,
     3000, 4000, 5000, 6000, 7000, 8000, 9000, 10000, 11000, 12000, 51200,
 ];
-/// Legacy alias for the same table.
-pub const FULL_POWER_SCORE_BONUS: [i32; 31] = POWER_ITEM_BONUS;
-
 /// Exact `g_PowerLevels[9]` thresholds (`item.cpp:22-25`).
 pub const POWER_LEVELS: [i32; 9] = [8, 16, 32, 48, 64, 80, 96, 128, 999];
 
@@ -44,9 +41,6 @@ pub enum ItemType {
     CherrySmall = 8,
     Star = 9,
 }
-
-/// Legacy name.
-pub type ManagedItemType = ItemType;
 
 impl ItemType {
     /// Converts a numeric ID from `ITEM_DROP_TABLE` or ECL into an item type.
@@ -75,9 +69,6 @@ pub enum ItemState {
     MoveRandom = 2,
 }
 
-/// Legacy name.
-pub type ManagedItemState = ItemState;
-
 /// Safe representation of `struct Item` (`item.h`). Position and velocity are
 /// kept as separate components because the platform layer has no D3D vector.
 #[derive(Clone, Copy, Debug)]
@@ -94,9 +85,6 @@ pub struct Item {
     pub timer: i32,
     pub border_auto_collect: bool,
 }
-
-/// Legacy name.
-pub type ManagedItem = Item;
 
 impl Item {
     #[must_use]
@@ -190,9 +178,6 @@ pub struct ItemManager {
     pub next_index: usize,
     pub active_count: usize,
 }
-
-/// Legacy name.
-pub type ItemPool = ItemManager;
 
 impl Default for ItemManager {
     fn default() -> Self {

@@ -313,7 +313,7 @@ fn spawn_effect(
     }
 }
 
-fn spawn_special_effect(
+fn spawn_bomb_special_effect(
     player: &Player,
     state: &GameState,
     mgr: Option<&AnmManager>,
@@ -324,7 +324,15 @@ fn spawn_special_effect(
 ) -> Option<usize> {
     let ctx = effect_ctx(player, state);
     if let Ok(mut fx) = crate::effect::global_effects().lock() {
-        fx.spawn_special_effect(id, [pos[0], pos[1], 0.0], special_idx, color, &ctx, mgr)
+        fx.spawn_reserved_effect(
+            id,
+            [pos[0], pos[1], 0.0],
+            special_idx,
+            0,
+            color,
+            &ctx,
+            mgr,
+        )
     } else {
         None
     }
@@ -416,7 +424,7 @@ fn spawn_bomb_invuln_effect(
             fx.clear_effect(old);
         }
     let pos = player_local(player);
-    let slot = spawn_special_effect(player, state, mgr, 25, pos, 0, 0xffff_ffff);
+    let slot = spawn_bomb_special_effect(player, state, mgr, 25, pos, 0, 0xffff_ffff);
     if let Some(slot) = slot
         && let Ok(mut fx) = crate::effect::global_effects().lock()
             && let Some(effect) = fx.effect_mut(slot) {

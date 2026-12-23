@@ -423,10 +423,11 @@ impl Player {
         };
         let mgr_ref = mgr.or(guard.as_deref());
         let slot = if let Ok(mut fx) = crate::effect::global_effects().lock() {
-            let slot = fx.spawn_special_effect(
+            let slot = fx.spawn_reserved_effect(
                 28,
                 [pos[0], pos[1], 0.0],
                 4,
+                0,
                 0xffff_ffff,
                 &ctx,
                 mgr_ref,
@@ -581,7 +582,7 @@ impl Player {
                 state.bombs_used += 1;
                 state.bombs -= 1;
                 self.is_bombing = true;
-                state.decrease_subrank(200);
+                state.sub_sub_rank(200);
                 let mut bomb = ActiveBombState::start(
                     state.shot_type,
                     self.focused,
@@ -780,7 +781,7 @@ impl Player {
                         self.pending_spawn_items.push(ItemKind::FullPower);
                     }
                 }
-                state.decrease_subrank(1600);
+                state.sub_sub_rank(1600);
             }
         } else {
             let invuln_scale = self.invuln_timer as f32 / 30.0;
@@ -988,10 +989,11 @@ impl Player {
         };
         let guard = global_anm().lock().ok();
         if let Ok(mut fx) = crate::effect::global_effects().lock() {
-            self.focus_effect = fx.spawn_special_effect(
+            self.focus_effect = fx.spawn_reserved_effect(
                 24,
                 [self.x - PLAYFIELD_X, self.y - PLAYFIELD_Y, 0.0],
                 2,
+                0,
                 0xffff_ffff,
                 &ctx,
                 guard.as_deref(),
@@ -1737,7 +1739,7 @@ mod tests {
         };
         let slot = {
             let mut fx = crate::effect::global_effects().lock().expect("effects");
-            fx.spawn_special_effect(25, [0.0, 0.0, 0.0], 3, 0xffff_ffff, &ctx, None)
+            fx.spawn_reserved_effect(25, [0.0, 0.0, 0.0], 3, 0, 0xffff_ffff, &ctx, None)
                 .expect("special effect slot")
         };
         p.effect = Some(slot);

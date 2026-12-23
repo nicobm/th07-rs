@@ -1825,7 +1825,7 @@ impl CombatWorld {
         if player.pending_break_border {
             player.pending_break_border = false;
             let effect_slot = if let Ok(mut fx) = crate::effect::global_effects().lock() {
-                let slot = fx.spawn_special_effect(28, pos, 4, 0xffff_ffff, &ctx, mgr);
+                let slot = fx.spawn_reserved_effect(28, pos, 4, 0, 0xffff_ffff, &ctx, mgr);
                 if let Some(slot) = slot
                     && let Some(effect) = fx.effect_mut(slot) {
                         let vm = &mut effect.vm;
@@ -1864,7 +1864,7 @@ impl CombatWorld {
         if player.pending_death_fx {
             player.pending_death_fx = false;
             if let Ok(mut fx) = crate::effect::global_effects().lock() {
-                fx.spawn_special_effect(12, pos, 3, 0xff4040ff, &ctx, mgr);
+                fx.spawn_reserved_effect(12, pos, 3, 0, 0xff4040ff, &ctx, mgr);
                 fx.spawn_effect(6, pos, 16, 0xffff_ffff, &ctx, mgr);
             }
             if let Ok(snd) = global_sound().lock() {
@@ -3456,7 +3456,7 @@ impl CombatWorld {
         if let Ok(mut fx) = crate::effect::global_effects().lock() {
             fx.spawn_effect(8, [gx, gy, 0.0], count, color, &ctx, mgr);
         }
-        state.increase_subrank(6);
+        state.add_sub_rank(6);
         if let Ok(snd) = global_sound().lock() {
             snd.play_sfx(sfx::GRAZE);
         }
@@ -5778,7 +5778,7 @@ impl CombatWorld {
                     let threshold = e.timer_cb_threshold;
                     if let Ok(mut fx) = crate::effect::global_effects().lock()
                         && let Some(slot) =
-                            fx.spawn_special_effect(25, pos, 1, 0xffff_ffff, &ctx, mgr)
+                            fx.spawn_reserved_effect(25, pos, 1, 0, 0xffff_ffff, &ctx, mgr)
                         {
                             if let Some(effect) = fx.effect_mut(slot) {
                                 effect.vm.interp_start[4] = 0;
@@ -6083,7 +6083,7 @@ impl CombatWorld {
                     let ctx = Self::effect_ctx(player_x, player_y, state);
                     let pos = [e.x - PLAYFIELD_X, e.y - PLAYFIELD_Y, e.z];
                     if let Ok(mut fx) = crate::effect::global_effects().lock() {
-                        fx.spawn_effect_ex(id, pos, custom, count, color, &ctx, mgr);
+                        fx.spawn_effect_with_velocity(id, pos, custom, count, color, &ctx, mgr);
                     }
                 }
                 138 => {
@@ -6408,7 +6408,7 @@ impl CombatWorld {
         if !msg_wait {
             let timer_limit = (2400 - state.lives.max(0) * 240).max(1);
             if self.timeline_time > 0 && self.timeline_time % timer_limit == 0 {
-                state.increase_subrank(100);
+                state.add_sub_rank(100);
             }
         }
 
@@ -7438,7 +7438,7 @@ impl CombatWorld {
                 item.x += item.vx * item_framerate_mul;
                 item.y += item.vy * item_framerate_mul;
                 if item.y >= PLAYFIELD_Y + PLAYFIELD_H + 16.0 {
-                    state.decrease_subrank(3);
+                    state.sub_sub_rank(3);
                     pool[idx].active = false;
                     idx += 1;
                     continue;
@@ -7501,7 +7501,7 @@ impl CombatWorld {
                                 self.push_popup1(item.x, item.y, 10, 0xffff_ffff);
                             }
                         }
-                        state.increase_subrank(1);
+                        state.add_sub_rank(1);
                     }
                     ItemKind::Point => {
                         // `ItemManager.cpp:276-283`: subrank uses the fixed
@@ -7511,7 +7511,7 @@ impl CombatWorld {
                         } else {
                             3
                         };
-                        state.increase_subrank(subrank_gain);
+                        state.add_sub_rank(subrank_gain);
                         let pts = crate::item::point_item_score(
                             item.y,
                             poc_y,
@@ -7562,7 +7562,7 @@ impl CombatWorld {
                         if state.bombs < 8 {
                             state.bombs += 1;
                         }
-                        state.increase_subrank(5);
+                        state.add_sub_rank(5);
                     }
                     ItemKind::Life => {
                         if state.extend_from_points()
@@ -13180,7 +13180,7 @@ mod tests {
         let ctx = crate::effect::EffectCtx::default();
         let slot = {
             let mut fx = crate::effect::global_effects().lock().expect("effects");
-            fx.spawn_special_effect(25, [0.0, 0.0, 0.0], 7, 0xffff_ffff, &ctx, None)
+            fx.spawn_reserved_effect(25, [0.0, 0.0, 0.0], 7, 0, 0xffff_ffff, &ctx, None)
                 .expect("special effect slot")
         };
         let old_effect = crate::effect::global_effects()
