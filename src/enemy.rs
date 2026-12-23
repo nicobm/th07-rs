@@ -82,34 +82,10 @@ pub struct EclCallFrame {
     pub is_periodic_sub: bool,
 }
 
-/// `BulletCommand` from `BulletManager.hpp`: a per-bullet movement command
-/// added by `ECL_INIT_BULLET_CMD` (79).
-#[derive(Clone, Copy, Debug, Default)]
-pub struct BulletCommand {
-    pub speed: f32,
-    pub angle: f32,
-    pub duration: i32,
-    pub loop_count: i32,
-    pub kind: u32,
-    pub flag: i32,
-}
-
-/// `BulletCommandState`: runtime state for one of the five command slots.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct BulletCmdState {
-    pub timer: i32,
-    pub speed: f32,
-    pub angle: f32,
-    pub vec: [f32; 2],
-    pub duration: i32,
-    pub max_times: i32,
-    pub min_times: i32,
-}
-
-/// `Bullet::state` spawning phases from `BulletManager.cpp`.
 use crate::bullet::{
-    BULLET_SPRITE_OFFSET_16PX, BulletSpawnState, bullet_despawn_duration, bullet_script_ids,
-    bullet_spawn_duration, bullet_type_layout,
+    BULLET_SPRITE_OFFSET_16PX, BulletCmdState, BulletCommand, BulletProps, BulletSpawnState,
+    EnemyBullet, bullet_despawn_duration, bullet_script_ids, bullet_spawn_duration,
+    bullet_type_layout,
 };
 use crate::screeneffect::{ScreenEffect, ScreenEffectType};
 
@@ -134,61 +110,6 @@ fn is_point_in_rotated_rect(
     let max_x = center[0] + size[0] * 0.5;
     let max_y = center[1] + size[1] * 0.5;
     !(px > max_x || px < min_x || py > max_y || py < min_y)
-}
-
-#[derive(Clone, Debug)]
-pub struct EnemyBullet {
-    pub x: f32,
-    pub y: f32,
-    pub vx: f32,
-    pub vy: f32,
-    pub angle: f32,
-    /// `Bullet::speed` (kept in sync by the command handlers).
-    pub speed: f32,
-    pub radius: f32,
-    /// `Bullet` template index (`0..=10`), `etama.anm` entry (`0` or `1`), and color offset.
-    pub bullet_type: i32,
-    pub anm_entry: usize,
-    pub sprite_offset: i32,
-    pub sprite_id: i32,
-    /// Saved `baseSpriteIdx` used by `ExInsYoumuSetGameSpeed` / `RestoreGameSpeed`.
-    pub base_sprite_id: i32,
-    pub color: u32,
-    pub grazed: bool,
-    pub active: bool,
-    /// `Bullet::commands` copied from `enemy->bulletProps.commands`.
-    pub commands: [BulletCommand; 6],
-    pub cmd_states: [BulletCmdState; 5],
-    pub cur_cmd: usize,
-    /// `Bullet::soundIdx` (copied from `bulletProps.soundOverride`).
-    pub sound_idx: i32,
-    /// `Bullet::exFlags` — currently active command bits.
-    pub ex_flags: u32,
-    /// `Bullet::moreFlags` — the pattern's `flags` argument.
-    pub more_flags: u32,
-    /// `Bullet::timer2`: collision/graze age gate (`CheckGraze` requires >= 16).
-    pub timer2: i32,
-    /// `Bullet::spawnDelay`: frames the bullet stays inert and uncollidable.
-    pub spawn_delay: i32,
-    /// `Bullet::state` spawning animation phase (`flags & 2 / 4 / 8`).
-    pub spawn_state: BulletSpawnState,
-    pub spawn_timer: i32,
-    /// `Bullet::sprites.spriteBullet`: normal bullet ANM VM state (script
-    /// executed once at spawn, providing `autoRotate`, additive blend and
-    /// sprite selection like the original template copy).
-    pub vm: AnmVm,
-    /// Active fast/normal/slow spawn-effect VM (`spriteSpawnEffect*`) while
-    /// `spawn_state` is spawning.
-    pub spawn_vm: Option<AnmVm>,
-    /// `Bullet::sprites.spriteSpawnEffectDonut`: copied from the template at
-    /// spawn and played when the bullet enters `BULLET_DESPAWN`.
-    pub despawn_vm: Option<AnmVm>,
-    /// `Bullet::state2`: per-bullet gate reused by the EX instructions
-    /// (Alice's curve bullets, Youmu's redirects, and the laser reflections).
-    pub state2: i32,
-    /// `Bullet::outOfBoundsTime`: frames spent outside `IsInBounds`; bouncing
-    /// bullets (`exFlags & 0xdc0`) survive up to 128 frames.
-    pub out_of_bounds_time: i32,
 }
 
 /// `g_GlobalEclVars`: the four int and four float variables every enemy in a
@@ -589,60 +510,6 @@ pub enum LaserOp {
         start: f32,
         end: f32,
     },
-}
-
-/// Evaluated `EnemyBulletShooter` (`bulletProps` in the original): the
-/// parameters of the last bullet pattern, kept on the enemy so that
-/// `ECL_SET_SHOOT_INTERVAL` can re-fire it every N frames.
-#[derive(Clone, Copy, Debug)]
-pub struct BulletProps {
-    pub bullet_type: i32,
-    pub anm_entry: usize,
-    pub sprite_offset: i32,
-    pub sprite_id: i32,
-    pub radius: f32,
-    pub color: u32,
-    pub count1: i32,
-    pub count2: i32,
-    pub speed1: f32,
-    pub speed2: f32,
-    pub angle1: f32,
-    pub angle2: f32,
-    pub aim_mode: i16,
-    /// `EnemyBulletShooter::flags` — gating for the per-bullet commands.
-    pub flags: u32,
-    /// `EnemyBulletShooter::soundIdx` / `soundOverride`
-    /// (`ECL_SET_BULLET_SOUND`, 81).
-    pub sound_idx: i32,
-    pub sound_override: i32,
-    /// `EnemyBulletShooter::commands`, filled by `ECL_INIT_BULLET_CMD` (79).
-    pub commands: [BulletCommand; 6],
-}
-
-impl Default for BulletProps {
-    fn default() -> Self {
-        Self {
-            bullet_type: 0,
-            anm_entry: 0,
-            sprite_offset: 0,
-            sprite_id: 0,
-            radius: 0.0,
-            color: 0,
-            count1: 0,
-            count2: 0,
-            speed1: 0.0,
-            speed2: 0.0,
-            angle1: 0.0,
-            angle2: 0.0,
-            aim_mode: 0,
-            flags: 0,
-            sound_idx: 0,
-            // `EnemyBulletShooter::EnemyBulletShooter()` sets only
-            // `soundOverride = -1` after zeroing the struct.
-            sound_override: -1,
-            commands: [BulletCommand::default(); 6],
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
