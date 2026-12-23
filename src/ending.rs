@@ -295,9 +295,18 @@ pub struct EndingScreen {
     pub frame: i32,
     pub phase: u8, // 0 = epilogue (.end script), 1 = staff roll
     pub finished: bool,
+    /// Set when the shot's ending was already seen; holding skip runs the
+    /// script up to five times per frame.
+    pub can_skip: bool,
     commands: Vec<EndCommand>,
     pc: usize,
     wait_timer: i32,
+    wait_min_frames: i32,
+    line_timer: i32,
+    line_min_frames: i32,
+    line_delay: i32,
+    line_delay_fast: i32,
+    line: i32,
     bg_name: String,
     bg_y: f32,
     bg_scroll_speed: f32,
@@ -323,9 +332,16 @@ impl EndingScreen {
             frame: 0,
             phase: 0,
             finished: false,
+            can_skip: false,
             commands: Vec::new(),
             pc: 0,
             wait_timer: 0,
+            wait_min_frames: 0,
+            line_timer: 0,
+            line_min_frames: 0,
+            line_delay: DEFAULT_LINE_DELAY,
+            line_delay_fast: 0,
+            line: 0,
             bg_name: "end00.jpg".to_owned(),
             bg_y: 0.0,
             bg_scroll_speed: 0.0,
@@ -349,7 +365,14 @@ impl EndingScreen {
         self.phase = 0;
         self.finished = false;
         self.pc = 0;
+        self.can_skip = false;
         self.wait_timer = 0;
+        self.wait_min_frames = 0;
+        self.line_timer = 0;
+        self.line_min_frames = 0;
+        self.line_delay = DEFAULT_LINE_DELAY;
+        self.line_delay_fast = 0;
+        self.line = 0;
         self.bg_y = 0.0;
         self.bg_scroll_speed = 0.0;
         self.text_color = 0xffff_ffff;
@@ -440,30 +463,39 @@ impl EndingScreen {
                     };
                 }
                 EndCommand::SetTextColor(col) => {
-                    self.text_color = 0xff00_0000 | (col & 0x00ff_ffff);
+                    self.text_color = col;
                 }
                 EndCommand::Fade { kind, frames } => {
                     self.fade_kind = kind;
                     self.fade_elapsed = 0;
-                    self.fade_duration = frames.max(1);
+                    self.fade_duration = frames;
                 }
                 EndCommand::End => {
                     self.finished = true;
                     return;
                 }
-                EndCommand::Wait { frames, .. } => {
-                    self.wait_timer = frames.max(30);
-                    self.clear_lines_after_wait = false;
+                EndCommand::Wait { frames, min_wait } => {
+                    // `@w`: sets lineTimer/lineMinFrames and yields to done.
+                    self.line_timer = frames;
+                    self.line_min_frames = min_wait;
                     return;
                 }
-                EndCommand::WaitAndReset { frames, .. } => {
-                    self.wait_timer = frames.max(30);
+                EndCommand::WaitAndReset { frames, min_wait } => {
+                    // `@r`: sets waitTimer/waitMinFrames and yields.
+                    self.wait_timer = frames;
+                    self.wait_min_frames = min_wait;
                     self.clear_lines_after_wait = true;
                     return;
                 }
                 EndCommand::ResetSprites => {
+                    self.line = 0;
                     self.lines.clear();
                     self.line_dims.clear();
+                }
+                EndCommand::SetTextDelays { line2, top_line } => {
+                    // `@s`: lineDelay = ReadInt(); lineDelayFast = ReadInt().
+                    self.line_delay = line2;
+                    self.line_delay_fast = top_line;
                 }
                 EndCommand::Text(line) => {
                     if self.lines.len() >= 3 {
@@ -473,14 +505,21 @@ impl EndingScreen {
                     let slot = self.lines.len();
                     self.lines.push(line.clone());
                     self.upload_line(slot, &line);
+                    self.line += 1;
+                    let delay = if self.line_delay_fast != 0 {
+                        self.line_delay_fast
+                    } else {
+                        self.line_delay
+                    };
+                    self.line_timer = delay;
+                    self.line_min_frames = delay;
+                    return;
                 }
                 EndCommand::ChainFile(_) => {
                     self.enter_staff_roll();
                     return;
                 }
-                EndCommand::SpawnAnm { .. }
-                | EndCommand::SetTextDelays { .. }
-                | EndCommand::Unknown { .. } => {}
+                EndCommand::SpawnAnm { .. } | EndCommand::Unknown { .. } => {}
             }
         }
         self.enter_staff_roll();
@@ -506,38 +545,73 @@ impl EndingScreen {
         let pressed = |b: u16| (input & b) != 0 && (prev_input & b) == 0;
         let advance = pressed(button::TH_BUTTON_SHOOT) || pressed(button::TH_BUTTON_ENTER);
         let cancel = pressed(button::TH_BUTTON_MENU);
+        let skip_held = self.can_skip && (input & button::TH_BUTTON_SKIP) != 0;
 
         if cancel {
             self.finished = true;
             return;
         }
         if self.phase == 0 {
-            self.bg_y += self.bg_scroll_speed;
-            if self.commands.is_empty() {
-                if advance || self.frame > 300 {
-                    self.enter_staff_roll();
+            // `Ending::RunScript`: waitTimer has priority over lineTimer.
+            if self.wait_timer > 0 {
+                self.wait_timer -= 1;
+                if self.wait_min_frames != 0 {
+                    self.wait_min_frames -= 1;
+                } else if advance || skip_held {
+                    self.wait_timer = 0;
                 }
-            } else if advance {
-                self.wait_timer = 0;
+                if self.wait_timer > 0 {
+                    self.finish_script_frame();
+                    return;
+                }
                 if self.clear_lines_after_wait {
                     self.lines.clear();
                     self.line_dims.clear();
                     self.clear_lines_after_wait = false;
                 }
+                self.line = 0;
+            }
+            if self.line_timer > 0 {
+                self.line_timer -= 1;
+                if self.line_min_frames != 0 {
+                    self.line_min_frames -= 1;
+                } else if advance || skip_held {
+                    self.line_timer = 0;
+                }
+                self.finish_script_frame();
+                return;
+            }
+            if self.commands.is_empty() {
+                if advance || self.frame > 300 {
+                    self.enter_staff_roll();
+                }
+                self.finish_script_frame();
+                return;
+            }
+            // `OnUpdate` repeats RunScript up to 5 times while skipping.
+            let mut iterations = 0;
+            loop {
                 self.step_script();
-            } else if self.wait_timer > 0 {
-                self.wait_timer -= 1;
-                if self.wait_timer == 0 {
-                    if self.clear_lines_after_wait {
-                        self.lines.clear();
-                        self.line_dims.clear();
-                        self.clear_lines_after_wait = false;
-                    }
-                    self.step_script();
+                iterations += 1;
+                if !(skip_held && iterations < 5) {
+                    break;
+                }
+                if self.phase != 0 || self.wait_timer > 0 || self.line_timer > 0 {
+                    break;
                 }
             }
+            self.finish_script_frame();
         } else if self.phase == 1 && (advance || self.frame > 720) {
             self.finished = true;
+        }
+    }
+
+    fn finish_script_frame(&mut self) {
+        // `done:` in `Ending::RunScript`: tick timer and scroll the background.
+        self.bg_y -= self.bg_scroll_speed;
+        if self.bg_y <= 0.0 {
+            self.bg_y = 0.0;
+            self.bg_scroll_speed = 0.0;
         }
     }
 
@@ -823,5 +897,39 @@ mod tests {
         let mut cursor = 0;
         assert_eq!(super::read_ending_int(data, &mut cursor), -123);
         assert_eq!(cursor, 8);
+    }
+
+    #[test]
+    fn ending_screen_directives_follow_run_script_timers() {
+        let mut screen = super::EndingScreen::new();
+        screen.commands = vec![
+            EndCommand::SetTextDelays {
+                line2: 5,
+                top_line: 3,
+            },
+            EndCommand::SetTextColor(0xff11_2233),
+            EndCommand::Wait {
+                frames: 4,
+                min_wait: 2,
+            },
+        ];
+        screen.update(0, 0);
+        assert_eq!(screen.line_delay, 5);
+        assert_eq!(screen.line_delay_fast, 3);
+        assert_eq!(screen.text_color, 0xff11_2233);
+        assert_eq!(screen.line_timer, 4);
+        assert_eq!(screen.line_min_frames, 2);
+
+        // lineMinFrames counts down before an advance press may skip.
+        screen.update(0, 0);
+        assert_eq!(screen.line_timer, 3);
+        assert_eq!(screen.line_min_frames, 1);
+        screen.update(0, 0);
+        assert_eq!(screen.line_timer, 2);
+        assert_eq!(screen.line_min_frames, 0);
+        screen.update(crate::core::button::TH_BUTTON_SHOOT, 0);
+        assert_eq!(screen.line_timer, 0);
+        screen.update(0, 0);
+        assert_eq!(screen.phase, 1, "script with no more commands starts staff roll");
     }
 }
