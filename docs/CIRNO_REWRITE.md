@@ -1,16 +1,22 @@
 # Cirno-Labs rewrite plan
 
-This branch (`rewrite/cirno-labs`) replaces the port's C++ reference with the
-clean-room matching decompilation
+This branch (`rewrite/cirno-labs`) aligns the port with the clean-room
+matching decompilation
 [`Cirno-Labs/th07`](https://github.com/Cirno-Labs/th07), pinned at commit
-`a67fa3569ed179490c3385fe02b05deedaf83d7a`.
+`a67fa3569ed179490c3385fe02b05deedaf83d7a`, while cross-checking behavior
+against [`some100/th07`](https://github.com/some100/th07) and
+[`N0zoM1z0/th07`](https://github.com/N0zoM1z0/th07).
 
 ## Policy
 
-- Sole C++ reference: `Cirno-Labs/th07` (GPL-3.0-only). Do not use other
-  Touhou decompilations or ports as reference while rewriting.
+- Primary C++ reference for layout, names and ordering: `Cirno-Labs/th07`
+  (GPL-3.0-only, pinned `a67fa3569ed179490c3385fe02b05deedaf83d7a`).
+- Secondary references allowed for behavior/parity cross-checking:
+  `some100/th07` (CC0-1.0) and `N0zoM1z0/th07` (MIT, © 2026 N0zoM1z0).
 - Repository license: GPL-3.0-only (standard GPLv3 text in `LICENSE`, matching
   Cirno-Labs/th07), copyright © 2026 Nicolás (nicobm) and th07-rs contributors.
+  GPL-3.0-only is compatible with CC0-1.0 and MIT; retain applicable notices in
+  `THIRD_PARTY_NOTICES.md`.
 - Preserve the pure-Rust architecture: `#![forbid(unsafe_code)]`,
   `#![deny(clippy::unwrap_used, clippy::panic)]`, Rust 2024, Linux-only
   Wayland/winit + Vulkan/GL, pure-Rust `oxisound` audio and no non-Rust

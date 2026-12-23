@@ -13,15 +13,23 @@
 
 ## Source of truth
 
-- C++ reference: `Cirno-Labs/th07` (`https://github.com/Cirno-Labs/th07`), the
-  matching C++ decompilation of Touhou 07 v1.00b (GPL-3.0-only, pinned commit
-  `a67fa3569ed179490c3385fe02b05deedaf83d7a`). Do not use other Touhou
-  decompilations or ports as reference.
+- Primary C++ reference (layout, names and ordering): `Cirno-Labs/th07`
+  (`https://github.com/Cirno-Labs/th07`), the matching C++ decompilation of
+  Touhou 07 v1.00b (GPL-3.0-only, pinned commit
+  `a67fa3569ed179490c3385fe02b05deedaf83d7a`).
+- Secondary references allowed for behavior/parity cross-checking:
+  - `some100/th07` (`https://github.com/some100/th07`, CC0-1.0)
+  - `N0zoM1z0/th07` (`https://github.com/N0zoM1z0/th07`, MIT, © 2026 N0zoM1z0)
+- The repository remains GPL-3.0-only: it is compatible with both CC0-1.0 and
+  MIT, and Cirno-Labs-derived code requires GPL-3.0-only. Keep the notices in
+  `THIRD_PARTY_NOTICES.md` when incorporating work from any reference.
 - This repository is a pure-Rust port of Touhou 07 (`東方妖々夢　～ Perfect Cherry Blossom.`).
   Preserve `#![forbid(unsafe_code)]`, `#![deny(clippy::unwrap_used, clippy::panic)]`,
   and the existing Wayland/Vulkan/GL + pure-Rust audio architecture.
-- Compare behavior directly against the C++ reference. Do not invent or “improve”
-  game behavior. Match existing architecture, naming and local style.
+- Compare behavior directly against the references; prefer Cirno-Labs for
+  module/function names and use the secondary references to resolve behavior
+  differences. Do not invent or “improve” game behavior. Match existing
+  architecture, naming and local style.
 - Add or update tests for pure logic, formats, replay, ECL, RNG, collisions and edge cases.
 - Avoid long visual-debug loops: locate concrete differences with the C++ source, logs
   and unit tests first. Use screenshots only to verify rendering/UI when necessary.
