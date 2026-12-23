@@ -83,9 +83,15 @@ recording was also aligned with the reference layout: an initial empty frame,
 one empty frame at each stage end, a second empty frame added on save, the
 stage-ending score stored in `ReplayStage::score`, stage-2..6 playback
 restoring the previous stage's score, and one-frame-delayed live gameplay
-input matching `g_PlayButtons`/`RecordOnUpdate` ordering. Full-route live
-playback of the external corpus still exposes gameplay/RNG-order divergence
-and remains a future verification target beyond the 20-scenario live harness.
+input matching `g_PlayButtons`/`RecordOnUpdate` ordering.
+
+For first-divergence analysis, `TH07_TRACE_REPLAY=1` emits a per-frame
+`[trace]` line with input, score, lives, bombs, power, graze, cherries,
+player state/position, entity counts, global/combat RNG state and boss HP;
+player killbox hits and enemy-bullet hits are logged as `[hit]` and
+`[bullet-hit]`. Full-route live playback of the external corpus still exposes
+gameplay/RNG-order divergence and remains a future verification target beyond
+the 20-scenario live harness.
 
 ## Cutover checklist
 

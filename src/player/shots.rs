@@ -1175,6 +1175,12 @@ impl Player {
         if self.player_state != PlayerState::Alive {
             return 1;
         }
+        if std::env::var_os("TH07_TRACE_REPLAY").is_some() {
+            eprintln!(
+                "[hit] killbox center=({:.2},{:.2}) size=({:.2},{:.2}) player=({:.2},{:.2}) half=({:.2},{:.2})",
+                center[0], center[1], size[0], size[1], self.x, self.y, half[0], half[1]
+            );
+        }
         reroll_rng(rng);
         self.die();
         1

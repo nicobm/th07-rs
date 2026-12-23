@@ -6914,6 +6914,25 @@ impl CombatWorld {
                         [b.x, b.y],
                         bullet_size,
                     );
+                    if res == 1 && std::env::var_os("TH07_TRACE_REPLAY").is_some() {
+                        eprintln!(
+                            "[bullet-hit] type={} color={} pos=({:.2},{:.2}) vel=({:.3},{:.3}) angle={:.3} speed={:.3} radius={:.2} timer2={} flags={:#x} more={:#x} spawn={:?} delay={}",
+                            b.bullet_type,
+                            b.color,
+                            b.x,
+                            b.y,
+                            b.vx,
+                            b.vy,
+                            b.angle,
+                            b.speed,
+                            b.radius,
+                            b.timer2,
+                            b.ex_flags,
+                            b.more_flags,
+                            b.spawn_state,
+                            b.spawn_delay
+                        );
+                    }
                     if res != 0 && (res != 2 || b.more_flags & 0x1000 == 0) {
                         remove = true;
                         if res == 2 {

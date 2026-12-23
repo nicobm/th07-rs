@@ -1463,6 +1463,7 @@ pub fn run_game_loop() -> Result<(), String> {
     // counts, which is the quickest way to tell a deadlock (frame stops
     // advancing) from a slow frame (frame advances, fps collapses).
     let trace = std::env::var_os("TH07_TRACE_FRAMES").is_some();
+    let trace_replay = std::env::var_os("TH07_TRACE_REPLAY").is_some();
     let skip_frame_sleep = std::env::var_os("TH07_FAST_FRAMES").is_some();
 
     let frame_dur = Duration::from_nanos(16_666_667);
@@ -1479,6 +1480,71 @@ pub fn run_game_loop() -> Result<(), String> {
         );
         let input = crate::platform::raw_input_bits() | pad_bits;
         supervisor.tick(input);
+
+        if trace_replay {
+            let (enemies, bullets, lasers, items, shots) = supervisor
+                .combat
+                .as_ref()
+                .map(|c| {
+                    (
+                        c.enemies.iter().filter(|e| e.active).count(),
+                        c.bullets.iter().filter(|b| b.active).count(),
+                        c.lasers.len(),
+                        c.items.iter().filter(|i| i.active).count(),
+                        supervisor.player.bullets.len(),
+                    )
+                })
+                .unwrap_or((0, 0, 0, 0, 0));
+            let boss = supervisor
+                .combat
+                .as_ref()
+                .and_then(|c| c.active_boss())
+                .map(|b| format!("{}:{}:{}:{:.1}:{:.1}", b.boss_id, b.hp, b.max_hp, b.x, b.y))
+                .unwrap_or_else(|| "-".to_owned());
+            let rng = crate::core::global::get_rng();
+            let (combat_seed, combat_gen) = supervisor
+                .combat
+                .as_ref()
+                .map_or((0, 0), |c| (c.rng.get_seed(), c.rng.get_generated()));
+            eprintln!(
+                "[trace] frame={} state={:?} stage={} sframe={} raw={:#06x} applied={:#06x} score={} lives={} bombs={} power={} graze={} items={} cherry={} cmax={} cplus={} rank={} sub={} px={:.2} py={:.2} pstate={:?} bstate={:?} invuln={} bomb_t={} deathbomb={} bombing={} enemies={} bullets={} lasers={} items_active={} shots={} rng={}:{} crng={}:{} boss={}",
+                supervisor.frame,
+                supervisor.state,
+                supervisor.game.stage,
+                supervisor.game.stage_frame,
+                input,
+                supervisor.prev_game_input,
+                supervisor.game.score,
+                supervisor.game.lives,
+                supervisor.game.bombs,
+                supervisor.game.power,
+                supervisor.game.graze,
+                supervisor.game.point_items,
+                supervisor.game.cherry,
+                supervisor.game.cherry_max,
+                supervisor.game.cherry_plus,
+                supervisor.game.rank,
+                supervisor.game.subrank,
+                supervisor.player.x,
+                supervisor.player.y,
+                supervisor.player.player_state,
+                supervisor.player.border_state,
+                supervisor.player.invuln_timer,
+                supervisor.player.bomb_timer,
+                supervisor.player.deathbomb_timer,
+                supervisor.player.is_bombing,
+                enemies,
+                bullets,
+                lasers,
+                items,
+                shots,
+                rng.get_seed(),
+                rng.get_generated(),
+                combat_seed,
+                combat_gen,
+                boss
+            );
+        }
 
         if trace && supervisor.frame % 60 == 0 {
             let (enemies, bullets, items) = supervisor
