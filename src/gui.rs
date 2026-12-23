@@ -201,8 +201,8 @@ impl GuiHud {
         }
     }
 
-    /// `Gui::ShowBonusScore` (`Gui.cpp:76-83`).
-    pub fn show_bonus_score(&mut self, score: i32) {
+    /// `Gui::ShowBonusPopup` (`gui.cpp`).
+    pub fn show_bonus_popup(&mut self, score: i32) {
         self.bonus_score = GuiFormattedText {
             pos: [416.0, 48.0],
             fmt_arg: score,
@@ -211,8 +211,8 @@ impl GuiHud {
         };
     }
 
-    /// `Gui::ShowStatusPopup` (`Gui.cpp:86-93`).
-    pub fn show_status_popup(&mut self, fmt_arg: i32, popup_type: i32) {
+    /// `Gui::ShowFullPowerPopup` (`gui.cpp`).
+    pub fn show_full_power_popup(&mut self, fmt_arg: i32, popup_type: i32) {
         self.status_popup = GuiFormattedText {
             pos: [416.0, 168.0],
             fmt_arg,
@@ -221,8 +221,8 @@ impl GuiHud {
         };
     }
 
-    /// `Gui::ShowSpellcardBonus` (`Gui.cpp:96-103`).
-    pub fn show_spellcard_bonus(&mut self, fmt_arg: i32) {
+    /// `Gui::ShowSpellCardBonus` (`gui.cpp`).
+    pub fn show_spell_card_bonus(&mut self, fmt_arg: i32) {
         self.spell_card_bonus = GuiFormattedText {
             pos: [224.0, 16.0],
             fmt_arg,
@@ -248,7 +248,7 @@ impl GuiHud {
     }
 
     /// Selects the character face and stage-face ANM files used by
-    /// `ShowBombNamePortrait` / `ShowSpellcard`.
+    /// `ShowBombName` / `ShowSpellCardName`.
     pub fn configure_stage(&mut self, shot_type: crate::gamemanager::ShotType, stage: i32) {
         use crate::gamemanager::ShotType;
         self.face_anm = match shot_type {
@@ -281,8 +281,8 @@ impl GuiHud {
         }
     }
 
-    /// `Gui::ShowBombNamePortrait` (`Gui.cpp:341-362`).
-    pub fn show_bomb_name_portrait(
+    /// `Gui::ShowBombName` (`gui.cpp`).
+    pub fn show_bomb_name(
         &mut self,
         sprite: i32,
         name: &str,
@@ -317,8 +317,8 @@ impl GuiHud {
         }
     }
 
-    /// `Gui::ShowSpellcard` (`Gui.cpp:365-413`).
-    pub fn show_spellcard(&mut self, sprite: i32, name: &str, anm: Option<&AnmManager>) {
+    /// `Gui::ShowSpellCardName` (`gui.cpp`).
+    pub fn show_spell_card_name(&mut self, sprite: i32, name: &str, anm: Option<&AnmManager>) {
         let face = self.face_anm.clone();
         let enemy_face = self.enemy_face_anm.clone();
         if sprite >= 0 {
@@ -363,14 +363,14 @@ impl GuiHud {
         }
     }
 
-    /// `Gui::EndPlayerSpellcard` (`Gui.cpp:46-50`).
-    pub fn end_player_spellcard(&mut self) {
+    /// `Gui::EndBombName` (`gui.cpp`).
+    pub fn end_bomb_name(&mut self) {
         self.bomb_spellcard_name.pending_interrupt = 1;
         self.bomb_spellcard_name_bg.pending_interrupt = 2;
     }
 
-    /// `Gui::EndEnemySpellcard` (`Gui.cpp:53-58`).
-    pub fn end_enemy_spellcard(&mut self) {
+    /// `Gui::EndSpellCardName` (`gui.cpp`).
+    pub fn end_spell_card_name(&mut self) {
         self.enemy_spellcard_name.pending_interrupt = 1;
         self.enemy_spellcard_name_bg.pending_interrupt = 2;
         self.spellcard_bonus_indicator.pending_interrupt = 2;
@@ -1422,7 +1422,7 @@ pub fn draw_hud(
 }
 
 /// Rasterizes and caches UTF-8 spellcard names for the two Gui banner VMs
-/// (`ShowBombNamePortrait` / `ShowSpellcard`). Must run before the
+/// (`ShowBombName` / `ShowSpellCardName`). Must run before the
 /// `global_anm()` lock in `draw_hud`.
 fn prepare_banner_text(slot: usize, text: &str) -> Option<(u32, u32)> {
     use std::sync::{Mutex, OnceLock};
@@ -1600,12 +1600,12 @@ mod tests {
     fn gui_formatted_text_slides_in_and_expires_like_gui_cpp() {
         let mut hud = GuiHud::new();
         let mut state = crate::gamemanager::GameState::default();
-        hud.show_bonus_score(123_400);
+        hud.show_bonus_popup(123_400);
         assert_eq!(hud.bonus_score.pos, [416.0, 48.0]);
         assert_eq!(hud.bonus_score.display_arg, 1);
-        hud.show_status_popup(0, 2);
+        hud.show_full_power_popup(0, 2);
         assert_eq!(hud.status_popup.pos, [416.0, 168.0]);
-        hud.show_spellcard_bonus(2_000_000);
+        hud.show_spell_card_bonus(2_000_000);
         assert_eq!(hud.spell_card_bonus.display_arg, 1);
 
         hud.advance(&mut state, false, 0.0, 2, false, false);
@@ -1707,25 +1707,25 @@ mod tests {
         assert_eq!(hud.enemy_spellcard_name.anm_key, "text.anm");
         assert_eq!(hud.enemy_spellcard_name.script_id, 5);
 
-        hud.show_bomb_name_portrait(3, "Test Bomb", None);
+        hud.show_bomb_name(3, "Test Bomb", None);
         assert_eq!(hud.bomb_spellcard_name.anm_key, "text.anm");
         assert_eq!(hud.bomb_spellcard_name.script_id, 4);
         assert!(hud.bomb_spellcard_name.visible);
         assert_eq!(hud.bomb_spellcard_name_text, "Test Bomb");
         assert!((hud.bomb_name_bar_length - (9.0 * 15.0 / 2.0 + 16.0)).abs() < 1e-4);
         assert_eq!(hud.bomb_spellcard_name_bg.pending_interrupt, 1);
-        hud.end_player_spellcard();
+        hud.end_bomb_name();
         assert_eq!(hud.bomb_spellcard_name.pending_interrupt, 1);
         assert_eq!(hud.bomb_spellcard_name_bg.pending_interrupt, 2);
 
-        hud.show_spellcard(2, "Test Card", None);
+        hud.show_spell_card_name(2, "Test Card", None);
         assert_eq!(hud.enemy_spellcard_portrait.script_id, 3);
         assert_eq!(hud.enemy_spellcard_decor_up.script_id, 5);
         assert_eq!(hud.enemy_spellcard_decor_down.script_id, 7);
         assert_eq!(hud.enemy_spellcard_name_text, "Test Card");
         assert_eq!(hud.enemy_spellcard_name_bg.pending_interrupt, 1);
         assert_eq!(hud.spellcard_bonus_indicator.pending_interrupt, 1);
-        hud.end_enemy_spellcard();
+        hud.end_spell_card_name();
         assert_eq!(hud.enemy_spellcard_name.pending_interrupt, 1);
         assert_eq!(hud.enemy_spellcard_name_bg.pending_interrupt, 2);
         assert_eq!(hud.spellcard_bonus_indicator.pending_interrupt, 2);

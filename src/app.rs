@@ -782,11 +782,11 @@ impl Supervisor {
                     if let Some((sprite, name)) = self.player.pending_bomb_banner.take() {
                         let guard = crate::spriteengine::global_anm().lock().ok();
                         self.gui
-                            .show_bomb_name_portrait(sprite, &name, guard.as_deref());
+                            .show_bomb_name(sprite, &name, guard.as_deref());
                     }
                     if self.player.pending_end_bomb_banner {
                         self.player.pending_end_bomb_banner = false;
-                        self.gui.end_player_spellcard();
+                        self.gui.end_bomb_name();
                     }
                     self.prev_game_input = game_input;
                     self.gui.update_ui_fade(
@@ -897,10 +897,10 @@ impl Supervisor {
                             );
                         }
                         let guard = crate::spriteengine::global_anm().lock().ok();
-                        self.gui.show_spellcard(portrait, &name, guard.as_deref());
+                        self.gui.show_spell_card_name(portrait, &name, guard.as_deref());
                     }
                     if pending_end_spellcard_banner {
-                        self.gui.end_enemy_spellcard();
+                        self.gui.end_spell_card_name();
                     }
                     if !self.replay.is_playing() {
                         let shot_idx = self.game.shot_type as usize;
@@ -925,21 +925,21 @@ impl Supervisor {
                             .set_boss_marker(idx, marker_x, 472.0, damage_tint);
                     }
                     if let Some((arg, popup_type)) = self.game.pending_status_popup.take() {
-                        self.gui.show_status_popup(arg, popup_type);
+                        self.gui.show_full_power_popup(arg, popup_type);
                     }
                     if let Some(score) = self
                         .combat
                         .as_mut()
                         .and_then(|c| c.pending_gui_bonus_score.take())
                     {
-                        self.gui.show_bonus_score(score);
+                        self.gui.show_bonus_popup(score);
                     }
                     if let Some(score) = self
                         .combat
                         .as_mut()
                         .and_then(|c| c.pending_gui_spellcard_bonus.take())
                     {
-                        self.gui.show_spellcard_bonus(score);
+                        self.gui.show_spell_card_bonus(score);
                     }
                     if let Some(combat) = self.combat.as_mut() {
                         let ops = std::mem::take(&mut combat.pending_boss_health_ops);
