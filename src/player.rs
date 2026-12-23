@@ -1329,7 +1329,7 @@ mod tests {
         ShtDrawFunc, ShtEntry, ShtFireFunc, ShtHeader, ShtHitFunc, ShtLevel, ShtUpdateFunc,
     };
     use super::*;
-    use crate::core::Rng;
+    use crate::unsorted::Rng;
 
     fn entry(
         interval: i16,

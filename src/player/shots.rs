@@ -6,7 +6,7 @@
 //! `Player::CalcDamageToEnemy`.
 
 use crate::spriteengine::{AnmManager, AnmVm};
-use crate::core::rng::Rng;
+use crate::unsorted::Rng;
 use crate::core::zun_math::{reduce_angle_add, ZUN_PI};
 use crate::gamemanager::{GameState, ShotType};
 use crate::sound::global_sound;

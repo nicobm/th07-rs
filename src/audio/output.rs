@@ -297,7 +297,7 @@ struct MidiVoice {
     age: u32,
 }
 
-/// Pure-Rust software MIDI synthesizer backend used by [`crate::core::midi`].
+/// Pure-Rust software MIDI synthesizer backend used by [`crate::midi`].
 ///
 /// The original game sends MIDI messages to the Windows GS Wavetable Synth.
 /// This backend implements the same note/channel/control semantics with a

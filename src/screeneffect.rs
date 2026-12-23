@@ -1,7 +1,7 @@
 //! `Cirno-Labs/th07/src/screeneffect.cpp` full-screen fade/shake/flash effects.
 
 use crate::spriteengine::draw_solid_rect;
-use crate::core::Rng;
+use crate::unsorted::Rng;
 use crate::timer::Timer;
 use crate::gui::{PLAYFIELD_H, PLAYFIELD_W, PLAYFIELD_X, PLAYFIELD_Y};
 
@@ -169,7 +169,7 @@ impl ScreenEffect {
 #[cfg(test)]
 mod tests {
     use super::{ScreenEffect, ScreenEffectType};
-    use crate::core::Rng;
+    use crate::unsorted::Rng;
 
     #[test]
     fn fade_in_and_fade_out_match_screeneffect_cpp() {

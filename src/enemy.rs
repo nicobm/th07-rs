@@ -6,7 +6,7 @@
 
 use crate::enemyscript::EclFile;
 use crate::spriteengine::{global_anm, AnmManager, AnmVm};
-use crate::core::Rng;
+use crate::unsorted::Rng;
 use crate::gamemanager::{GameState, Item, ItemKind, ItemState};
 use crate::player::{BorderState, Player};
 use crate::sound::{global_sound, sfx};

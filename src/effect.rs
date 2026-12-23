@@ -15,7 +15,8 @@ pub use crate::screeneffect as screen_effect;
 pub use crate::screeneffect::{ScreenEffect, ScreenEffectType};
 
 use crate::spriteengine::{AnmManager, AnmVm};
-use crate::core::{zun_math, Rng};
+use crate::core::zun_math;
+use crate::unsorted::Rng;
 use crate::gui::{PLAYFIELD_H, PLAYFIELD_W, PLAYFIELD_X, PLAYFIELD_Y};
 
 pub const MAX_NORMAL_EFFECTS: usize = 400;

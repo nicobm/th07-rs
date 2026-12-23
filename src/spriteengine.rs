@@ -836,7 +836,7 @@ pub struct AnmManager {
     textures_rgba: HashMap<i32, AnmTextureData>,
     /// `g_Rng` for the `ANM_RAND` / `ANM_RAND_FLOAT` opcodes. `Cell` because
     /// `AnmVm::tick` only borrows the manager immutably.
-    pub rng: std::cell::Cell<crate::core::Rng>,
+    pub rng: std::cell::Cell<crate::unsorted::Rng>,
     /// `AnmManager::color` / `colorMulEnabled` (`AnmManager.hpp:467-477`,
     /// `:618-619`): global vertex-color modulation used by `Stage` and
     /// `Player` darkening (`SetColor` vs `SetColorWithMulEnabled`).
@@ -861,7 +861,7 @@ impl AnmManager {
             next_tex_id: 1,
             texture_generations: HashMap::new(),
             textures_rgba: HashMap::new(),
-            rng: std::cell::Cell::new(crate::core::Rng::new(0x1d07)),
+            rng: std::cell::Cell::new(crate::unsorted::Rng::new(0x1d07)),
             color: std::cell::Cell::new(0),
             color_mul_enabled: std::cell::Cell::new(false),
             offset: std::cell::Cell::new([0.0, 0.0]),

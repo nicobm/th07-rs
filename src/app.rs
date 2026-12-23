@@ -10,7 +10,8 @@ use std::time::Duration;
 
 use crate::spriteengine::draw_solid_rect;
 use crate::enemy::CombatWorld;
-use crate::core::{button, Rng};
+use crate::core::button;
+use crate::unsorted::Rng;
 use crate::screeneffect::{ScreenEffect, ScreenEffectType};
 use crate::gamemanager::{Difficulty, GameState, ShotType};
 use crate::player::{Player, Stage};

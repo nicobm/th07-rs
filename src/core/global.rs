@@ -2,7 +2,8 @@
 //! the memory manager, the error log and the simple file-system helpers.
 
 use crate::compat::{BOOL, FALSE};
-use crate::core::{Rng, ZunMemory};
+use crate::core::ZunMemory;
+use crate::unsorted::Rng;
 use std::ffi::CStr;
 use std::io::Write;
 use std::sync::atomic::{AtomicI32, AtomicU16, Ordering};
