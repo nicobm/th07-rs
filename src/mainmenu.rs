@@ -76,6 +76,8 @@ pub struct MainMenu {
     /// Pending primary-key action while waiting for the next key press in
     /// Options -> Key Config.
     key_capture_action: Option<usize>,
+    /// `g_ButtonHeldFrames` / `g_RepeatButtons` from `unsorted437903.cpp`.
+    button_held_frames: i32,
 }
 
 /// Key Config row order (`g_KeyConfigStrings`, `MainMenu.cpp:93-108`) mapped
@@ -194,6 +196,7 @@ impl MainMenu {
             demo_frames_count: 0,
             demo_idx: 2,
             key_capture_action: None,
+            button_held_frames: 0,
         }
     }
 
@@ -287,12 +290,33 @@ impl MainMenu {
         self.frame += 1;
         self.default_difficulty = default_difficulty;
         let pressed = |bit: u16| (input & bit) != 0 && (prev_input & bit) == 0;
+        // `App::OnUpdate`: `g_RepeatButtons` is set every 8 frames while a
+        // button has been held for at least 30 frames.
+        let repeat_frame = if input == prev_input {
+            let mut repeat = false;
+            if self.button_held_frames >= 30 {
+                if self.button_held_frames % 8 == 0 {
+                    repeat = true;
+                }
+                if self.button_held_frames >= 38 {
+                    self.button_held_frames = 30;
+                }
+            }
+            self.button_held_frames += 1;
+            repeat
+        } else {
+            self.button_held_frames = 0;
+            false
+        };
+        let pressed_or_held = |bit: u16| {
+            pressed(bit) || ((input & bit) != 0 && repeat_frame)
+        };
         let confirm = pressed(button::TH_BUTTON_SHOOT) || pressed(button::TH_BUTTON_ENTER);
         let cancel = pressed(button::TH_BUTTON_BOMB) || pressed(button::TH_BUTTON_MENU);
-        let up = pressed(button::TH_BUTTON_UP);
-        let down = pressed(button::TH_BUTTON_DOWN);
-        let left = pressed(button::TH_BUTTON_LEFT);
-        let right = pressed(button::TH_BUTTON_RIGHT);
+        let up = pressed_or_held(button::TH_BUTTON_UP);
+        let down = pressed_or_held(button::TH_BUTTON_DOWN);
+        let left = pressed_or_held(button::TH_BUTTON_LEFT);
+        let right = pressed_or_held(button::TH_BUTTON_RIGHT);
 
         match self.page {
             MenuPage::Title => {
@@ -1599,6 +1623,32 @@ mod tests {
         menu.cursor = 0;
         menu.update(button::TH_BUTTON_SHOOT, 0, &scores, Difficulty::Phantasm, &mut cfg);
         assert_eq!(menu.cursor, 2);
+    }
+
+    #[test]
+    fn menu_navigation_repeats_after_thirty_held_frames() {
+        let mut menu = MainMenu::new();
+        let scores = ScoreData::default();
+        let mut cfg = Th07Config::default();
+        menu.page = MenuPage::Title;
+        menu.cursor = 0;
+        // Hold DOWN: repeat begins when heldFrames reaches 32 and repeats
+        // every 8 frames after the 38-frame window reset.
+        let mut moved = 0;
+        for _ in 0..50 {
+            let before = menu.cursor;
+            menu.update(
+                button::TH_BUTTON_DOWN,
+                button::TH_BUTTON_DOWN,
+                &scores,
+                Difficulty::Normal,
+                &mut cfg,
+            );
+            if menu.cursor != before {
+                moved += 1;
+            }
+        }
+        assert!(moved >= 2, "held navigation should repeat, moved={moved}");
     }
 
     #[test]
