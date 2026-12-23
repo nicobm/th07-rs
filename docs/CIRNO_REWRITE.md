@@ -74,7 +74,7 @@ against [`some100/th07`](https://github.com/some100/th07) and
 - [x] Port `lzss.cpp` exact tree compressor/decompressor.
 - [x] Remove legacy compatibility shims and import Cirno-Labs modules directly.
 - [x] Regenerate translation ledger mapping against Cirno-Labs (`config/symbols.csv` with exact function sizes).
-- [ ] Port remaining modules/behaviors in the map above.
-- [ ] Regenerate verification ledger evidence.
-- [ ] `cargo test`, clippy, release build, ledgers, `th07 --version` green.
+- [x] Port remaining modules/behaviors in the map above; live `verify_gameplay` passed all 20 asset scenarios.
+- [x] Regenerate verification ledger evidence.
+- [x] `cargo test`, clippy, release build, ledgers, `th07 --version` green.
 - [ ] Replace `main` in a single cutover merge.
