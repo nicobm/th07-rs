@@ -32,6 +32,9 @@ use crate::gui::{draw_hud, GuiHud, SpellcardBannerStats};
 /// the game title instead of the `oxisound` library default.
 pub const WINDOW_TITLE: &str = "東方妖々夢　～ Perfect Cherry Blossom.";
 
+/// `App::stateFlags` bit 3: no score is recorded (`app.h:267`).
+pub const APP_STATE_FLAG_NO_SCORE: u32 = 8;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SupervisorState {
     MainMenu,
@@ -67,6 +70,15 @@ pub struct Supervisor {
     pub stage_fade_frames: i32,
     pub frame: i32,
     pub fps: f32,
+    /// `App::fastClockStreak` / `maxFastClockStreak` / `fastClockCycleCount`
+    /// / `fastClockCycles` / `clockMeasurementPending` and `stateFlags`
+    /// (`app.h:267-295`, `CheckClockDrift` in `unsorted437903.cpp:31-89`).
+    pub fast_clock_streak: i32,
+    pub max_fast_clock_streak: i32,
+    pub fast_clock_cycle_count: i32,
+    pub fast_clock_cycles: i32,
+    pub clock_measurement_pending: i32,
+    pub state_flags: u32,
     /// Attract-mode demo playback (`g_GameManager.demo` / `demoFrames` /
     /// `demoIdx`, `GameManager.cpp:163-184`).
     pub demo_mode: bool,
@@ -123,6 +135,12 @@ impl Supervisor {
             stage_fade_frames: 0,
             frame: 0,
             fps: 60.0,
+            fast_clock_streak: 0,
+            max_fast_clock_streak: 0,
+            fast_clock_cycle_count: 0,
+            fast_clock_cycles: 0,
+            clock_measurement_pending: 0,
+            state_flags: 0,
             demo_mode: false,
             demo_frames: 0,
             demo_index: 0,
@@ -154,6 +172,49 @@ impl Supervisor {
         (bullet_count >= 320 && lag_time % 3 == 0)
             || (bullet_count < 320 && bullet_count >= 224 && lag_time % 4 == 0)
             || (bullet_count < 224 && bullet_count >= 128 && lag_time % 5 == 0)
+    }
+
+    /// `App::ResetClockDriftCounters` (`mainmenu.cpp:25-31`).
+    pub fn reset_clock_drift_counters(&mut self) {
+        self.fast_clock_streak = 0;
+        self.max_fast_clock_streak = 0;
+        self.clock_measurement_pending = 0;
+        self.fast_clock_cycle_count = 0;
+        self.fast_clock_cycles = 0;
+    }
+
+    /// `App::CheckClockDrift` (`unsorted437903.cpp:31-89`): compares wall-clock
+    /// elapsed seconds (`clock_time`) against the performance-counter elapsed
+    /// seconds (`counter_time`). Tracks streaks where the wall clock ran over
+    /// 2.5x faster and raises [`APP_STATE_FLAG_NO_SCORE`] once the meddling is
+    /// sustained.
+    pub fn check_clock_drift(&mut self, counter_time: f64, clock_time: f64) {
+        if self.clock_measurement_pending == 0 {
+            return;
+        }
+        if counter_time >= 1.0 {
+            if clock_time / counter_time > 2.5 {
+                self.fast_clock_streak += 1;
+                if self.max_fast_clock_streak < self.fast_clock_streak {
+                    self.max_fast_clock_streak = self.fast_clock_streak;
+                }
+                if self.fast_clock_cycle_count < self.fast_clock_streak {
+                    self.fast_clock_cycle_count = self.fast_clock_streak;
+                }
+                if self.fast_clock_cycle_count >= 10 {
+                    self.fast_clock_cycles += 1;
+                    self.fast_clock_cycle_count = 0;
+                }
+            } else if self.fast_clock_streak != 0 {
+                self.fast_clock_streak -= 1;
+            }
+            self.clock_measurement_pending = 0;
+        }
+        if self.max_fast_clock_streak >= 40 || self.fast_clock_cycles >= 16 {
+            self.state_flags |= APP_STATE_FLAG_NO_SCORE;
+        } else {
+            self.state_flags &= !APP_STATE_FLAG_NO_SCORE;
+        }
     }
 
     /// Demo playback limits from `GameManager::OnUpdate`
@@ -201,6 +262,7 @@ impl Supervisor {
         self.demo_frames = 0;
         self.demo_fade = None;
         self.slow_mode_slow_active = false;
+        self.reset_clock_drift_counters();
         self.menu.enter();
         self.state = SupervisorState::MainMenu;
     }
@@ -357,6 +419,9 @@ impl Supervisor {
         self.demo_frames = 0;
         self.demo_fade = None;
         self.slow_mode_slow_active = false;
+        // `GameManager::AddedCallback` (`gamemanager.cpp:465`) and
+        // `Gui::MsgRead` stage-change path (`gui.cpp:837`).
+        self.clock_measurement_pending = 0;
         let mut game = GameState::new(difficulty, shot_type, stage_num, practice);
         Self::apply_saved_high_score(&mut game, &self.scores, difficulty, shot_type, stage_num, practice);
         game.lives = i32::from(Self::effective_life_count(
@@ -420,6 +485,7 @@ impl Supervisor {
     }
 
     fn load_playback_stage(&mut self, difficulty: Difficulty, shot_type: ShotType, stage_num: i32) {
+        self.clock_measurement_pending = 0;
         let mut game = GameState::new(difficulty, shot_type, stage_num, false);
         Self::apply_saved_high_score(&mut game, &self.scores, difficulty, shot_type, stage_num, false);
         self.game = game;
@@ -519,6 +585,7 @@ impl Supervisor {
         );
         self.game.stage = next;
         self.game.stage_frame = 0;
+        self.clock_measurement_pending = 0;
         self.game.subrank = 0;
         self.game.graze_in_stage = 0;
         self.game.point_items_stage = 0;
@@ -1458,6 +1525,62 @@ mod tests {
         assert_eq!(Supervisor::demo_frame_limits(0), (8100, 8220));
         assert_eq!(Supervisor::demo_frame_limits(1), (7020, 7140));
         assert_eq!(Supervisor::demo_frame_limits(2), (4620, 4740));
+    }
+
+    #[test]
+    fn clock_drift_streak_and_cycle_accounting_matches_app_cpp() {
+        let mut sup = Supervisor::new();
+        assert_eq!(sup.state_flags & APP_STATE_FLAG_NO_SCORE, 0);
+        // Pending clear: no measurement is taken.
+        sup.check_clock_drift(1.0, 10.0);
+        assert_eq!(sup.fast_clock_streak, 0);
+        // Short measurement (< 1s counter time) leaves the pending bit set.
+        sup.clock_measurement_pending = 1;
+        sup.check_clock_drift(0.5, 10.0);
+        assert_eq!(sup.clock_measurement_pending, 1);
+        assert_eq!(sup.fast_clock_streak, 0);
+        // Ratio > 2.5 increments streak, max, and cycle count; clears pending.
+        sup.check_clock_drift(2.0, 6.0);
+        assert_eq!(sup.clock_measurement_pending, 0);
+        assert_eq!(sup.fast_clock_streak, 1);
+        assert_eq!(sup.max_fast_clock_streak, 1);
+        assert_eq!(sup.fast_clock_cycle_count, 1);
+        // Ratio <= 2.5 decrements a non-zero streak.
+        sup.clock_measurement_pending = 1;
+        sup.check_clock_drift(2.0, 4.0);
+        assert_eq!(sup.fast_clock_streak, 0);
+        assert_eq!(sup.max_fast_clock_streak, 1);
+    }
+
+    #[test]
+    fn clock_drift_sets_no_score_flag_at_thresholds() {
+        let mut sup = Supervisor::new();
+        sup.fast_clock_streak = 39;
+        sup.max_fast_clock_streak = 39;
+        sup.clock_measurement_pending = 1;
+        sup.check_clock_drift(1.0, 3.0);
+        assert_eq!(sup.max_fast_clock_streak, 40);
+        assert_ne!(sup.state_flags & APP_STATE_FLAG_NO_SCORE, 0);
+
+        // At 10 consecutive fast measurements a cycle is counted; 16 cycles
+        // raises the same no-score flag.
+        let mut sup = Supervisor::new();
+        sup.fast_clock_streak = 9;
+        sup.fast_clock_cycle_count = 9;
+        sup.fast_clock_cycles = 15;
+        sup.clock_measurement_pending = 1;
+        sup.check_clock_drift(1.0, 3.0);
+        assert_eq!(sup.fast_clock_cycles, 16);
+        assert_eq!(sup.fast_clock_cycle_count, 0);
+        assert_ne!(sup.state_flags & APP_STATE_FLAG_NO_SCORE, 0);
+
+        // `ResetClockDriftCounters` clears the counters (title menu entry).
+        sup.reset_clock_drift_counters();
+        assert_eq!(sup.fast_clock_streak, 0);
+        assert_eq!(sup.max_fast_clock_streak, 0);
+        assert_eq!(sup.fast_clock_cycle_count, 0);
+        assert_eq!(sup.fast_clock_cycles, 0);
+        assert_eq!(sup.clock_measurement_pending, 0);
     }
 
     #[test]
