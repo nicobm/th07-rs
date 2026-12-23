@@ -49,7 +49,7 @@ against [`some100/th07`](https://github.com/some100/th07) and
 | `src/unsorted.cpp`, `src/unsorted*.cpp` (math/globals/helpers, `Rng`, `Log`, input/file helpers) | `src/unsorted.rs`, `src/core/*`, `src/compat/*` | RNG, `AddNormalizeAngle`/`Rotate2D`, `Log`, input bit helpers and file helpers aligned with Cirno-Labs; platform backends reused |
 | `src/spriteengine.cpp`, `src/sprite.h` | `src/spriteengine.rs`, `src/spriteengine/parser.rs` | top-level module with `SpriteEngine`/`Sprite` aliases; ANM parser/VM tests retained |
 | `src/enemy.cpp`, `src/enemy.h`, `src/enemyscript.cpp`, `src/enemyscript.h` | `src/enemy.rs`, `src/enemyscript.rs` | ECL parser/timeline structures in top-level enemyscript; enemy VM/behaviors in top-level enemy (still shares the combat engine with bullet/item logic pending deeper split) |
-| `src/bullet.cpp`, `src/bullet.h` | `src/bullet.rs`, `src/enemy.rs`, `src/player/shots.rs` | bullet tables/types in top-level bullet; bullet pool/update inside top-level enemy module |
+| `src/bullet.cpp`, `src/bullet.h` | `src/bullet.rs`, `src/enemy.rs`, `src/player/shots.rs` | bullet tables/types, commands, spawn/despawn effects, laser runtime types/ops and emission helpers in top-level bullet; bullet pool orchestration still inside `CombatWorld` in `enemy.rs` |
 | `src/item.cpp`, `src/item.h` | `src/item.rs`, `src/enemy.rs`, `src/gamemanager.rs` | item tables, ring spawn, collect/convert/recycle and PoC rules aligned |
 | `src/player.cpp`, `src/player.h` | `src/player.rs`, `src/player/shots.rs`, `src/player/sht_parser.rs` | top-level player module; movement/shots/bombs/collision tests retained |
 | `src/bomb.cpp` | `src/bomb.rs` | top-level module; all six shot bombs/focus effects retained |
@@ -65,7 +65,7 @@ against [`some100/th07`](https://github.com/some100/th07) and
 | `src/resultscreen.cpp`, `src/resultscreen.h` | `src/resultscreen.rs` | top-level module with result-screen flows plus `score.dat`/TH7K parsers/writers merged in |
 | `src/mainmenu.cpp`, `src/mainmenu.h` | `src/mainmenu.rs` | top-level mainmenu module |
 | `src/ending.cpp`, `src/ending.h` | `src/ending.rs` | `.end` parser, exact `data/end*.end` tables, fade curves, `@F`->`@R` fallthrough and EndingScreen merged into top-level ending module |
-| `src/sound.cpp`, `src/sound.h`, `src/dsutil.cpp`, `src/dsutil.h`, `src/midi.cpp`, `src/midi.h` | `src/sound.rs`, `src/dsutil.rs`, `src/midi.rs`, `src/audio/*` | sound, streaming/BgmFormat and midi top-level with `BgmFormat`/`FindTrackIndex`/`QueueSound`/`PlayQueuedSounds`, `MidiShortMsg`/`MidiChunk`/`SwapBytes16`/`ReadVarLen`/`MidiPlayer`; DSound/MIDI backends reused, remaining helpers pending |
+| `src/sound.cpp`, `src/sound.h`, `src/dsutil.cpp`, `src/dsutil.h`, `src/midi.cpp`, `src/midi.h` | `src/sound.rs`, `src/dsutil.rs`, `src/midi.rs`, `src/audio/*` | sound, streaming/BgmFormat and midi top-level with `BgmFormat`/`FindTrackIndex`/`QueueSound`/`PlayQueuedSounds` (queued preload/load/stop/fade/pause/resume commands), `MidiShortMsg`/`MidiChunk`/`SwapBytes16`/`ReadVarLen`/`MidiPlayer`; DSound/MIDI backends reused |
 | `src/app.h`, `src/unsorted437903.cpp` (`App`), `src/input_globals.cpp`, `src/renderer_globals.cpp`, `src/debugprint.cpp`, `src/common.h` | `src/app.rs`, `src/app/controller.rs`, `src/platform/mod.rs`, `src/core/*` | app/supervisor top-level; Linux Wayland/winit/Vulkan/GL and oxisound backends reused |
 
 ## Cutover checklist
@@ -73,8 +73,8 @@ against [`some100/th07`](https://github.com/some100/th07) and
 - [x] Relicense repository to GPL-3.0-only and pin the Cirno-Labs reference.
 - [x] Port `lzss.cpp` exact tree compressor/decompressor.
 - [x] Remove legacy compatibility shims and import Cirno-Labs modules directly.
+- [x] Regenerate translation ledger mapping against Cirno-Labs (`config/symbols.csv` with exact function sizes).
 - [ ] Port remaining modules/behaviors in the map above.
-- [ ] Regenerate translation ledger mapping against Cirno-Labs.
 - [ ] Regenerate verification ledger evidence.
 - [ ] `cargo test`, clippy, release build, ledgers, `th07 --version` green.
 - [ ] Replace `main` in a single cutover merge.

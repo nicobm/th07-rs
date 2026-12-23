@@ -563,25 +563,57 @@ impl SoundPlayer {
     }
 
     /// `SoundPlayer::PlayQueuedSounds`: flushes the sound-effect queue,
-    /// advances simple fade/pause/resume BGM commands, and returns the first
-    /// pending command type (0 when idle).
+    /// advances queued BGM commands in the first slot, and returns the command
+    /// type handled this frame (0 when idle).
     pub fn play_queued_sounds(&mut self) -> i32 {
         self.process_sfx_queue();
         let first_type = self.commands[0].r#type;
+        let arg = self.commands[0].arg;
+        let path = {
+            let bytes = &self.commands[0].path;
+            let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+            String::from_utf8_lossy(&bytes[..end]).into_owned()
+        };
         match first_type {
             0 => 0,
+            1 => {
+                // PreLoad Stage: preload the named BGM into the requested slot.
+                let _ = self.preload_bgm(arg.max(0) as usize, &path);
+                self.consume_first_command();
+                1
+            }
+            2 => {
+                // Load Stage: play a preloaded slot, or switch to the named path.
+                if arg >= 0 {
+                    let _ = self.play_preloaded_bgm(arg as usize);
+                } else if !path.is_empty() {
+                    let _ = self.switch_bgm_track(&path);
+                }
+                self.consume_first_command();
+                2
+            }
+            3 | 4 => {
+                // Stop/close stages: the host backend stops immediately.
+                self.stop_bgm();
+                self.consume_first_command();
+                first_type
+            }
             5 => {
-                self.fade_out_bgm(self.commands[0].arg as f32);
+                self.fade_out_bgm(arg as f32);
                 self.consume_first_command();
                 5
             }
             6 => {
-                self.pause_bgm();
+                if self.music_mode == 1 {
+                    self.pause_bgm();
+                }
                 self.consume_first_command();
                 6
             }
             7 => {
-                self.unpause_bgm();
+                if self.music_mode == 1 {
+                    self.unpause_bgm();
+                }
                 self.consume_first_command();
                 7
             }
@@ -786,6 +818,13 @@ mod tests {
         assert_eq!(snd.commands[0].stage, 0);
         assert_eq!(&snd.commands[0].path[..9], b"data/test");
         assert_eq!(snd.play_queued_sounds(), 5);
+        assert_eq!(snd.commands[0].r#type, 0);
+        // Other command types are consumed after their action.
+        snd.queue_sound_command(1, 2, "bgm/th07_02.wav");
+        snd.queue_sound_command(6, 0, "");
+        assert_eq!(snd.play_queued_sounds(), 1);
+        assert_eq!(snd.commands[0].r#type, 6);
+        assert_eq!(snd.play_queued_sounds(), 6);
         assert_eq!(snd.commands[0].r#type, 0);
         // Fill the 31 usable slots; the 32nd is never written.
         for i in 0..SOUND_COMMAND_USABLE as i32 {
