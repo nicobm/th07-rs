@@ -243,7 +243,7 @@ pub mod file_system {
     use crate::compat::BOOL;
 
     /// The game reads loose files from disk; PBG4 archives are opened through
-    /// `Pbg4Archive` instead.
+    /// `DatArchive` instead.
     ///
     /// Note: `assets::read_game_file` takes the global asset lock itself, so
     /// this must **not** wrap it in `with_assets` (that would re-enter a

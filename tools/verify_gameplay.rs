@@ -139,10 +139,10 @@ impl SandboxDir {
             let dat = index
                 .th07_dat
                 .ok_or_else(|| "Th07.dat missing for audio sandbox".to_owned())?;
-            let archive = th07::archive::Pbg4Archive::open(&dat)
+            let archive = th07::archive::DatArchive::open(&dat)
                 .map_err(|e| format!("open archive for audio fmt: {e}"))?;
             let fmt_bytes = archive
-                .read_entry("thbgm.fmt")
+                .decode("thbgm.fmt")
                 .map_err(|e| format!("read thbgm.fmt: {e}"))?;
             let tracks = th07::sound::ThBgmFormat::parse_table(&fmt_bytes);
             let track = tracks

@@ -17,7 +17,7 @@ use flate2::read::DeflateDecoder;
 
 use crate::assets::{default_data_dir, SHA256_TH07_DAT, SHA256_THBGM_DAT};
 use crate::compat::decode_shift_jis;
-use crate::archive::Pbg4Archive;
+use crate::archive::DatArchive;
 use crate::sound::ThBgmFormat;
 
 const APP_ICON_SVG: &str = include_str!("../../assets/th07-rs.svg");
@@ -634,8 +634,8 @@ fn read_pbg4_entry_from_bytes(data: &[u8], wanted: &str) -> Result<Vec<u8>, Stri
         let nul = table
             .get(cursor..)
             .and_then(|slice| slice.iter().position(|&b| b == 0))
-            .ok_or_else(|| format!("Th07.dat PBG4 table truncated at filename {i}"))?;
-        let filename = String::from_utf8_lossy(&table[cursor..cursor + nul]).into_owned();
+            .ok_or_else(|| format!("Th07.dat PBG4 table truncated at name {i}"))?;
+        let name = String::from_utf8_lossy(&table[cursor..cursor + nul]).into_owned();
         cursor += nul + 1;
         if cursor + 12 > table.len() {
             return Err(format!("Th07.dat PBG4 table truncated at metadata {i}"));
@@ -643,11 +643,11 @@ fn read_pbg4_entry_from_bytes(data: &[u8], wanted: &str) -> Result<Vec<u8>, Stri
         let data_offset = read_u32_le(&table, cursor);
         let decompressed_size = read_u32_le(&table, cursor + 4);
         cursor += 12;
-        raw_entries.push((filename, data_offset, decompressed_size));
+        raw_entries.push((name, data_offset, decompressed_size));
     }
 
-    for (i, (filename, data_offset, decompressed_size)) in raw_entries.iter().enumerate() {
-        if !filename.eq_ignore_ascii_case(wanted) {
+    for (i, (name, data_offset, decompressed_size)) in raw_entries.iter().enumerate() {
+        if !name.eq_ignore_ascii_case(wanted) {
             continue;
         }
         let next_offset = raw_entries
@@ -677,8 +677,8 @@ fn read_pbg4_entry_from_bytes(data: &[u8], wanted: &str) -> Result<Vec<u8>, Stri
 fn read_thbgm_fmt(backend: &mut SourceBackend, handle: &EntryHandle) -> Result<Vec<u8>, String> {
     match handle {
         EntryHandle::Disk(path) => {
-            let archive = Pbg4Archive::open(path)?;
-            archive.read_entry("thbgm.fmt")
+            let archive = DatArchive::open(path)?;
+            archive.decode("thbgm.fmt")
         }
         EntryHandle::Zip(_) => {
             let bytes = backend.read_handle_bytes(handle)?;

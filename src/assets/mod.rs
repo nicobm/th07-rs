@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
-use crate::archive::Pbg4Archive;
+use crate::archive::DatArchive;
 
 /// Canonical asset files for Touhou 07 v1.00b.
 pub const REQUIRED_DATA_ARCHIVE: &str = "Th07.dat";
@@ -159,7 +159,7 @@ pub fn discover_assets(cli_override: Option<&Path>) -> Option<AssetIndex> {
 
 struct GlobalAssets {
     index: Option<AssetIndex>,
-    archive: Option<Pbg4Archive>,
+    archive: Option<DatArchive>,
 }
 
 fn global_assets() -> &'static Mutex<GlobalAssets> {
@@ -175,7 +175,7 @@ fn global_assets() -> &'static Mutex<GlobalAssets> {
 /// Initializes the global asset index and opens `Th07.dat`.
 pub fn init_assets(index: AssetIndex) -> Result<(), String> {
     let archive = match &index.th07_dat {
-        Some(path) => Some(Pbg4Archive::open(path)?),
+        Some(path) => Some(DatArchive::open(path)?),
         None => None,
     };
     let mut guard = global_assets()
@@ -194,12 +194,12 @@ pub fn read_game_file(path: &str) -> Result<Vec<u8>, String> {
         .map_err(|_| "assets mutex poisoned".to_owned())?;
 
     if let Some(arc) = &guard.archive {
-        if let Ok(data) = arc.read_entry(clean) {
+        if let Ok(data) = arc.decode(clean) {
             return Ok(data);
         }
         // Try basename fallback if a path like `data/foo.anm` was requested
         if let Some(base) = Path::new(clean).file_name().and_then(|s| s.to_str())
-            && let Ok(data) = arc.read_entry(base) {
+            && let Ok(data) = arc.decode(base) {
                 return Ok(data);
             }
     }

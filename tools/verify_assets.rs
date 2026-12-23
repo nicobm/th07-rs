@@ -13,7 +13,7 @@ fn main() {
         .th07_dat
         .as_ref()
         .expect("Th07.dat not found in specified directory");
-    let arc = th07::archive::Pbg4Archive::open(dat).expect("open PBG4");
+    let arc = th07::archive::DatArchive::open(dat).expect("open PBG4");
 
     let mut total = 0usize;
     let mut anm_ok = 0usize;
@@ -24,54 +24,54 @@ fn main() {
     let mut bgm_playable = 0usize;
 
     for e in arc.entries() {
-        let data = match arc.read_entry(&e.filename) {
+        let data = match arc.decode(&e.name) {
             Ok(d) => d,
             Err(err) => {
-                eprintln!("failed to decompress {}: {err}", e.filename);
+                eprintln!("failed to decompress {}: {err}", e.name);
                 std::process::exit(1);
             }
         };
         total += 1;
-        let lower = e.filename.to_ascii_lowercase();
+        let lower = e.name.to_ascii_lowercase();
         if lower.ends_with(".anm") {
             let parsed = match th07::spriteengine::AnmFile::parse(&data) {
                 Ok(p) => p,
                 Err(err) => {
-                    eprintln!("failed to parse {}: {err}", e.filename);
+                    eprintln!("failed to parse {}: {err}", e.name);
                     std::process::exit(1);
                 }
             };
-            assert!(!parsed.entries.is_empty(), "empty ANM {}", e.filename);
+            assert!(!parsed.entries.is_empty(), "empty ANM {}", e.name);
             anm_ok += 1;
         } else if lower.ends_with(".std") {
             let parsed = match th07::player::StdFile::parse(&data) {
                 Ok(p) => p,
                 Err(err) => {
-                    eprintln!("failed to parse {}: {err}", e.filename);
+                    eprintln!("failed to parse {}: {err}", e.name);
                     std::process::exit(1);
                 }
             };
-            assert!(!parsed.objects.is_empty(), "empty STD {}", e.filename);
+            assert!(!parsed.objects.is_empty(), "empty STD {}", e.name);
             std_ok += 1;
         } else if lower.ends_with(".ecl") {
             let parsed = match th07::enemyscript::EclFile::parse(&data) {
                 Ok(p) => p,
                 Err(err) => {
-                    eprintln!("failed to parse {}: {err}", e.filename);
+                    eprintln!("failed to parse {}: {err}", e.name);
                     std::process::exit(1);
                 }
             };
-            assert!(parsed.sub_count > 0, "empty ECL {}", e.filename);
+            assert!(parsed.sub_count > 0, "empty ECL {}", e.name);
             ecl_ok += 1;
         } else if lower.ends_with(".msg") || (lower.starts_with("msg") && lower.ends_with(".dat")) {
             let parsed = match th07::gui::msg_parser::MsgFile::parse(&data) {
                 Ok(p) => p,
                 Err(err) => {
-                    eprintln!("failed to parse {}: {err}", e.filename);
+                    eprintln!("failed to parse {}: {err}", e.name);
                     std::process::exit(1);
                 }
             };
-            assert!(!parsed.scripts.is_empty(), "empty MSG {}", e.filename);
+            assert!(!parsed.scripts.is_empty(), "empty MSG {}", e.name);
             msg_ok += 1;
         } else if lower == "thbgm.fmt" {
             let tracks = th07::sound::ThBgmFormat::parse_table(&data);

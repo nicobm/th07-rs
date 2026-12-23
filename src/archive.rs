@@ -1,5 +1,4 @@
-//! `DatArchive` PBG4 reader matching `Cirno-Labs/th07/src/archive.cpp`
-//! (`Pbg4Archive` is the legacy public name of `DatArchive`).
+//! `DatArchive` PBG4 reader matching `Cirno-Labs/th07/src/archive.cpp`.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -10,23 +9,23 @@ use crate::lzss;
 pub const PBG4_MAGIC: [u8; 4] = *b"PBG4";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Pbg4Entry {
-    pub filename: String,
-    pub data_offset: u32,
+pub struct DatArchiveEntry {
+    pub name: String,
+    pub offset: u32,
     pub compressed_size: u32,
-    pub decompressed_size: u32,
+    pub size: u32,
     /// `DatArchiveEntry::checksum`.
     pub checksum: u32,
 }
 
 #[derive(Clone, Debug)]
-pub struct Pbg4Archive {
+pub struct DatArchive {
     path: PathBuf,
-    entries: Vec<Pbg4Entry>,
+    entries: Vec<DatArchiveEntry>,
     header_offset: u32,
 }
 
-impl Pbg4Archive {
+impl DatArchive {
     /// Opens and parses a PBG4 archive (such as `Th07.dat`).
     pub fn open<P: AsRef<Path>>(path: P) -> Result<Self, String> {
         let path = path.as_ref().to_path_buf();
@@ -91,42 +90,43 @@ impl Pbg4Archive {
     }
 
     #[must_use]
-    pub fn entries(&self) -> &[Pbg4Entry] {
+    pub fn entries(&self) -> &[DatArchiveEntry] {
         &self.entries
     }
 
     #[must_use]
-    pub fn find_entry(&self, name: &str) -> Option<&Pbg4Entry> {
+    pub fn find_entry(&self, name: &str) -> Option<&DatArchiveEntry> {
         let clean = name.trim_start_matches("./").trim_start_matches('/');
         self.entries
             .iter()
-            .find(|e| e.filename.eq_ignore_ascii_case(clean))
+            .find(|e| e.name.eq_ignore_ascii_case(clean))
     }
 
     #[must_use]
     pub fn get_entry_size(&self, name: &str) -> Option<u32> {
-        self.find_entry(name).map(|e| e.decompressed_size)
+        self.find_entry(name).map(|e| e.size)
     }
 
     /// Reads and LZSS-decompresses a single entry from the archive.
-    pub fn read_entry(&self, name: &str) -> Result<Vec<u8>, String> {
+    /// `DatArchive::Decode`: reads and LZSS-decompresses entry `name`.
+    pub fn decode(&self, name: &str) -> Result<Vec<u8>, String> {
         let entry = self
             .find_entry(name)
             .ok_or_else(|| format!("PBG4 entry not found: {name}"))?;
 
         let mut file = File::open(&self.path)
             .map_err(|e| format!("{}: {e}", self.path.display()))?;
-        file.seek(SeekFrom::Start(u64::from(entry.data_offset)))
+        file.seek(SeekFrom::Start(u64::from(entry.offset)))
             .map_err(|e| format!("{}: {e}", self.path.display()))?;
         let mut compressed = vec![0u8; entry.compressed_size as usize];
         file.read_exact(&mut compressed)
             .map_err(|e| format!("{}: {e}", self.path.display()))?;
 
-        let decompressed = lzss::decompress(&compressed, entry.decompressed_size as usize);
-        if decompressed.len() != entry.decompressed_size as usize {
+        let decompressed = lzss::decompress(&compressed, entry.size as usize);
+        if decompressed.len() != entry.size as usize {
             return Err(format!(
                 "PBG4 entry {name}: expected {} bytes, got {}",
-                entry.decompressed_size,
+                entry.size,
                 decompressed.len()
             ));
         }
@@ -134,7 +134,7 @@ impl Pbg4Archive {
     }
 }
 
-fn parse_entries(data: &[u8], count: usize, header_offset: u32) -> Result<Vec<Pbg4Entry>, String> {
+fn parse_entries(data: &[u8], count: usize, header_offset: u32) -> Result<Vec<DatArchiveEntry>, String> {
     let mut raw = Vec::with_capacity(count);
     let mut cursor = 0usize;
 
@@ -142,8 +142,8 @@ fn parse_entries(data: &[u8], count: usize, header_offset: u32) -> Result<Vec<Pb
         let nul = data[cursor..]
             .iter()
             .position(|&b| b == 0)
-            .ok_or_else(|| format!("PBG4 table truncated at filename {i}"))?;
-        let filename = String::from_utf8_lossy(&data[cursor..cursor + nul]).into_owned();
+            .ok_or_else(|| format!("PBG4 table truncated at name {i}"))?;
+        let name = String::from_utf8_lossy(&data[cursor..cursor + nul]).into_owned();
         cursor += nul + 1;
         if cursor + 12 > data.len() {
             return Err(format!("PBG4 table truncated at metadata {i}"));
@@ -167,7 +167,7 @@ fn parse_entries(data: &[u8], count: usize, header_offset: u32) -> Result<Vec<Pb
             data[cursor + 11],
         ]);
         cursor += 12;
-        raw.push((filename, data_offset, decompressed_size, checksum));
+        raw.push((name, data_offset, decompressed_size, checksum));
     }
 
     let mut entries = Vec::with_capacity(count);
@@ -178,11 +178,11 @@ fn parse_entries(data: &[u8], count: usize, header_offset: u32) -> Result<Vec<Pb
             header_offset
         };
         let compressed_size = next_offset.saturating_sub(raw[i].1);
-        entries.push(Pbg4Entry {
-            filename: raw[i].0.clone(),
-            data_offset: raw[i].1,
+        entries.push(DatArchiveEntry {
+            name: raw[i].0.clone(),
+            offset: raw[i].1,
             compressed_size,
-            decompressed_size: raw[i].2,
+            size: raw[i].2,
             checksum: raw[i].3,
         });
     }
@@ -229,10 +229,10 @@ mod tests {
         let tmp = std::env::temp_dir().join("th07_test_pbg4.dat");
         std::fs::write(&tmp, &blob).expect("write temp pbg4");
 
-        let arc = Pbg4Archive::open(&tmp).expect("open pbg4");
+        let arc = DatArchive::open(&tmp).expect("open pbg4");
         assert_eq!(arc.entries().len(), 2);
-        assert_eq!(arc.read_entry("HELLO.TXT").expect("read HELLO.TXT"), payload_a);
-        assert_eq!(arc.read_entry("cherry.bin").expect("read cherry.bin"), payload_b);
+        assert_eq!(arc.decode("HELLO.TXT").expect("read HELLO.TXT"), payload_a);
+        assert_eq!(arc.decode("cherry.bin").expect("read cherry.bin"), payload_b);
         let _ = std::fs::remove_file(&tmp);
     }
 }

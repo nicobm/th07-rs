@@ -12,7 +12,7 @@ fn main() {
         .th07_dat
         .as_ref()
         .expect("Th07.dat not found in specified directory");
-    let arc = th07::archive::Pbg4Archive::open(dat).expect("open PBG4");
+    let arc = th07::archive::DatArchive::open(dat).expect("open PBG4");
 
     println!(
         "Archive: {} ({} entries, table offset 0x{:x})",
@@ -23,11 +23,11 @@ fn main() {
     for e in arc.entries() {
         println!(
             "  {:28} offset=0x{:08x} comp={:8} raw={:8}",
-            e.filename, e.data_offset, e.compressed_size, e.decompressed_size
+            e.name, e.offset, e.compressed_size, e.size
         );
     }
 
-    if let Ok(fmt) = arc.read_entry("thbgm.fmt") {
+    if let Ok(fmt) = arc.decode("thbgm.fmt") {
         let tracks = th07::sound::ThBgmFormat::parse_table(&fmt);
         println!("\nthbgm.fmt ({} tracks):", tracks.len());
         for t in tracks {
