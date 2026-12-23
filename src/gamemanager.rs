@@ -696,10 +696,15 @@ pub struct PetalParticle {
 pub struct GameStatsChecksum {
     pub graze_count: i32,
     pub life_checksum_keys: [u32; 7],
+    pub deaths: f32,
     pub checksum_keys_d: [i32; 8],
     pub stats_checksum_keys_a: [f32; 2],
     pub stats_checksum_keys_b: [f32; 2],
+    pub lives: f32,
+    pub bombs: f32,
+    pub bombs_used: f32,
     pub life_checksum_keys_f: [f32; 3],
+    pub power: f32,
     pub stats_checksum_keys_c: [f32; 2],
     pub checksum_keys_e: [u32; 5],
     pub checksum: i32,
@@ -712,10 +717,15 @@ impl Default for GameStatsChecksum {
         Self {
             graze_count: 0,
             life_checksum_keys: [0; 7],
+            deaths: 0.0,
             checksum_keys_d: [0; 8],
             stats_checksum_keys_a: [0.0; 2],
             stats_checksum_keys_b: [0.0; 2],
+            lives: 0.0,
+            bombs: 0.0,
+            bombs_used: 0.0,
             life_checksum_keys_f: [0.0; 3],
+            power: 0.0,
             stats_checksum_keys_c: [0.0; 2],
             checksum_keys_e: [0; 5],
             checksum: 0,
@@ -767,6 +777,86 @@ impl GameStatsChecksum {
         let sum = compute_checksum(self);
         self.computed_checksum = sum;
         self.checksum_value = sum as f32 + self.checksum_keys_d[3] as f32;
+    }
+
+    fn checksum_stats_bytes(&self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(120);
+        for key in self.life_checksum_keys {
+            bytes.extend_from_slice(&key.to_le_bytes());
+        }
+        bytes.extend_from_slice(&self.deaths.to_le_bytes());
+        for key in self.stats_checksum_keys_a {
+            bytes.extend_from_slice(&key.to_le_bytes());
+        }
+        bytes.extend_from_slice(&self.lives.to_le_bytes());
+        for key in self.stats_checksum_keys_b {
+            bytes.extend_from_slice(&key.to_le_bytes());
+        }
+        bytes.extend_from_slice(&self.bombs.to_le_bytes());
+        bytes.extend_from_slice(&self.bombs_used.to_le_bytes());
+        for key in self.life_checksum_keys_f {
+            bytes.extend_from_slice(&key.to_le_bytes());
+        }
+        bytes.extend_from_slice(&self.power.to_le_bytes());
+        for key in self.stats_checksum_keys_c {
+            bytes.extend_from_slice(&key.to_le_bytes());
+        }
+        bytes.extend_from_slice(&self.graze_count.to_le_bytes());
+        for key in self.checksum_keys_d {
+            bytes.extend_from_slice(&key.to_le_bytes());
+        }
+        bytes
+    }
+
+    /// `GameManager::ComputeChecksum` (`gamemanager.cpp`): sums the stats
+    /// range from `lifeChecksumKeys` through `checksum`, then the 5
+    /// `checksumKeysE` dwords, saved config and app controller config.
+    pub fn compute_checksum(
+        &mut self,
+        saved_config: &[u8; 0x38],
+        controller_mapping: &[u8; 0x38],
+    ) -> i32 {
+        let mut sum = checksum_bytes(
+            &self.checksum_stats_bytes(),
+            &mut self.checksum,
+            self.checksum_keys_e[2],
+        );
+        let mut e_bytes = Vec::with_capacity(20);
+        for key in self.checksum_keys_e {
+            e_bytes.extend_from_slice(&key.to_le_bytes());
+        }
+        sum = sum.wrapping_add(checksum_bytes(
+            &e_bytes,
+            &mut self.checksum,
+            self.checksum_keys_e[2],
+        ));
+        sum = sum.wrapping_add(checksum_bytes(
+            saved_config,
+            &mut self.checksum,
+            self.checksum_keys_e[2],
+        ));
+        sum = sum.wrapping_add(checksum_bytes(
+            controller_mapping,
+            &mut self.checksum,
+            self.checksum_keys_e[2],
+        ));
+        sum
+    }
+
+    /// `GameManager::ChecksumMismatch` (`stage.cpp`): the checksum must equal
+    /// the active key plus keyE[2] for every summed byte, and `checksumValue`
+    /// must equal `computedChecksum + checksumKeysD[3]`.
+    #[must_use]
+    pub fn checksum_mismatch(&self) -> bool {
+        let total_bytes = 120 + 20 + 0x38 + 0x38;
+        let expected = self.life_checksum_keys[2]
+            .wrapping_add(self.checksum_keys_e[2].wrapping_mul(total_bytes as u32))
+            as i32;
+        self.checksum != expected
+            || self
+                .computed_checksum
+                .wrapping_add(self.checksum_keys_d[3])
+                != self.checksum_value as i32
     }
 
     /// `RerollStatsChecksumKeys` (`gamemanager.cpp`): rerolls every checksum
@@ -1090,5 +1180,14 @@ mod tests {
             keys.checksum_value,
             keys.computed_checksum as f32 + keys.checksum_keys_d[3] as f32
         );
+
+        let saved = [3u8; 0x38];
+        let mapping = [5u8; 0x38];
+        let sum = keys.compute_checksum(&saved, &mapping);
+        keys.computed_checksum = sum;
+        keys.checksum_value = sum as f32 + keys.checksum_keys_d[3] as f32;
+        assert!(!keys.checksum_mismatch());
+        keys.checksum ^= 1;
+        assert!(keys.checksum_mismatch());
     }
 }
