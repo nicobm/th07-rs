@@ -598,7 +598,7 @@ impl GuiHud {
             // `Gui.cpp:138-141`: Stage 6 starts silent and starts its stage
             // theme (loaded slot 0) once the opening reaches frame 300.
             if let Ok(mut snd) = global_sound().lock() {
-                snd.play_loaded_audio(0);
+                let _ = snd.play_preloaded_bgm(0);
             }
         }
         if self.bonus_score.display_arg != 0 {

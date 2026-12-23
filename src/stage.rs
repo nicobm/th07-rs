@@ -476,13 +476,13 @@ impl Stage {
         // `bgm/th07_13b.mid` in slot 2 for `ExInsYuyukoPlayResurrectionButterflyBgm`.
         if let Some(sf) = &std_file
             && let Ok(mut snd) = global_sound().lock() {
-                snd.load_audio(0, &sf.bgm_paths[0]);
-                snd.load_audio(1, &sf.bgm_paths[1]);
+                snd.preload_bgm(0, &sf.bgm_paths[0]);
+                snd.preload_bgm(1, &sf.bgm_paths[1]);
                 if stage_num != 6 {
-                    snd.play_loaded_audio(0);
+                    let _ = snd.play_preloaded_bgm(0);
                 } else {
-                    snd.stop_audio();
-                    snd.load_audio(2, "bgm/th07_13b.mid");
+                    snd.stop_bgm();
+                    snd.preload_bgm(2, "bgm/th07_13b.mid");
                 }
             }
 

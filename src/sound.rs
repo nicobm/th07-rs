@@ -247,8 +247,10 @@ impl Default for SoundCommand {
 pub struct SoundPlayer {
     pub tracks: Vec<ThBgmFormat>,
     pub current_track: Option<String>,
-    /// `SoundPlayer::bgmFileNames[16]` populated by `LoadAudio`.
+    /// `SoundPlayer::bgmNames[16]` populated by `PreloadBgm`.
     pub audio_slots: [Option<String>; AUDIO_SLOT_COUNT],
+    /// `SoundPlayer::bgmPath[0x100]`.
+    pub bgm_path: String,
     pub bgm_enabled: bool,
     pub sfx_enabled: bool,
     /// `g_Supervisor.cfg.musicMode`: 0 = OFF, 1 = WAV, 2 = MIDI.
@@ -275,6 +277,7 @@ impl SoundPlayer {
             tracks: Vec::new(),
             current_track: None,
             audio_slots: std::array::from_fn(|_| None),
+            bgm_path: String::new(),
             bgm_enabled: true,
             sfx_enabled: true,
             music_mode: 1,
@@ -389,70 +392,107 @@ impl SoundPlayer {
         }
     }
 
-    /// `Supervisor::LoadAudio(idx, path)` (`Supervisor.cpp:1303-1330`):
-    /// records the `.wav` track name in preload slot `idx`.
-    pub fn load_audio(&mut self, idx: usize, path: &str) -> bool {
-        if idx >= AUDIO_SLOT_COUNT {
-            return false;
-        }
-        if self.music_mode == 2 {
-            return self
-                .midi_output
-                .read_file_data(idx as i32, &Self::midi_path_for(path))
-                .is_success();
-        }
-        let Some(name) = normalize_bgm_name(path) else {
-            return false;
+    /// `SoundPlayer::LoadBgmFormat` (`sound.cpp`): parses `thbgm.fmt`.
+    pub fn load_bgm_format(&mut self, path: &str) -> i32 {
+        let Ok(bytes) = crate::assets::read_game_file(path) else {
+            return -1;
         };
-        self.audio_slots[idx] = Some(name);
-        true
+        self.tracks = ThBgmFormat::parse_table(&bytes);
+        0
     }
 
-    /// `Supervisor::PlayLoadedAudio(idx)` (`Supervisor.cpp:1333-1352`):
-    /// plays the track previously loaded in slot `idx`. Returns whether the
-    /// slot was populated (used by `MSG_MUSIC` / EX 20 fallbacks).
-    pub fn play_loaded_audio(&mut self, idx: usize) -> bool {
+    /// `SoundPlayer::PreloadBgm` (`sound.cpp`): records the track path in slot
+    /// `slot`; returns 0 on success or -1 when the slot/file is invalid.
+    pub fn preload_bgm(&mut self, slot: usize, path: &str) -> i32 {
+        if slot >= AUDIO_SLOT_COUNT {
+            return -1;
+        }
         if self.music_mode == 2 {
-            if idx >= AUDIO_SLOT_COUNT {
-                return false;
+            return if self
+                .midi_output
+                .read_file_data(slot as i32, &Self::midi_path_for(path))
+                .is_success()
+            {
+                0
+            } else {
+                -1
+            };
+        }
+        let Some(name) = normalize_bgm_name(path) else {
+            return -1;
+        };
+        self.audio_slots[slot] = Some(name);
+        0
+    }
+
+    /// `SoundPlayer::PlayPreloadedBgm` (`sound.cpp`): plays the track in
+    /// preload slot `slot`; returns 0 on success or -1 when unavailable.
+    pub fn play_preloaded_bgm(&mut self, slot: usize) -> i32 {
+        if self.music_mode == 2 {
+            if slot >= AUDIO_SLOT_COUNT {
+                return -1;
             }
-            return self.midi_output.play_loaded(idx as i32).is_success();
+            return if self.midi_output.play_loaded(slot as i32).is_success() {
+                0
+            } else {
+                -1
+            };
         }
         let Some(name) = self
             .audio_slots
-            .get(idx)
-            .and_then(|slot| slot.as_deref())
+            .get(slot)
+            .and_then(|entry| entry.as_deref())
             .map(str::to_owned)
         else {
-            return false;
+            return -1;
         };
         self.play_bgm_by_name(&name);
-        true
+        0
     }
 
-    /// `Supervisor::PlayAudio(path)` (`Supervisor.cpp:1356-1386`).
-    pub fn play_audio(&mut self, path: &str) -> bool {
+    /// `SoundPlayer::SwitchBgmTrack` (`sound.cpp`): switches to the track
+    /// named by `path`'s basename.
+    pub fn switch_bgm_track(&mut self, path: &str) -> i32 {
+        if self.tracks.is_empty() {
+            return -1;
+        }
+        let base = path.rsplit(['/', '\\']).next().unwrap_or(path);
+        let Some(idx) = self.tracks.iter().position(|track| track.name == base) else {
+            return -1;
+        };
+        let name = self.tracks[idx].name.clone();
+        self.play_bgm_by_name(&name);
+        0
+    }
+
+    /// `SoundPlayer::LoadBgm` (`sound.cpp`): stores the stream path and starts
+    /// the named track (Linux backend uses the preloaded PCM cache).
+    pub fn load_bgm(&mut self, path: &str) -> i32 {
+        self.bgm_path = path.to_owned();
         if self.music_mode == 2 {
-            return self
+            return if self
                 .midi_output
                 .play_path(&Self::midi_path_for(path))
-                .is_success();
+                .is_success()
+            {
+                0
+            } else {
+                -1
+            };
         }
         let Some(name) = normalize_bgm_name(path) else {
-            return false;
+            return -1;
         };
-        self.play_bgm_by_name(&name);
-        true
-    }
-
-    /// `Supervisor::StopAudio()` (`Supervisor.cpp:1389-1417`).
-    pub fn stop_audio(&mut self) {
-        if self.music_mode == 2 {
-            let _ = self.midi_output.stop_playback();
-            self.current_track = None;
-            return;
+        if self
+            .tracks
+            .iter()
+            .any(|track| track.name.eq_ignore_ascii_case(&name))
+        {
+            self.play_bgm_by_name(&name);
+            0
+        } else {
+            -1
         }
-        self.stop_bgm();
     }
 
     pub fn stop_bgm(&mut self) {
@@ -632,20 +672,21 @@ mod tests {
     }
 
     #[test]
-    fn load_audio_normalizes_midi_paths_into_slots() {
+    fn preload_bgm_normalizes_midi_paths_into_slots() {
         assert_eq!(normalize_bgm_name("bgm/th07_02.mid").as_deref(), Some("th07_02.wav"));
         assert_eq!(normalize_bgm_name("bgm\\th07_13b.mid").as_deref(), Some("th07_13b.wav"));
         assert_eq!(normalize_bgm_name("th07_03.wav").as_deref(), Some("th07_03.wav"));
         assert_eq!(normalize_bgm_name(" "), None);
 
         let mut snd = SoundPlayer::new();
-        assert!(snd.load_audio(0, "bgm/th07_02.mid"));
-        assert!(snd.load_audio(1, "bgm/th07_03.mid"));
-        assert!(snd.load_audio(2, "bgm/th07_13b.mid"));
+        assert_eq!(snd.preload_bgm(0, "bgm/th07_02.mid"), 0);
+        assert_eq!(snd.preload_bgm(1, "bgm/th07_03.mid"), 0);
+        assert_eq!(snd.preload_bgm(2, "bgm/th07_13b.mid"), 0);
         assert_eq!(snd.audio_slots[0].as_deref(), Some("th07_02.wav"));
         assert_eq!(snd.audio_slots[1].as_deref(), Some("th07_03.wav"));
         assert_eq!(snd.audio_slots[2].as_deref(), Some("th07_13b.wav"));
-        assert!(!snd.load_audio(AUDIO_SLOT_COUNT, "bgm/th07_01.mid"));
+        assert_eq!(snd.preload_bgm(AUDIO_SLOT_COUNT, "bgm/th07_01.mid"), -1);
+        assert_eq!(snd.play_preloaded_bgm(AUDIO_SLOT_COUNT), -1);
     }
 
     #[test]

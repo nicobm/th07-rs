@@ -645,7 +645,7 @@ impl MainMenu {
                         });
                     if let Some(path) = file.strip_prefix("bgm/") {
                         if let Ok(mut snd) = global_sound().lock() {
-                            snd.play_audio(path);
+                            let _ = snd.load_bgm(path);
                         }
                     } else if let Ok(mut snd) = global_sound().lock() {
                         snd.play_bgm_by_name(&file);

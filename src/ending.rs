@@ -443,8 +443,8 @@ impl EndingScreen {
                     // `Ending.cpp:299-302`: `LoadAudio(0, path)` then
                     // `PlayLoadedAudio(0)`.
                     if let Ok(mut snd) = global_sound().lock() {
-                        snd.load_audio(0, &name);
-                        snd.play_loaded_audio(0);
+                        snd.preload_bgm(0, &name);
+                        let _ = snd.play_preloaded_bgm(0);
                     }
                 }
                 EndCommand::FadeOutMusic(seconds) => {

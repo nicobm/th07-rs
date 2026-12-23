@@ -3676,8 +3676,8 @@ impl CombatWorld {
                 // play preloaded slot 2 (`bgm/th07_13b.mid`), else fall back to
                 // `PlayAudio("bgm/th07_13b.mid")`.
                 if let Ok(mut snd) = global_sound().lock()
-                    && !snd.play_loaded_audio(2) {
-                        snd.play_audio("bgm/th07_13b.mid");
+                    && snd.play_preloaded_bgm(2) != 0 {
+                        let _ = snd.load_bgm("bgm/th07_13b.mid");
                     }
             }
             21 => self.ex_burst_large_bullets_2(enemy_idx, args[1], difficulty, player_x, player_y, mgr),

@@ -256,9 +256,9 @@ impl DialogueVm {
                     self.stage_music_text = Some(ins.arg_i32(0));
                     let track_idx = ins.arg_i32(0).max(0) as usize;
                     if let Ok(mut snd) = global_sound().lock()
-                        && !snd.play_loaded_audio(track_idx)
+                        && snd.play_preloaded_bgm(track_idx) != 0
                             && let Some(path) = self.bgm_paths.get(track_idx) {
-                                snd.play_audio(path);
+                                let _ = snd.load_bgm(path);
                             }
                 }
                 8 => {
