@@ -86,6 +86,14 @@ pub struct GuiHud {
     pub boss_bar_alpha: u32,
     pub boss_bar: f32,
     pub boss_bar_eased: f32,
+    /// `Gui::bossLives`, `bossTimer`, `lastDrawnBossTimer`.
+    pub boss_lives: i32,
+    pub boss_timer: i32,
+    pub last_drawn_boss_timer: i32,
+    /// `Gui::sectionStarts[8]`, `sectionEnds[8]`, `sectionColors[8]`.
+    pub section_starts: [f32; 8],
+    pub section_ends: [f32; 8],
+    pub section_colors: [i32; 8],
     /// `Gui::bossHealth[8]` (`ECL_SET_BOSS_HEALTH` segments).
     pub boss_health: [f32; 8],
     /// `Gui::bossHealthEased[8]`.
@@ -159,6 +167,12 @@ impl GuiHud {
             boss_bar_alpha: 0,
             boss_bar: 0.0,
             boss_bar_eased: 0.0,
+            boss_lives: 0,
+            boss_timer: 0,
+            last_drawn_boss_timer: 0,
+            section_starts: [0.0; 8],
+            section_ends: [0.0; 8],
+            section_colors: [0; 8],
             boss_health: [0.0; 8],
             boss_health_eased: [0.0; 8],
             boss_color: [0; 8],
@@ -238,6 +252,37 @@ impl GuiHud {
             self.boss_health[idx] = health;
             self.boss_color[idx] = color;
         }
+    }
+
+    /// `Gui::IsBossPresent` (`gui.h`).
+    #[must_use]
+    pub const fn is_boss_present(&self) -> bool {
+        self.boss_present
+    }
+
+    /// `Gui::SetBossTimer` (`gui.h`).
+    pub fn set_boss_timer(&mut self, seconds: i32) {
+        self.boss_timer = seconds;
+    }
+
+    /// `Gui::SetBossSection` (`gui.h`).
+    pub fn set_boss_section(&mut self, idx: usize, end: f32, start: f32) {
+        if idx < 8 {
+            self.section_ends[idx] = end;
+            self.section_starts[idx] = start;
+        }
+    }
+
+    /// `Gui::SetBossSectionColor` (`gui.h`).
+    pub fn set_boss_section_color(&mut self, idx: usize, color: i32) {
+        if idx < 8 {
+            self.section_colors[idx] = color;
+        }
+    }
+
+    /// `Gui::SetBossLives` (`gui.h`).
+    pub fn set_boss_lives(&mut self, lives: i32) {
+        self.boss_lives = lives;
     }
 
     /// `EclManager.cpp:1700-1704`: `ECL_SET_LIFE` on boss 0 clears all
@@ -385,6 +430,9 @@ impl GuiHud {
         self.boss_bar_alpha = 0;
         self.boss_bar = 0.0;
         self.boss_bar_eased = 0.0;
+        self.boss_lives = 0;
+        self.boss_timer = 0;
+        self.last_drawn_boss_timer = 0;
         self.bonus_score.display_arg = 0;
         self.status_popup.display_arg = 0;
         self.spell_card_bonus.display_arg = 0;
@@ -1637,6 +1685,21 @@ mod tests {
         assert_eq!(hud.spell_card_bonus.display_arg, 1);
         hud.advance(&mut state, false, 0.0, 2, false, false);
         assert_eq!(hud.spell_card_bonus.display_arg, 0);
+    }
+
+    #[test]
+    fn boss_timer_sections_and_lives_setters_match_gui_h() {
+        let mut hud = GuiHud::new();
+        hud.set_boss_timer(42);
+        hud.set_boss_lives(3);
+        hud.set_boss_section(2, 0.75, 0.5);
+        hud.set_boss_section_color(2, 0x1122_3344);
+        assert_eq!(hud.boss_timer, 42);
+        assert_eq!(hud.boss_lives, 3);
+        assert_eq!(hud.section_ends[2], 0.75);
+        assert_eq!(hud.section_starts[2], 0.5);
+        assert_eq!(hud.section_colors[2], 0x1122_3344);
+        assert!(!hud.is_boss_present());
     }
 
     #[test]
