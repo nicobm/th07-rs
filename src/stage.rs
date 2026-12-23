@@ -27,6 +27,57 @@ pub fn hermite_interpolate(p0: f32, p1: f32, m0: f32, m1: f32, t: f32) -> f32 {
     f00 * p0 + f01 * p1 + f10 * m0 + f11 * m1
 }
 
+/// `UpdateEasedVector` (`stage.cpp`): interpolate one 3D vector for a camera
+/// fade channel using `mode` (1..3 ease out, 4..6 ease in, 7 Hermite), ticking
+/// `timer` and clearing `frames` once complete.
+#[allow(clippy::too_many_arguments)]
+pub fn update_eased_vector(
+    out: &mut [f32; 3],
+    from: &[f32; 3],
+    to: &[f32; 3],
+    m0: &[f32; 3],
+    m1: &[f32; 3],
+    timer: &mut i32,
+    frames: &mut i32,
+    mode: i32,
+) {
+    let mut t = if *timer < *frames {
+        *timer += 1;
+        *timer as f32 / *frames as f32
+    } else {
+        *timer = *frames;
+        *frames = 0;
+        1.0
+    };
+    t = match mode {
+        1 => {
+            let u = 1.0 - t;
+            1.0 - u * u
+        }
+        2 => {
+            let u = 1.0 - t;
+            1.0 - u * u * u
+        }
+        3 => {
+            let u = 1.0 - t;
+            1.0 - u * u * u * u
+        }
+        4 => t * t,
+        5 => t * t * t,
+        6 => t * t * t * t,
+        _ => t,
+    };
+    if mode != 7 {
+        for i in 0..3 {
+            out[i] = (to[i] - from[i]) * t + from[i];
+        }
+    } else {
+        for i in 0..3 {
+            out[i] = hermite_interpolate(from[i], to[i], m0[i], m1[i], t);
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct CamState {
     pos: [f32; 3],
@@ -1498,6 +1549,33 @@ mod tests {
         assert_eq!(second, 0x8058_5858, "subsequent calls average channels");
         let third = smooth_blend_color_value(second, 0x0000_0000);
         assert_eq!(third, 0x402c_2c2c);
+    }
+
+    #[test]
+    fn update_eased_vector_matches_stage_camera_channel() {
+        let from = [0.0, 10.0, -2.0];
+        let to = [10.0, 20.0, 2.0];
+        let m0 = [0.0, 30.0, 0.0];
+        let m1 = [10.0, 0.0, 0.0];
+        let mut out = [0.0; 3];
+        let mut timer = 0;
+        let mut frames = 2;
+        update_eased_vector(&mut out, &from, &to, &m0, &m1, &mut timer, &mut frames, 0);
+        assert_eq!(timer, 1);
+        assert_eq!(frames, 2);
+        assert!((out[0] - 5.0).abs() < 1e-5);
+        update_eased_vector(&mut out, &from, &to, &m0, &m1, &mut timer, &mut frames, 0);
+        assert_eq!(timer, 2);
+        assert!((out[0] - 10.0).abs() < 1e-5);
+        update_eased_vector(&mut out, &from, &to, &m0, &m1, &mut timer, &mut frames, 0);
+        assert_eq!(frames, 0);
+        assert!((out[0] - 10.0).abs() < 1e-5);
+
+        let mut timer = 0;
+        let mut frames = 2;
+        update_eased_vector(&mut out, &from, &to, &m0, &m1, &mut timer, &mut frames, 7);
+        let expected_y = hermite_interpolate(10.0, 20.0, 30.0, 0.0, 0.5);
+        assert!((out[1] - expected_y).abs() < 1e-4);
     }
 
     #[test]
