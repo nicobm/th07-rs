@@ -1,7 +1,6 @@
 # Cirno-Labs rewrite plan
 
-This branch (`rewrite/cirno-labs`) aligns the port with the clean-room
-matching decompilation
+This project aligns the port with the clean-room matching decompilation
 [`Cirno-Labs/th07`](https://github.com/Cirno-Labs/th07), pinned at commit
 `a67fa3569ed179490c3385fe02b05deedaf83d7a`, while cross-checking behavior
 against [`some100/th07`](https://github.com/some100/th07) and
@@ -21,10 +20,9 @@ against [`some100/th07`](https://github.com/some100/th07) and
   `#![deny(clippy::unwrap_used, clippy::panic)]`, Rust 2024, Linux-only
   Wayland/winit + Vulkan/GL, pure-Rust `oxisound` audio and no non-Rust
   tooling.
-- Keep the existing automated verification, ledgers and formats covered while
-  modules are replaced. The final cutover to `main` happens only after all
-  modules compile, pass tests/clippy, and the ledgers are regenerated for the
-  Cirno-Labs module layout.
+- Keep the existing automated verification, ledgers and formats covered.
+  All development happens directly on `main`; do not keep or create additional
+  branches.
 - Rust game modules mirror the Cirno-Labs top-level `src/` files
   (`lzss.rs`, `archive.rs`, `timer.rs`, `chain.rs`, `unsorted.rs`,
   `spriteengine.rs`, `enemy.rs`, `enemyscript.rs`, ...). Legacy compatibility

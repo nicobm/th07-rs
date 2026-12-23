@@ -38,6 +38,7 @@
 
 - Read this file and inspect neighboring code before editing.
 - Make focused changes consistent with the local style and naming.
+- Work directly on `main`; do not create or maintain additional branches.
 - Run before committing:
 
 ```bash
