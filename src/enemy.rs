@@ -7441,7 +7441,7 @@ impl CombatWorld {
             if !check_collision {
                 if item.state == ItemState::AutoCollect || at_poc || border_active {
                     if !player_spawning {
-                        let angle = (player.y - item.y).atan2(player.x - item.x);
+                        let angle = player.angle_from([item.x, item.y]);
                         item.vx = angle.cos() * collect_speed;
                         item.vy = angle.sin() * collect_speed;
                         item.state = ItemState::AutoCollect;

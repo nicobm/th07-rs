@@ -153,6 +153,18 @@ fn make_player_vm(
 }
 
 impl Player {
+    /// `Player::AngleFrom` (`player.cpp`): angle from `pos` to the player;
+    /// zero distance returns pi/2.
+    #[must_use]
+    pub fn angle_from(&self, pos: [f32; 2]) -> f32 {
+        let x = self.x - pos[0];
+        let y = self.y - pos[1];
+        if x == 0.0 && y == 0.0 {
+            return 1.570_796_4;
+        }
+        y.atan2(x)
+    }
+
     #[must_use]
     pub fn new(shot_type: ShotType) -> Self {
         let anm_key = match shot_type {
@@ -2169,6 +2181,16 @@ mod tests {
             (p.y - (PLAYFIELD_Y + 100.0 - speed)).abs() < 1e-4,
             "Up wins over Down"
         );
+    }
+
+    #[test]
+    fn angle_from_matches_player_cpp() {
+        let mut p = Player::new(ShotType::ReimuA);
+        p.x = 100.0;
+        p.y = 100.0;
+        assert!((p.angle_from([100.0, 50.0]) - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
+        assert!((p.angle_from([100.0, 100.0]) - 1.570_796_4).abs() < 1e-6);
+        assert!((p.angle_from([150.0, 100.0]) - std::f32::consts::PI).abs() < 1e-6);
     }
 
     #[test]
