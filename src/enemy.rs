@@ -710,6 +710,22 @@ impl EnemyHistory {
     };
 }
 
+/// `LerpAngle` (`enemy.cpp`): interpolates between two angles along the
+/// shorter wrapped arc.
+#[must_use]
+pub fn lerp_angle(a: f32, b: f32, t: f32) -> f32 {
+    let (diff, wrap, start) = if a < b {
+        (b - a, a + std::f32::consts::TAU - b, a)
+    } else {
+        (a - b, b + std::f32::consts::TAU - a, b)
+    };
+    if diff < wrap {
+        diff * t + start
+    } else {
+        wrap * t + start
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Enemy {
     pub x: f32,
@@ -907,6 +923,17 @@ pub struct Enemy {
     /// `Enemy::vms[2]`: `ECL_SET_SUB_ANM` (97). `None` = `anmFileIdx < 0`.
     pub sub_vms: [Option<AnmVm>; 2],
     pub active: bool,
+}
+
+impl Enemy {
+    /// `Enemy::ClampPos` (`enemy.cpp`): clamps to movement bounds when armed.
+    pub fn clamp_position(&mut self) {
+        if !self.has_move_bounds {
+            return;
+        }
+        self.x = self.x.clamp(self.lower_move_limit[0], self.upper_move_limit[0]);
+        self.y = self.y.clamp(self.lower_move_limit[1], self.upper_move_limit[1]);
+    }
 }
 
 pub struct CombatWorld {
@@ -3348,11 +3375,7 @@ impl CombatWorld {
 
     /// `Enemy::ClampPos()` — clamps to `ECL_SET_MOVEMENT_BOUNDS` when armed.
     fn clamp_pos(e: &mut Enemy) {
-        if !e.has_move_bounds {
-            return;
-        }
-        e.x = e.x.clamp(e.lower_move_limit[0], e.upper_move_limit[0]);
-        e.y = e.y.clamp(e.lower_move_limit[1], e.upper_move_limit[1]);
+        e.clamp_position();
     }
 
     /// Writes an ECL float variable, including the engine fields that
@@ -8619,6 +8642,26 @@ mod tests {
         let e = &world.enemies[0];
         assert!(e.x > 192.0, "orbit target is +50 on x, so the enemy moves right");
         assert!((e.y - 200.0).abs() < 0.01, "y should not change at angle 0");
+    }
+
+    #[test]
+    fn lerp_angle_and_enemy_clamp_position_match_enemy_cpp() {
+        assert!((lerp_angle(0.0, 0.5, 0.5) - 0.25).abs() < 1e-6);
+        let wrapped = lerp_angle(6.0, 0.1, 0.5);
+        assert!((wrapped - (0.1 + (0.1 + std::f32::consts::TAU - 6.0) * 0.5)).abs() < 1e-5);
+
+        let mut e = enemy_running(0);
+        e.has_move_bounds = true;
+        e.lower_move_limit = [100.0, 120.0];
+        e.upper_move_limit = [300.0, 320.0];
+        e.x = 50.0;
+        e.y = 500.0;
+        e.clamp_position();
+        assert_eq!([e.x, e.y], [100.0, 320.0]);
+        e.has_move_bounds = false;
+        e.x = -10.0;
+        e.clamp_position();
+        assert_eq!(e.x, -10.0);
     }
 
     #[test]
