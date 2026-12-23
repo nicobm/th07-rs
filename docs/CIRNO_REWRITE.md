@@ -60,7 +60,7 @@ against [`some100/th07`](https://github.com/some100/th07) and
 | `src/replay.cpp`, `src/replay.h`, `src/replay_globals.cpp` | `src/replay.rs`, `src/replay/file_format.rs`, `src/replay/controller.rs` | top-level replay module; format/controller tests retained |
 | `src/unsorted431a0f.cpp`, `src/gdisurface.h` | `src/gdisurface.rs` | text/DIB surface format table, alpha inversion, texture copy and rasterizer pipeline in top-level module |
 | `src/gui.cpp`, `src/gui.h` | `src/gui.rs`, `src/gui/dialogue.rs`, `src/gui/msg_parser.rs` | top-level gui module; HUD/dialogue MSG tests retained |
-| `src/ascii.cpp`, `src/ascii.h` | `src/ascii.rs`, `src/ascii/pause_menu.rs`, `src/ascii/retry_menu.rs` | top-level ascii module; text/popup/PauseMenu/RetryMenu behavior retained |
+| `src/ascii.cpp`, `src/ascii.h` | `src/ascii.rs`, `src/ascii/pause_menu.rs`, `src/ascii/continue_menu.rs` | top-level ascii module; text/popup/PauseMenu/ContinueMenu behavior retained |
 | `src/musicscreen.cpp`, `src/musicscreen.h` | `src/musicscreen.rs` | parser, Added/Deleted callbacks, UpdateIntro/UpdateList and OnUpdate state aligned |
 | `src/resultscreen.cpp`, `src/resultscreen.h` | `src/resultscreen.rs` | top-level module with result-screen flows plus `score.dat`/TH7K parsers/writers merged in |
 | `src/mainmenu.cpp`, `src/mainmenu.h` | `src/mainmenu.rs` | top-level mainmenu module |

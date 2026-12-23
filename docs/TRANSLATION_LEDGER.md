@@ -121,7 +121,7 @@ aggregated by module using the same rules), adjust
 | `Gui` | `src/gui.rs`<br>`src/gui/dialogue.rs`<br>`src/gui/msg_parser.rs` | verified | 31 | 23,168 | HUD, spellcard/boss gauges, dialogue VM (MSG) and dialogue rendering |
 | `EnemyManager` | `src/enemy.rs` | verified | 26 | 18,880 | Enemy pool, synchronous SpawnEnemy/SpawnEnemyEx, despawn, ECL timeline, callbacks, collision and boss drawing |
 | `BulletManager` | `src/bullet.rs`<br>`src/enemy.rs` | verified | 37 | 18,544 | Bullet pools, enemy bullet commands/shooters, lasers, spawn/cancel/update/draw |
-| `AsciiManager` | `src/ascii.rs`<br>`src/ascii/pause_menu.rs`<br>`src/ascii/retry_menu.rs` | verified | 24 | 14,960 | ASCII glyph/text queues, popups, pause and retry menus (PauseMenu/RetryMenu live in AsciiManager.cpp) |
+| `AsciiManager` | `src/ascii.rs`<br>`src/ascii/pause_menu.rs`<br>`src/ascii/continue_menu.rs` | verified | 24 | 14,960 | ASCII glyph/text queues, popups, pause and continue menus (PauseMenu/ContinueMenu live in ascii.cpp) |
 | `Stage` | `src/stage.rs`<br>`src/stage/std_parser.rs` | verified | 16 | 13,168 | Stage std/background script VM, camera/fog interpolation, object update and 3D stage drawing |
 | `EffectManager` | `src/effect.rs` | verified | 35 | 12,144 | Effect pool, weather/particle init and update physics, effect drawing |
 | `Supervisor` | `src/app.rs` | verified | 32 | 11,737 | Supervisor state machine, timing/config/audio orchestration, FPS counter and main loop |

@@ -1219,9 +1219,9 @@ impl Player {
         self.draw_inner(state, frame, true);
     }
 
-    /// `Player::OnDrawHighPrio`: while `isInRetryMenu` is set, bullets and the
+    /// `Player::OnDrawHighPrio`: while `isInContinueMenu` is set, bullets and the
     /// bomb overlay still draw but the player sprite/options are suppressed.
-    pub fn draw_in_retry_menu(&self, state: &GameState, frame: i32) {
+    pub fn draw_in_continue_menu(&self, state: &GameState, frame: i32) {
         self.draw_inner(state, frame, false);
     }
 

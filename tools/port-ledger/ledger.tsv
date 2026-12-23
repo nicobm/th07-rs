@@ -1,6 +1,6 @@
 cxx_module	rust_targets	status	notes
 AnmManager	src/spriteengine.rs;src/spriteengine/parser.rs	verified	ANM VM execution, script opcodes, sprites/textures, 2D/3D transforms, rendering and VM group helpers
-AsciiManager	src/ascii.rs;src/ascii/pause_menu.rs;src/ascii/retry_menu.rs	verified	ASCII glyph/text queues, popups, pause and retry menus (PauseMenu/RetryMenu live in AsciiManager.cpp)
+AsciiManager	src/ascii.rs;src/ascii/pause_menu.rs;src/ascii/continue_menu.rs	verified	ASCII glyph/text queues, popups, pause and continue menus (PauseMenu/ContinueMenu live in ascii.cpp)
 BombData	src/bomb.rs	verified	Supernatural Border bomb calculations and draws for all six shot types
 BulletManager	src/bullet.rs;src/enemy.rs	verified	Bullet pools, enemy bullet commands/shooters, lasers, spawn/cancel/update/draw
 EclManager	src/enemyscript.rs;src/enemy.rs	verified	ECL VM: variables, interpolation, spellcard start/end, synchronous spawn cores and RunEcl instruction dispatch

@@ -22,7 +22,7 @@ use crate::sound::{global_sound, sfx};
 use crate::ascii::{draw_text_centered, PopupManager};
 use crate::gui::dialogue::DialogueVm;
 use crate::ascii::pause_menu::{PauseMenu, PauseMenuOutcome};
-use crate::ascii::retry_menu::{RetryMenu, RetryMenuOutcome};
+use crate::ascii::continue_menu::{ContinueMenu, ContinueMenuOutcome};
 use crate::gui::{draw_hud, GuiHud, SpellcardBannerStats};
 
 /// Official Japanese window title (rendered natively via pure-Rust `ab_glyph`
@@ -57,7 +57,7 @@ pub struct Supervisor {
     pub popups: PopupManager,
     pub gui: GuiHud,
     pub pause_menu: PauseMenu,
-    pub retry_menu: RetryMenu,
+    pub continue_menu: ContinueMenu,
     pub result_screen: ResultScreen,
     /// `g_GameManager.maxRetries` (`MainMenu.cpp:2555-2566`, 3/4/5).
     pub max_retries: i32,
@@ -114,7 +114,7 @@ impl Supervisor {
             popups: PopupManager::new(),
             gui: GuiHud::new(),
             pause_menu: PauseMenu::new(),
-            retry_menu: RetryMenu::new(),
+            continue_menu: ContinueMenu::new(),
             result_screen: ResultScreen::new(),
             max_retries: 3,
             prev_input: 0,
@@ -992,12 +992,12 @@ impl Supervisor {
                     }
                     self.record_live_frame(game_input);
                     if game_over {
-                        // `Player::UpdateDeath` sets isInRetryMenu when
+                        // `Player::UpdateDeath` sets isInContinueMenu when
                         // livesRemaining <= 0; the chain freezes gameplay
-                        // while AsciiManager updates RetryMenu.
+                        // while AsciiManager updates ContinueMenu.
                         self.pause_game_time();
                         self.state = SupervisorState::Retry;
-                        self.retry_menu.begin();
+                        self.continue_menu.begin();
                     } else if stage_done {
                         self.advance_next_stage();
                     }
@@ -1013,7 +1013,7 @@ impl Supervisor {
             SupervisorState::Paused => {
                 let anm_guard = crate::spriteengine::global_anm().lock().ok();
                 let allow_audio_unpause = self.game.stage != 6 || self.gui.frame_counter >= 300;
-                let outcome = self.pause_menu.update(
+                let outcome = self.pause_menu.update_pause_menu(
                     input,
                     self.prev_input,
                     &self.game,
@@ -1054,7 +1054,7 @@ impl Supervisor {
                 let life_count = self.current_life_count();
                 let initial_bombs = self.initial_bombs();
                 let max_retries = self.max_retries;
-                let outcome = self.retry_menu.update(
+                let outcome = self.continue_menu.update_continue_menu(
                     input,
                     self.prev_input,
                     &mut self.game,
@@ -1066,8 +1066,8 @@ impl Supervisor {
                 );
                 drop(anm_guard);
                 match outcome {
-                    RetryMenuOutcome::Continue => {}
-                    RetryMenuOutcome::ContinueGame => {
+                    ContinueMenuOutcome::Continue => {}
+                    ContinueMenuOutcome::ContinueGame => {
                         self.scores.increment_continue_counts(
                             self.game.difficulty,
                             self.game.shot_type,
@@ -1075,12 +1075,12 @@ impl Supervisor {
                         self.resume_game_time();
                         self.state = SupervisorState::InGame;
                     }
-                    RetryMenuOutcome::ResultFromGame => {
+                    ContinueMenuOutcome::ResultFromGame => {
                         self.replay.commit_active_recording(self.game.score);
                         let practice = self.game.practice;
                         self.enter_result_screen(practice, false);
                     }
-                    RetryMenuOutcome::ReplayEnd => {
+                    ContinueMenuOutcome::ReplayEnd => {
                         self.replay.stop();
                         self.enter_main_menu();
                     }
@@ -1186,7 +1186,7 @@ impl Supervisor {
                     combat.draw();
                 }
                 if self.state == SupervisorState::Retry {
-                    self.player.draw_in_retry_menu(&self.game, self.frame);
+                    self.player.draw_in_continue_menu(&self.game, self.frame);
                 } else {
                     self.player.draw(&self.game, self.frame);
                 }
@@ -1267,12 +1267,12 @@ impl Supervisor {
                 if self.state == SupervisorState::Paused {
                     draw_solid_rect(32.0, 16.0, 384.0, 448.0, 0xaa10_0818, false);
                     if let Ok(anm) = crate::spriteengine::global_anm().lock() {
-                        self.pause_menu.draw(&anm);
+                        self.pause_menu.draw_pause_menu(&anm);
                     }
                 } else if self.state == SupervisorState::Retry {
                     draw_solid_rect(32.0, 16.0, 384.0, 448.0, 0xaa10_0818, false);
                     if let Ok(anm) = crate::spriteengine::global_anm().lock() {
-                        self.retry_menu.draw(&anm);
+                        self.continue_menu.draw_continue_menu(&anm);
                     }
                 }
                 if let Some(fade) = &self.demo_fade {
@@ -1519,17 +1519,17 @@ mod tests {
         sup.game = GameState::new(Difficulty::Normal, ShotType::ReimuA, 1, false);
         sup.player = Player::new(ShotType::ReimuA);
         sup.state = SupervisorState::Retry;
-        sup.retry_menu.begin();
+        sup.continue_menu.begin();
         sup.tick(0);
-        assert_eq!(sup.retry_menu.cur_state, 2);
+        assert_eq!(sup.continue_menu.cur_state, 2);
         for _ in 0..29 {
             sup.tick(0);
         }
         sup.tick(button::TH_BUTTON_UP);
-        assert_eq!(sup.retry_menu.cur_state, 1);
+        assert_eq!(sup.continue_menu.cur_state, 1);
         sup.tick(0);
         sup.tick(button::TH_BUTTON_SHOOT);
-        assert_eq!(sup.retry_menu.cur_state, 3);
+        assert_eq!(sup.continue_menu.cur_state, 3);
         for _ in 0..30 {
             sup.tick(0);
         }
@@ -1542,7 +1542,7 @@ mod tests {
         let mut practice = Supervisor::new();
         practice.game = GameState::new(Difficulty::Normal, ShotType::ReimuA, 1, true);
         practice.state = SupervisorState::Retry;
-        practice.retry_menu.begin();
+        practice.continue_menu.begin();
         practice.tick(0);
         assert_eq!(practice.state, SupervisorState::Result);
         assert_eq!(

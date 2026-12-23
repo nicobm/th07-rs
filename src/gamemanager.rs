@@ -375,7 +375,7 @@ impl GameState {
         }
     }
 
-    /// `RetryMenu::OnUpdate` continue path (`AsciiManager.cpp:969-1007`):
+    /// `ContinueMenu::OnUpdate` continue path (`AsciiManager.cpp:969-1007`):
     /// increments `numRetries`, resets the score to the retry count, restores
     /// lives/bombs/power/graze/point-item counters and resets cherry to
     /// `cherryStart` (normalized to 0 in this port).
@@ -810,7 +810,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn retry_continue_resets_game_state_matching_retry_menu_cpp() {
+    fn retry_continue_resets_game_state_matching_continue_menu_cpp() {
         let mut st = GameState {
             score: 12_345_670,
             lives: 0,

@@ -81,7 +81,7 @@ impl PauseMenu {
 
     /// `PauseMenu::OnUpdate` (`AsciiManager.cpp:443-790`).
     #[allow(clippy::too_many_arguments, clippy::collapsible_match)]
-    pub fn update(
+    pub fn update_pause_menu(
         &mut self,
         input: u16,
         prev_input: u16,
@@ -342,7 +342,7 @@ impl PauseMenu {
     }
 
     /// `PauseMenu::OnDraw` (`AsciiManager.cpp:792-820`).
-    pub fn draw(&self, anm: &AnmManager) {
+    pub fn draw_pause_menu(&self, anm: &AnmManager) {
         for vm in &self.menu_sprites {
             if vm.visible {
                 let _ = anm.draw_vm(vm);
@@ -364,7 +364,7 @@ mod tests {
         replay: bool,
     ) -> PauseMenuOutcome {
         let game = GameState::default();
-        pm.update(input, prev, &game, 0, replay, true, None)
+        pm.update_pause_menu(input, prev, &game, 0, replay, true, None)
     }
 
     fn press(pm: &mut PauseMenu, mask: u16, replay: bool) -> PauseMenuOutcome {

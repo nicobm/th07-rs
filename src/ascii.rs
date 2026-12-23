@@ -5,7 +5,7 @@
 //! continue menu modules live below.
 
 pub mod pause_menu;
-pub mod retry_menu;
+pub mod continue_menu;
 
 use crate::spriteengine::{draw_solid_rect, global_anm};
 

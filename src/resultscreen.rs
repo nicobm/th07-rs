@@ -2614,7 +2614,7 @@ impl ScoreData {
         self.total_runs = self.play_data[6].play_count;
     }
 
-    /// `RetryMenu::OnUpdate` continue path (`AsciiManager.cpp:988-1005`):
+    /// `ContinueMenu::OnUpdate` continue path (`AsciiManager.cpp:988-1005`):
     /// increments play/continue counters for the difficulty, shot type, and
     /// total bucket (index 6), capped at 999999.
     pub fn increment_continue_counts(
