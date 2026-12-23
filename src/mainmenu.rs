@@ -127,6 +127,46 @@ impl Default for MainMenu {
     }
 }
 
+/// `MainMenu::ShowButtonDigits` (`mainmenu.cpp`): the two sprite indices and
+/// visibility for a two-digit pad button binding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ButtonDigits {
+    pub visible: bool,
+    pub first_sprite: i32,
+    pub second_sprite: i32,
+}
+
+/// `MainMenu::ShowButtonDigits` (`mainmenu.cpp`): negative values hide both
+/// digit sprites; otherwise sprite indices advance by `value / 10 * 2` and
+/// `value % 10 * 2`.
+#[must_use]
+pub fn show_button_digits(first_base: i32, second_base: i32, value: i16) -> ButtonDigits {
+    if value < 0 {
+        ButtonDigits {
+            visible: false,
+            first_sprite: first_base,
+            second_sprite: second_base,
+        }
+    } else {
+        let v = i32::from(value);
+        ButtonDigits {
+            visible: true,
+            first_sprite: first_base + (v / 10) * 2,
+            second_sprite: second_base + (v % 10) * 2,
+        }
+    }
+}
+
+/// `MainMenu::ReassignButton` (`mainmenu.cpp`): replaces every controller
+/// mapping entry equal to `button` with `replacement`.
+pub fn reassign_button(mapping: &mut [i16; 9], button: i16, replacement: i16) {
+    for entry in mapping {
+        if *entry == button {
+            *entry = replacement;
+        }
+    }
+}
+
 impl MainMenu {
     #[must_use]
     pub fn new() -> Self {
@@ -1559,6 +1599,28 @@ mod tests {
         menu.cursor = 0;
         menu.update(button::TH_BUTTON_SHOOT, 0, &scores, Difficulty::Phantasm, &mut cfg);
         assert_eq!(menu.cursor, 2);
+    }
+
+    #[test]
+    fn key_config_helpers_match_mainmenu_cpp() {
+        let digits = show_button_digits(10, 20, 37);
+        assert_eq!(
+            digits,
+            ButtonDigits {
+                visible: true,
+                first_sprite: 16,
+                second_sprite: 34,
+            }
+        );
+        let hidden = show_button_digits(10, 20, -1);
+        assert!(!hidden.visible);
+        assert_eq!(hidden.first_sprite, 10);
+
+        let mut mapping = [0, 1, 2, 4, -1, -1, -1, -1, 3];
+        reassign_button(&mut mapping, 1, 99);
+        assert_eq!(mapping, [0, 99, 2, 4, -1, -1, -1, -1, 3]);
+        reassign_button(&mut mapping, 7, 0);
+        assert_eq!(mapping, [0, 99, 2, 4, -1, -1, -1, -1, 3]);
     }
 
     #[test]
