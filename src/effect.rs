@@ -740,15 +740,10 @@ impl EffectManager {
         }
     }
 
-    /// `EffectManager::OnDraw` alias.
-    pub fn on_draw(&self, mgr: &AnmManager) {
-        self.draw(mgr);
-    }
-
     /// `EffectManager::OnDraw`: draws layer 0 with `AnmManager::Draw`,
     /// layer 2 with `AnmManager::DrawBillboard`, then layer 3 with
     /// `AnmManager::Draw`.
-    pub fn draw(&self, mgr: &AnmManager) {
+    pub fn on_draw(&self, mgr: &AnmManager) {
         for &i in &self.layer[0] {
             let e = &self.effects[i];
             if e.vm.active_sprite_id < 0 || !e.vm.visible || !e.vm.active {

@@ -1,7 +1,6 @@
 //! `Cirno-Labs/th07/src/app.h` / `unsorted437903.cpp`: Touhou 07 `App` /
 //! `Supervisor` state machine, timing/config/audio orchestration and the
-//! 60 FPS Wayland/Vulkan/GL main loop. Legacy `crate::system` paths re-export
-//! this module.
+//! 60 FPS Wayland/Vulkan/GL main loop.
 
 pub mod controller;
 
@@ -1180,7 +1179,7 @@ impl Supervisor {
                         anm.set_color(0x8080_8080);
                     }
                     if let Ok(fx) = crate::effect::global_effects().lock() {
-                        fx.draw(&anm);
+                        fx.on_draw(&anm);
                     }
                 }
                 if let Some(combat) = &mut self.combat {

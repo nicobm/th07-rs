@@ -12,9 +12,6 @@ pub const COMMENT_SPRITE_COUNT: usize = 8;
 pub const MAX_MUSIC_TUNES: usize = 0x20;
 /// `MusicScreen::OnDraw`: shows ten list rows.
 pub const VISIBLE_TUNE_ROWS: i32 = 10;
-/// Legacy parser/UI constant name.
-pub const MAX_COMMENT_LINES: usize = COMMENT_SPRITE_COUNT;
-
 /// `struct MusicTune` fields (`musicscreen.h`): MIDI path, title and eight
 /// comment rows. Bytes are kept as-is (Shift-JIS) to match the C++ copies.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

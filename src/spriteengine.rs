@@ -1,7 +1,6 @@
 //! `Cirno-Labs/th07/src/spriteengine.cpp` / `sprite.h`: ANM v2 animation
 //! engine, multi-entry sprite/script registry, 2D sprite emitter, 3D
-//! perspective/fog quad emitter and VM. Legacy `crate::anm` paths re-export
-//! this module.
+//! perspective/fog quad emitter and VM.
 
 pub mod parser;
 

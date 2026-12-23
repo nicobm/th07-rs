@@ -1,6 +1,5 @@
 //! `Cirno-Labs/th07/src/gui.cpp` / `gui.h`: front-end HUD, spellcard/boss
-//! gauges, popups, and the dialogue (`MSG`) VM and rendering. Legacy `ui`
-//! paths re-export this module.
+//! gauges, popups, and the dialogue (`MSG`) VM and rendering.
 
 pub mod dialogue;
 pub mod msg_parser;

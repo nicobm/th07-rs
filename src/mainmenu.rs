@@ -905,7 +905,7 @@ impl MainMenu {
         };
         // The original descriptionSprites show only the eight comment lines;
         // the title is a separate title sprite.
-        for (i, line) in cmt.lines.iter().take(crate::musicscreen::MAX_COMMENT_LINES).enumerate() {
+        for (i, line) in cmt.lines.iter().take(crate::musicscreen::COMMENT_SPRITE_COUNT).enumerate() {
             // `UpdateList`: empty rows clear the sprite's visible flag instead
             // of rendering text, keeping the row slot (comment[0] is empty).
             if line.is_empty() {
