@@ -2420,6 +2420,57 @@ impl ScoreData {
             .is_some_and(|c| c.difficulty_cleared_with_retries[5] == 99)
     }
 
+    /// `GameManager::HasExtraOpen` (`gamemanager.cpp`): shot type cleared one
+    /// of Easy..Lunatic with no continues.
+    #[must_use]
+    pub fn has_extra_open(&self, shot_type: usize) -> bool {
+        self.has_reached_max_clears_any_difficulty(shot_type)
+    }
+
+    /// `GameManager::HasPhantasmOpen` (`gamemanager.cpp`): unlocks Phantasm
+    /// for `shot_type` once 60 spell cards and Extra are cleared, then
+    /// reports whether it is open.
+    pub fn has_phantasm_open(&mut self, shot_type: usize) -> bool {
+        let captured = self
+            .spellcards
+            .iter()
+            .filter(|s| s.num_successes_per_shot[6] > 0)
+            .count();
+        if captured >= 60
+            && let Some(clear) = self.clear_data.get_mut(shot_type)
+            && clear.difficulty_cleared_with_retries[4] == 99
+        {
+            clear.difficulty_cleared_with_retries[5] = 99;
+        }
+        self.has_unlocked_phantasm(shot_type)
+    }
+
+    /// `GameManager::AnyShotHasExtraOpen` (`gamemanager.cpp`).
+    #[must_use]
+    pub fn any_shot_has_extra_open(&self) -> bool {
+        (0..6).any(|shot| self.has_extra_open(shot))
+    }
+
+    /// `GameManager::IsPhantasmOpen` (`gamemanager.cpp`): unlocks Phantasm
+    /// for every Extra-cleared shot when 60 cards are captured.
+    pub fn is_phantasm_open(&mut self) -> bool {
+        let captured = self
+            .spellcards
+            .iter()
+            .filter(|s| s.num_successes_per_shot[6] > 0)
+            .count();
+        if captured >= 60 {
+            for clear in &mut self.clear_data {
+                if clear.difficulty_cleared_with_retries[4] == 99 {
+                    clear.difficulty_cleared_with_retries[5] = 99;
+                }
+            }
+        }
+        self.clear_data
+            .iter()
+            .any(|c| c.difficulty_cleared_with_retries[5] == 99)
+    }
+
     /// `GameManager::AddedCallback` (`GameManager.cpp:693-713`): at the
     /// beginning of stage `stage_num`, records `stage_num - 1` cleared stages.
     pub fn update_clrd_stage_clear(
@@ -2886,6 +2937,22 @@ impl ScoreData {
 #[cfg(test)]
 mod score_file_tests {
     use super::*;
+
+    #[test]
+    fn phantasm_open_helpers_match_cirno_game_manager() {
+        let mut sc = ScoreData::default();
+        sc.clear_data[0].difficulty_cleared_with_retries[1] = 99;
+        assert!(sc.has_extra_open(0));
+        assert!(sc.any_shot_has_extra_open());
+        assert!(!sc.is_phantasm_open());
+        sc.clear_data[0].difficulty_cleared_with_retries[4] = 99;
+        assert!(!sc.has_phantasm_open(0));
+        for card in sc.spellcards.iter_mut().take(60) {
+            card.num_successes_per_shot[6] = 1;
+        }
+        assert!(sc.has_phantasm_open(0));
+        assert!(sc.is_phantasm_open());
+    }
 
     #[test]
     fn plst_clock_updates_normalize_carries_like_supervisor_cpp() {
