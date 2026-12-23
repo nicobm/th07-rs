@@ -720,6 +720,135 @@ pub(crate) fn update_bullet_bounce(
     }
 
 
+    /// Bullet sprite height in pixels from `etama.anm`, falling back to the
+    /// canonical height for `bullet_type` when ANM assets are not loaded.
+pub(crate) fn bullet_height_px(
+        mgr: Option<&AnmManager>,
+        bullet_type: i32,
+        anm_entry: usize,
+        sprite_id: i32,
+    ) -> f32 {
+        mgr.and_then(|m| m.get_entry_sprite("etama.anm", anm_entry, sprite_id))
+            .map_or_else(|| bullet_type_layout(bullet_type).2, |sp| sp.height)
+    }
+
+    /// Bullet graze/hitbox full side length from the `grazeSize` table in
+    /// `BulletManager.cpp` (`x`/`y` are equal square sizes).
+pub(crate) fn bullet_graze_radius(
+        mgr: Option<&AnmManager>,
+        type_idx: i32,
+        anm_entry: usize,
+        sprite_id: i32,
+    ) -> f32 {
+        let height = mgr
+            .and_then(|m| m.get_entry_sprite("etama.anm", anm_entry, sprite_id))
+            .map_or_else(|| bullet_type_layout(type_idx).2, |sp| sp.height.max(sp.width));
+        let bullet_type = crate::bullet::BulletTypeId::from_u8(type_idx.clamp(0, 10) as u8);
+        crate::bullet::bullet_hitbox_and_collision(bullet_type, height).0
+    }
+    /// Applies the ECL laser operations gathered for this frame.
+pub(crate) fn apply_laser_ops(
+        lasers: &mut Vec<EnemyLaser>,
+        ops: Vec<LaserOp>,
+        player: &crate::player::Player,
+        screen_clear_time: i32,
+    ) {
+        for op in ops {
+            match op {
+                LaserOp::Spawn { id, props, x, y } => {
+                    // `SpawnLaserPattern` (`BulletManager.cpp:671`): suppress
+                    // non-immune lasers while screenClearTime is active.
+                    if screen_clear_time != 0 && props.flags & 4 == 0 {
+                        continue;
+                    }
+                    let angle = if props.laser_type == 0 {
+                        // MOVING: `AngleToPlayer + angle1`.
+                        (player.y - y).atan2(player.x - x) + props.angle1
+                    } else {
+                        props.angle1
+                    };
+                    lasers.push(EnemyLaser {
+                        id,
+                        x,
+                        y,
+                        angle: crate::core::zun_math::reduce_angle(angle),
+                        speed: props.speed1,
+                        start_offset: props.start_offset,
+                        end_offset: props.end_offset.max(props.start_offset),
+                        start_length: props.start_length,
+                        width: props.width.max(1.0),
+                        target_width: props.width.max(1.0),
+                        timer: 0,
+                        start_time: props.start_time.max(0),
+                        duration: props.duration.max(0),
+                        end_time: props.end_time.max(0),
+                        hitbox_start_time: props.hitbox_start_time.max(0),
+                        hitbox_end_time: props.hitbox_end_time.max(0),
+                        flags: props.flags,
+                        hide_warning: 0,
+                        // `SpawnLaserPattern` (`BulletManager.cpp:713-718`):
+                        // startTime == 0 starts already active.
+                        state: if props.start_time == 0 {
+                            LaserState::Active
+                        } else {
+                            LaserState::Spawning
+                        },
+                        sprite: props.sprite,
+                        sprite_offset: props.sprite_offset,
+                        color: 0xffff_77dd,
+                        grazed: false,
+                        active: true,
+                    });
+                }
+                LaserOp::AddAngle { id, delta } => {
+                    if let Some(l) = lasers.iter_mut().find(|l| l.id == id) {
+                        l.angle = crate::core::zun_math::reduce_angle(l.angle + delta);
+                    }
+                }
+                LaserOp::SetAngle { id, angle } => {
+                    if let Some(l) = lasers.iter_mut().find(|l| l.id == id) {
+                        l.angle = angle;
+                    }
+                }
+                LaserOp::AimAtPlayer { id, offset } => {
+                    if let Some(l) = lasers.iter_mut().find(|l| l.id == id) {
+                        l.angle = (player.y - l.y).atan2(player.x - l.x) + offset;
+                    }
+                }
+                LaserOp::SetPos { id, x, y } => {
+                    if let Some(l) = lasers.iter_mut().find(|l| l.id == id) {
+                        l.x = x;
+                        l.y = y;
+                    }
+                }
+                LaserOp::SetHideWarning { id, value } => {
+                    if let Some(l) = lasers.iter_mut().find(|l| l.id == id) {
+                        l.hide_warning = value;
+                    }
+                }
+                LaserOp::Stop { id } => {
+                    if let Some(l) = lasers.iter_mut().find(|l| l.id == id)
+                        && l.active && l.state != LaserState::Despawning {
+                            l.state = LaserState::Despawning;
+                            l.timer = 0;
+                            l.width = l.target_width;
+                        }
+                }
+                LaserOp::SetStartLength { id, length } => {
+                    if let Some(l) = lasers.iter_mut().find(|l| l.id == id) {
+                        l.start_length = length;
+                    }
+                }
+                LaserOp::SetOffsets { id, start, end } => {
+                    if let Some(l) = lasers.iter_mut().find(|l| l.id == id) {
+                        l.start_offset = start;
+                        l.end_offset = end;
+                    }
+                }
+            }
+        }
+    }
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -85,7 +85,7 @@ pub struct EclCallFrame {
 use crate::bullet::{
     BULLET_SPRITE_OFFSET_16PX, BulletCmdState, BulletCommand, BulletProps, BulletSpawnState,
     EnemyBullet, EnemyLaser, LaserOp, LaserProps, LaserState, bullet_despawn_duration,
-    bullet_script_ids, bullet_spawn_duration, bullet_type_layout, laser_beam_sprite,
+    bullet_script_ids, bullet_spawn_duration, bullet_type_layout, laser_beam_sprite, bullet_height_px, bullet_graze_radius, apply_laser_ops,
     play_bullet_sound, run_bullet_commands, update_bullet_commands,
 };
 use crate::screeneffect::{ScreenEffect, ScreenEffectType};
@@ -2155,32 +2155,6 @@ impl CombatWorld {
         rank as f32 * (high - low) / 32.0 + low
     }
 
-    /// Bullet sprite height in pixels from `etama.anm`, falling back to the
-    /// canonical height for `bullet_type` when ANM assets are not loaded.
-    fn bullet_height_px(
-        mgr: Option<&AnmManager>,
-        bullet_type: i32,
-        anm_entry: usize,
-        sprite_id: i32,
-    ) -> f32 {
-        mgr.and_then(|m| m.get_entry_sprite("etama.anm", anm_entry, sprite_id))
-            .map_or_else(|| bullet_type_layout(bullet_type).2, |sp| sp.height)
-    }
-
-    /// Bullet graze/hitbox full side length from the `grazeSize` table in
-    /// `BulletManager.cpp` (`x`/`y` are equal square sizes).
-    fn bullet_graze_radius(
-        mgr: Option<&AnmManager>,
-        type_idx: i32,
-        anm_entry: usize,
-        sprite_id: i32,
-    ) -> f32 {
-        let height = mgr
-            .and_then(|m| m.get_entry_sprite("etama.anm", anm_entry, sprite_id))
-            .map_or_else(|| bullet_type_layout(type_idx).2, |sp| sp.height.max(sp.width));
-        let bullet_type = crate::bullet::BulletTypeId::from_u8(type_idx.clamp(0, 10) as u8);
-        crate::bullet::bullet_hitbox_and_collision(bullet_type, height).0
-    }
 
     /// Evaluates a bullet-pattern instruction (`SpawnBulletPattern` argument
     /// decoding + rank scaling) and stores it on the enemy as
@@ -2271,7 +2245,7 @@ impl CombatWorld {
 
         let (anm_entry, base_sprite_id, _) = bullet_type_layout(bullet_type);
         let sprite_id = (base_sprite_id + sprite_offset).max(0);
-        let radius = Self::bullet_graze_radius(mgr, bullet_type, anm_entry, sprite_id);
+        let radius = bullet_graze_radius(mgr, bullet_type, anm_entry, sprite_id);
         let color = match sprite_offset.rem_euclid(4) {
             0 => 0xffff_6688,
             1 => 0xff66_bbff,
@@ -2318,108 +2292,6 @@ impl CombatWorld {
         );
     }
 
-    /// Applies the ECL laser operations gathered for this frame.
-    fn apply_laser_ops(
-        lasers: &mut Vec<EnemyLaser>,
-        ops: Vec<LaserOp>,
-        player: &crate::player::Player,
-        screen_clear_time: i32,
-    ) {
-        for op in ops {
-            match op {
-                LaserOp::Spawn { id, props, x, y } => {
-                    // `SpawnLaserPattern` (`BulletManager.cpp:671`): suppress
-                    // non-immune lasers while screenClearTime is active.
-                    if screen_clear_time != 0 && props.flags & 4 == 0 {
-                        continue;
-                    }
-                    let angle = if props.laser_type == 0 {
-                        // MOVING: `AngleToPlayer + angle1`.
-                        (player.y - y).atan2(player.x - x) + props.angle1
-                    } else {
-                        props.angle1
-                    };
-                    lasers.push(EnemyLaser {
-                        id,
-                        x,
-                        y,
-                        angle: crate::core::zun_math::reduce_angle(angle),
-                        speed: props.speed1,
-                        start_offset: props.start_offset,
-                        end_offset: props.end_offset.max(props.start_offset),
-                        start_length: props.start_length,
-                        width: props.width.max(1.0),
-                        target_width: props.width.max(1.0),
-                        timer: 0,
-                        start_time: props.start_time.max(0),
-                        duration: props.duration.max(0),
-                        end_time: props.end_time.max(0),
-                        hitbox_start_time: props.hitbox_start_time.max(0),
-                        hitbox_end_time: props.hitbox_end_time.max(0),
-                        flags: props.flags,
-                        hide_warning: 0,
-                        // `SpawnLaserPattern` (`BulletManager.cpp:713-718`):
-                        // startTime == 0 starts already active.
-                        state: if props.start_time == 0 {
-                            LaserState::Active
-                        } else {
-                            LaserState::Spawning
-                        },
-                        sprite: props.sprite,
-                        sprite_offset: props.sprite_offset,
-                        color: 0xffff_77dd,
-                        grazed: false,
-                        active: true,
-                    });
-                }
-                LaserOp::AddAngle { id, delta } => {
-                    if let Some(l) = lasers.iter_mut().find(|l| l.id == id) {
-                        l.angle = crate::core::zun_math::reduce_angle(l.angle + delta);
-                    }
-                }
-                LaserOp::SetAngle { id, angle } => {
-                    if let Some(l) = lasers.iter_mut().find(|l| l.id == id) {
-                        l.angle = angle;
-                    }
-                }
-                LaserOp::AimAtPlayer { id, offset } => {
-                    if let Some(l) = lasers.iter_mut().find(|l| l.id == id) {
-                        l.angle = (player.y - l.y).atan2(player.x - l.x) + offset;
-                    }
-                }
-                LaserOp::SetPos { id, x, y } => {
-                    if let Some(l) = lasers.iter_mut().find(|l| l.id == id) {
-                        l.x = x;
-                        l.y = y;
-                    }
-                }
-                LaserOp::SetHideWarning { id, value } => {
-                    if let Some(l) = lasers.iter_mut().find(|l| l.id == id) {
-                        l.hide_warning = value;
-                    }
-                }
-                LaserOp::Stop { id } => {
-                    if let Some(l) = lasers.iter_mut().find(|l| l.id == id)
-                        && l.active && l.state != LaserState::Despawning {
-                            l.state = LaserState::Despawning;
-                            l.timer = 0;
-                            l.width = l.target_width;
-                        }
-                }
-                LaserOp::SetStartLength { id, length } => {
-                    if let Some(l) = lasers.iter_mut().find(|l| l.id == id) {
-                        l.start_length = length;
-                    }
-                }
-                LaserOp::SetOffsets { id, start, end } => {
-                    if let Some(l) = lasers.iter_mut().find(|l| l.id == id) {
-                        l.start_offset = start;
-                        l.end_offset = end;
-                    }
-                }
-            }
-        }
-    }
 
     /// `Bullet::UpdateBulletBounce`: reflects the angle when the bullet leaves
     /// the playfield, at most `maxTimes` times (`0x800` only bounces on x).
@@ -2430,7 +2302,7 @@ impl CombatWorld {
         mgr: Option<&AnmManager>,
         props: &BulletProps,
     ) -> i32 {
-        let height = Self::bullet_height_px(
+        let height = bullet_height_px(
             mgr,
             props.bullet_type,
             props.anm_entry,
@@ -2979,7 +2851,7 @@ impl CombatWorld {
     ) -> BulletProps {
         let (anm_entry, base_sprite_id, _) = bullet_type_layout(bullet_type);
         let sprite_id = (base_sprite_id + sprite_offset).max(0);
-        let radius = Self::bullet_graze_radius(mgr, bullet_type, anm_entry, sprite_id);
+        let radius = bullet_graze_radius(mgr, bullet_type, anm_entry, sprite_id);
         let color = match sprite_offset.rem_euclid(4) {
             0 => 0xffff_6688,
             1 => 0xff66_bbff,
@@ -3244,7 +3116,7 @@ impl CombatWorld {
             if !b.active || b.spawn_state == BulletSpawnState::Despawn {
                 continue;
             }
-            let tall = Self::bullet_height_px(mgr, b.bullet_type, b.anm_entry, b.sprite_id) >= 60.0;
+            let tall = bullet_height_px(mgr, b.bullet_type, b.anm_entry, b.sprite_id) >= 60.0;
             if tall {
                 saved = Some((b.x, b.y));
                 b.active = false;
@@ -3390,7 +3262,7 @@ impl CombatWorld {
         b.anm_entry = anm_entry;
         b.sprite_id = sprite_id;
         b.base_sprite_id = base;
-        b.radius = Self::bullet_graze_radius(mgr, 5, anm_entry, sprite_id);
+        b.radius = bullet_graze_radius(mgr, 5, anm_entry, sprite_id);
         let props = BulletProps {
             bullet_type: 5,
             anm_entry,
@@ -3605,7 +3477,7 @@ impl CombatWorld {
             if !b.active {
                 continue;
             }
-            let h = Self::bullet_height_px(mgr, b.bullet_type, b.anm_entry, b.sprite_id);
+            let h = bullet_height_px(mgr, b.bullet_type, b.anm_entry, b.sprite_id);
             if h > 48.0 && b.y > ey - band && b.y < ey + band {
                 for j in 0..num_bullets {
                     let ox = b.x + self.rng.get_random_f32_in_range(32.0) - 16.0;
@@ -3852,7 +3724,7 @@ impl CombatWorld {
             if !b.active {
                 continue;
             }
-            let h = Self::bullet_height_px(mgr, b.bullet_type, b.anm_entry, b.sprite_id);
+            let h = bullet_height_px(mgr, b.bullet_type, b.anm_entry, b.sprite_id);
             if h > 48.0 && ey - trigger_h < b.y && b.y < ey + trigger_h {
                 for _ in 0..15 {
                     let ox = b.x + self.rng.get_random_f32_in_range(32.0) - 16.0;
@@ -3922,7 +3794,7 @@ impl CombatWorld {
             if !b.active || (b.ex_flags & 0x40) != 0 || (b.y - PLAYFIELD_Y) >= 320.0 {
                 continue;
             }
-            let h = Self::bullet_height_px(mgr, b.bullet_type, b.anm_entry, b.sprite_id);
+            let h = bullet_height_px(mgr, b.bullet_type, b.anm_entry, b.sprite_id);
             if h <= 60.0 {
                 continue;
             }
@@ -3993,7 +3865,7 @@ impl CombatWorld {
             if !b.active || (b.ex_flags & 0x40) != 0 || (b.y - PLAYFIELD_Y) >= 320.0 {
                 continue;
             }
-            let h = Self::bullet_height_px(mgr, b.bullet_type, b.anm_entry, b.sprite_id);
+            let h = bullet_height_px(mgr, b.bullet_type, b.anm_entry, b.sprite_id);
             if h <= 60.0 {
                 continue;
             }
@@ -6395,7 +6267,7 @@ impl CombatWorld {
             }
         }
         self.bullets.extend(out.new_bullets);
-        Self::apply_laser_ops(
+        apply_laser_ops(
             &mut self.lasers,
             out.laser_ops,
             player,
