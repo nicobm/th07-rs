@@ -78,8 +78,10 @@ Whenever a translation, refactor, test or parity change happens:
 
 1. Update the matching row(s) in `tools/port-ledger/ledger.tsv`.
 2. If C++ coverage changed, refresh `tools/port-ledger/cxx-authored.csv` from the
-   reference checkout (`resources/csv/funcs.csv`, `type == function`) using the same
-   module mapping rules as `tools/bin/port-ledger.rs`.
+   pinned Cirno-Labs checkout (`config/symbols.csv`, game functions with non-empty
+   size below `0x00461a90`) using `cargo run --release --bin port-ledger --
+   --reference /path/to/Cirno-Labs/th07 --refresh-snapshot` and the module mapping
+   rules in `tools/bin/port-ledger.rs`.
 3. Regenerate docs with `cargo run --release --bin port-ledger -- --write`.
 4. Verify with `cargo run --release --bin port-ledger -- --check` (and
    `--reference /path/to/Cirno-Labs/th07` when available).
@@ -89,12 +91,10 @@ Whenever a translation, refactor, test or parity change happens:
 6. Do not inflate statuses. Coverage percentages measure translated C++ code, not proof
    of full behavioral correctness.
 
-Note: unlike TH10, the original `resources/csv/funcs.csv` snapshot did not publish
-`config/functions.csv`, `config/function-origins.csv` or `config/matches.csv`. The
-snapshot rows are derived from `resources/csv/funcs.csv` with owner-based modules and
-address-span byte approximations; see `docs/TRANSLATION_LEDGER.md` for the exact
-methodology and limitations. During the Cirno-Labs rewrite, refresh the ledger mapping
-from the pinned Cirno-Labs reference.
+Note: `Cirno-Labs/th07` publishes `config/symbols.csv` (`address,size,name,symbol`)
+rather than the older `resources/csv/funcs.csv` address-span list. The snapshot rows
+use recorded function sizes with owner/source-unit-based modules; see
+`docs/TRANSLATION_LEDGER.md` for the exact methodology and limitations.
 
 ## Verification ledger
 

@@ -26,7 +26,7 @@ Supervisor	src/app.rs	verified	Supervisor state machine, timing/config/audio orc
 TextHelper	src/gdisurface.rs;src/gui/dialogue.rs;src/ascii.rs	verified	Win32 GDI TextOut is replaced by a pure-Rust ab_glyph rasterizer writing into TextHelper DIB buffers; format table, fallback allocation, pixel formats, alpha inversion, scratch surface copy and the 2x supersampled RenderTextToTextureBold pipeline are implemented and tested
 DSound	src/audio/output.rs;src/dsutil.rs	verified	DirectSound manager/buffer/streaming WAV classes replaced by pure-Rust oxisound-pulse mixer and WAV/PCM decoders; WAV parsing, streaming loop/restart, fade-out, SFX voice pool and millibel gain verified by Rust tests
 Pbg4Archive	src/archive.rs	verified	PBG4 archive open/lookup/decompress lifecycle and entry metadata
-Pbg4File	src/archive.rs	verified	PBG4 file reader wrapper and in-memory archive access
+Pbg4File	src/file.rs	verified	File/FileBase safe Rust wrapper over host file I/O matching Cirno-Labs file.cpp APIs
 Lzss	src/lzss.rs	verified	PBG4 LZSS compress/decompress and dictionary tree
 D3DXMath	src/compat/d3dx.rs	verified	Inline D3DX vector/matrix helpers emitted into the game binary
 ZunMath	src/core/zun_math.rs	verified	Header inline sincosf helper
