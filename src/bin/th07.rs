@@ -27,7 +27,7 @@ fn main() -> ExitCode {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "-h" | "--help" => {
+            "-h" | "--help" | "help" => {
                 print_usage();
                 return ExitCode::SUCCESS;
             }
@@ -38,7 +38,7 @@ fn main() -> ExitCode {
             "verify" => {
                 let Some(path) = args.get(i + 1) else {
                     eprintln!("Usage: th07 verify <DIR|ZIP>");
-                    return ExitCode::FAILURE;
+                    return ExitCode::from(2);
                 };
                 return match th07::installer::verify_command(std::path::Path::new(path)) {
                     Ok(()) => ExitCode::SUCCESS,
@@ -51,7 +51,7 @@ fn main() -> ExitCode {
             "install" => {
                 let Some(path) = args.get(i + 1) else {
                     eprintln!("Usage: th07 install <DIR|ZIP>");
-                    return ExitCode::FAILURE;
+                    return ExitCode::from(2);
                 };
                 return match th07::installer::install_command(std::path::Path::new(path)) {
                     Ok(()) => ExitCode::SUCCESS,
@@ -64,23 +64,33 @@ fn main() -> ExitCode {
             "--assets" => {
                 let Some(path) = args.get(i + 1) else {
                     eprintln!("--assets requires a directory path");
-                    return ExitCode::FAILURE;
+                    return ExitCode::from(2);
                 };
                 cli_assets = Some(PathBuf::from(path));
                 i += 2;
                 continue;
             }
+            other if other.starts_with("--assets=") => {
+                let value = &other["--assets=".len()..];
+                if value.is_empty() {
+                    eprintln!("--assets requires a directory path");
+                    return ExitCode::from(2);
+                }
+                cli_assets = Some(PathBuf::from(value));
+                i += 1;
+                continue;
+            }
             other => {
                 eprintln!("Unknown argument: {other}");
                 print_usage();
-                return ExitCode::FAILURE;
+                return ExitCode::from(2);
             }
         }
     }
 
     let Some(index) = th07::assets::discover_assets(cli_assets.as_deref()) else {
         th07::installer::print_missing_assets_help();
-        return ExitCode::FAILURE;
+        return ExitCode::from(2);
     };
 
     if let Err(e) = th07::assets::init_assets(index) {
