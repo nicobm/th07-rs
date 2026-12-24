@@ -1090,7 +1090,7 @@ impl Stage {
         let right = [right_v.x, right_v.y, right_v.z];
         let proj = d3dx_matrix_perspective_fov_lh(
             self.cam.fov.clamp(0.15, 2.2),
-            crate::platform::LOGICAL_WIDTH / crate::platform::LOGICAL_HEIGHT,
+            PLAYFIELD_W / PLAYFIELD_H,
             30.0,
             1800.0,
         );
@@ -1109,11 +1109,11 @@ impl Stage {
             let nx = vx / vw;
             let ny = vy / vw;
             let nz = vz / vw;
-            // `Stage::DrawLayer` calls `D3DXVec3Project` with `g_App.viewport`,
-            // the full 640x480 backbuffer viewport.
+            // `GameManager::OnUpdate` sets `g_App.viewport` to the playfield
+            // arena `(32, 16, 384, 448)`; `Stage::DrawLayer` projects against it.
             Some((
-                (nx + 1.0) * 0.5 * crate::platform::LOGICAL_WIDTH,
-                (1.0 - ny) * 0.5 * crate::platform::LOGICAL_HEIGHT,
+                PLAYFIELD_X + (nx + 1.0) * 0.5 * PLAYFIELD_W,
+                PLAYFIELD_Y + (1.0 - ny) * 0.5 * PLAYFIELD_H,
                 nz,
             ))
         };

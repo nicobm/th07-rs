@@ -20,8 +20,8 @@ use winit::window::{Fullscreen, Window, WindowAttributes, WindowLevel};
 
 use crate::core::button;
 
-pub const LOGICAL_WIDTH: f32 = 640.0;
-pub const LOGICAL_HEIGHT: f32 = 480.0;
+const LOGICAL_WIDTH: f32 = 640.0;
+const LOGICAL_HEIGHT: f32 = 480.0;
 
 /// Default client area for windowed mode (`1024x768`). The game still starts
 /// borderless fullscreen on the active monitor; leaving fullscreen restores

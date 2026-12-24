@@ -17,7 +17,7 @@ pub use crate::screeneffect::{ScreenEffect, ScreenEffectType};
 use crate::spriteengine::{AnmManager, AnmVm};
 use crate::core::zun_math;
 use crate::unsorted::Rng;
-use crate::gui::{PLAYFIELD_X, PLAYFIELD_Y};
+use crate::gui::{PLAYFIELD_H, PLAYFIELD_W, PLAYFIELD_X, PLAYFIELD_Y};
 
 pub const MAX_NORMAL_EFFECTS: usize = 400;
 pub const MAX_SPECIAL_EFFECTS: usize = 8;
@@ -828,17 +828,18 @@ fn billboard_screen_quad(
     let view = d3dx_matrix_look_at_lh(&eye, &at, &up);
     let proj = d3dx_matrix_perspective_fov_lh(
         cam_fov.clamp(0.15, 2.2),
-        crate::platform::LOGICAL_WIDTH / crate::platform::LOGICAL_HEIGHT,
+        PLAYFIELD_W / PLAYFIELD_H,
         30.0,
         1800.0,
     );
-    // `SpriteEngine::ProjectSprite` projects with `g_App.viewport`, the full
-    // 640x480 backbuffer viewport, not the 384x448 playfield viewport.
+    // `GameManager::OnUpdate` sets `g_App.viewport` to `arena`, the playfield
+    // rectangle `(32, 16, 384, 448)`; `SpriteEngine::ProjectSprite` projects
+    // against that viewport.
     let viewport = D3DVIEWPORT8 {
-        x: 0,
-        y: 0,
-        width: crate::platform::LOGICAL_WIDTH as u32,
-        height: crate::platform::LOGICAL_HEIGHT as u32,
+        x: PLAYFIELD_X as u32,
+        y: PLAYFIELD_Y as u32,
+        width: PLAYFIELD_W as u32,
+        height: PLAYFIELD_H as u32,
         minZ: 0.0,
         maxZ: 1.0,
     };
@@ -964,7 +965,7 @@ fn draw_projected_effect(
     let view = d3dx_matrix_look_at_lh(&eye, &at, &up);
     let proj = d3dx_matrix_perspective_fov_lh(
         cam_fov.clamp(0.15, 2.2),
-        crate::platform::LOGICAL_WIDTH / crate::platform::LOGICAL_HEIGHT,
+        PLAYFIELD_W / PLAYFIELD_H,
         30.0,
         1800.0,
     );
@@ -995,10 +996,10 @@ fn draw_projected_effect(
     world.m[3][1] = ty;
     world.m[3][2] = e.pos[2];
     let viewport = D3DVIEWPORT8 {
-        x: 0,
-        y: 0,
-        width: crate::platform::LOGICAL_WIDTH as u32,
-        height: crate::platform::LOGICAL_HEIGHT as u32,
+        x: PLAYFIELD_X as u32,
+        y: PLAYFIELD_Y as u32,
+        width: PLAYFIELD_W as u32,
+        height: PLAYFIELD_H as u32,
         minZ: 0.0,
         maxZ: 1.0,
     };
@@ -1540,7 +1541,7 @@ mod tests {
 
     #[test]
     fn billboard_screen_quad_matches_camera_projection_and_rotation() {
-        // Camera at origin looking +z; `g_App.viewport` center is (320, 240).
+        // Camera at origin looking +z, playfield viewport center is (224, 240).
         let quad = billboard_screen_quad(
             [0.0, 0.0, 100.0],
             [1.0, 1.0],
@@ -1556,9 +1557,9 @@ mod tests {
         .expect("quad in front of camera");
         let cx = (quad[0][0] + quad[1][0]) * 0.5;
         let cy = (quad[0][1] + quad[2][1]) * 0.5;
-        assert!((cx - 320.0).abs() < 1e-3);
-        assert!((cy - 240.0).abs() < 1e-3);
-        let focal = 240.0 / (std::f32::consts::FRAC_PI_6).tan();
+        assert!((cx - (PLAYFIELD_X + PLAYFIELD_W * 0.5)).abs() < 1e-3);
+        assert!((cy - (PLAYFIELD_Y + PLAYFIELD_H * 0.5)).abs() < 1e-3);
+        let focal = (PLAYFIELD_H * 0.5) / (std::f32::consts::FRAC_PI_6).tan();
         let expected_half = focal / 100.0 * 32.0;
         assert!((quad[1][0] - quad[0][0]).abs() > 2.0 * expected_half * 0.95);
         assert!(
