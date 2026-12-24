@@ -10,7 +10,7 @@ pub mod std_parser;
 use crate::spriteengine::{draw_quad_3d, draw_solid_rect, global_anm, AnmManager, AnmVm};
 use crate::compat::{
     d3dx_matrix_look_at_lh, d3dx_matrix_multiply, d3dx_matrix_perspective_fov_lh,
-    d3dx_vec3_cross, d3dx_vec3_normalize, D3DXVECTOR3,
+    d3dx_vec3_normalize, D3DXVECTOR3,
 };
 use crate::sound::global_sound;
 use crate::stage::std_parser::StdFile;
@@ -1079,14 +1079,18 @@ impl Stage {
         } else {
             D3DXVECTOR3::new(0.0, 1.0, 0.0)
         };
-        // `Stage::UpdateCamera` (`Stage.cpp:1177-1178`): right = lookAt x up.
-        let right_v = d3dx_vec3_normalize(&d3dx_vec3_cross(&look_v, &up));
-        let right = [right_v.x, right_v.y, right_v.z];
-
         let view = d3dx_matrix_look_at_lh(&eye, &at, &up);
+        // `Stage::DrawLayer` (`Stage.cpp:945-948`): the projected width of an
+        // `autoRotate == 2` quad is measured along `(viewMatrix._11, _12, _13)`.
+        let right_v = d3dx_vec3_normalize(&D3DXVECTOR3::new(
+            view.m[0][0],
+            view.m[0][1],
+            view.m[0][2],
+        ));
+        let right = [right_v.x, right_v.y, right_v.z];
         let proj = d3dx_matrix_perspective_fov_lh(
             self.cam.fov.clamp(0.15, 2.2),
-            PLAYFIELD_W / PLAYFIELD_H,
+            crate::platform::LOGICAL_WIDTH / crate::platform::LOGICAL_HEIGHT,
             30.0,
             1800.0,
         );
@@ -1105,9 +1109,11 @@ impl Stage {
             let nx = vx / vw;
             let ny = vy / vw;
             let nz = vz / vw;
+            // `Stage::DrawLayer` calls `D3DXVec3Project` with `g_App.viewport`,
+            // the full 640x480 backbuffer viewport.
             Some((
-                PLAYFIELD_X + (nx + 1.0) * 0.5 * PLAYFIELD_W,
-                PLAYFIELD_Y + (1.0 - ny) * 0.5 * PLAYFIELD_H,
+                (nx + 1.0) * 0.5 * crate::platform::LOGICAL_WIDTH,
+                (1.0 - ny) * 0.5 * crate::platform::LOGICAL_HEIGHT,
                 nz,
             ))
         };

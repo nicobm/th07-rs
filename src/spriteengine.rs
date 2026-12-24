@@ -1529,8 +1529,8 @@ pub fn draw_textured_quad(
     let _ = (texture_id, cx, cy, w, h, rot_z, uv, color, additive);
 }
 
-/// Submits a 3D perspective-projected textured quad clipped to the playfield
-/// viewport `(32, 16, 384, 448)` with linear distance fog.
+/// Submits a 3D perspective-projected textured quad in the full `g_App.viewport`
+/// `(0, 0, 640, 480)` with linear distance fog.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_quad_3d(
     texture_id: i32,
@@ -1565,7 +1565,7 @@ pub fn draw_quad_3d(
                 z_test: true,
             },
             is_3d: true,
-            viewport: [32.0, 16.0, 384.0, 448.0, 0.0, 1.0],
+            viewport: [0.0, 0.0, 640.0, 480.0, 0.0, 1.0],
         });
     }
     #[cfg(not(feature = "vulkan"))]
