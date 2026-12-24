@@ -202,6 +202,14 @@ impl AnmVm {
 
     /// Advances the ANM script VM by one 60 FPS frame.
     pub fn tick(&mut self, mgr: &AnmManager) {
+        let mut rng = mgr.rng.get();
+        self.tick_with_rng(mgr, &mut rng);
+        mgr.rng.set(rng);
+    }
+
+    /// Advances the ANM script VM by one 60 FPS frame using `rng` for
+    /// `ANM_RAND` / `ANM_RAND_FLOAT`, matching the original's shared `g_Rng`.
+    pub fn tick_with_rng(&mut self, mgr: &AnmManager, rng: &mut crate::unsorted::Rng) {
         if self.finished {
             return;
         }
@@ -518,17 +526,13 @@ impl AnmVm {
                         59 => {
                             // ANM_RAND
                             let max = self.anm_int_arg(ins, 1).max(0) as u32;
-                            let mut rng = mgr.rng.get();
                             let v = rng.get_random_u32_in_range(max) as i32;
-                            mgr.rng.set(rng);
                             self.anm_set_int_var(ins.arg_i32(0), v);
                         }
                         60 => {
                             // ANM_RAND_FLOAT
                             let range = self.anm_float_arg(ins, 1);
-                            let mut rng = mgr.rng.get();
                             let v = rng.get_random_f32_in_range(range);
-                            mgr.rng.set(rng);
                             self.anm_set_float_var(ins.arg_f32(0), v);
                         }
                         61..=66 => {
@@ -1977,6 +1981,28 @@ mod tests {
             (1.5..=2.5).contains(&vm.scale[0]) && vm.scale[0] == vm.scale[1],
             "flagged scale must resolve var10004, got {:?}",
             vm.scale
+        );
+    }
+
+    #[test]
+    fn tick_with_rng_draws_from_the_caller_stream() {
+        let mgr = manager_with_script(vec![instr_at(
+            0,
+            0,
+            60,
+            0,
+            &[10004.0f32.to_bits() as i32, 1.0f32.to_bits() as i32],
+        )]);
+        let mut vm = AnmVm::with_script("test.anm", 0);
+        let mut rng = crate::unsorted::Rng::new(7);
+        let before = rng.get_generated();
+        let mgr_before = mgr.rng.get().get_generated();
+        vm.tick_with_rng(&mgr, &mut rng);
+        assert!(rng.get_generated() > before, "caller Rng must advance");
+        assert_eq!(
+            mgr.rng.get().get_generated(),
+            mgr_before,
+            "manager Rng must stay untouched by tick_with_rng"
         );
     }
 

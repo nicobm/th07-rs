@@ -854,12 +854,13 @@ impl Player {
     fn spawn_hit_effect(
         id: i32,
         pos: [f32; 3],
+        rng: &mut Rng,
         ctx: Option<&crate::effect::EffectCtx>,
         mgr: Option<&AnmManager>,
     ) {
         if let Some(ctx) = ctx
             && let Ok(mut fx) = crate::effect::global_effects().lock() {
-                fx.spawn_effect(id, pos, 1, 0xffff_ffff, ctx, mgr);
+                fx.spawn_effect(id, pos, 1, 0xffff_ffff, rng, ctx, mgr);
             }
     }
 
@@ -906,6 +907,7 @@ impl Player {
             Self::spawn_hit_effect(
                 5,
                 [pos[0] - PLAYFIELD_X, pos[1] - PLAYFIELD_Y, 0.0],
+                rng,
                 ctx,
                 mgr,
             );
@@ -968,6 +970,7 @@ impl Player {
                         Self::spawn_hit_effect(
                             5,
                             [bullet.x - PLAYFIELD_X, center[1] - PLAYFIELD_Y, 0.0],
+                            rng,
                             ctx,
                             mgr,
                         );
@@ -987,6 +990,7 @@ impl Player {
                     Self::spawn_hit_effect(
                         5,
                         [bullet.x - PLAYFIELD_X, bullet.y - PLAYFIELD_Y, 0.0],
+                        rng,
                         ctx,
                         mgr,
                     );
@@ -1020,6 +1024,7 @@ impl Player {
                 Self::spawn_hit_effect(
                     effect_id,
                     [center[0] - PLAYFIELD_X, center[1] - PLAYFIELD_Y, 0.0],
+                    rng,
                     ctx,
                     mgr,
                 );

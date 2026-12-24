@@ -307,7 +307,7 @@ fn spawn_effect(
 ) -> Option<usize> {
     let ctx = effect_ctx(player, state);
     if let Ok(mut fx) = crate::effect::global_effects().lock() {
-        fx.spawn_effect(id, [pos[0], pos[1], 0.0], count, color, &ctx, mgr)
+        with_rng(|rng| fx.spawn_effect(id, [pos[0], pos[1], 0.0], count, color, rng, &ctx, mgr))
     } else {
         None
     }
@@ -324,15 +324,18 @@ fn spawn_bomb_special_effect(
 ) -> Option<usize> {
     let ctx = effect_ctx(player, state);
     if let Ok(mut fx) = crate::effect::global_effects().lock() {
-        fx.spawn_reserved_effect(
-            id,
-            [pos[0], pos[1], 0.0],
-            special_idx,
-            0,
-            color,
-            &ctx,
-            mgr,
-        )
+        with_rng(|rng| {
+            fx.spawn_reserved_effect(
+                id,
+                [pos[0], pos[1], 0.0],
+                special_idx,
+                0,
+                color,
+                rng,
+                &ctx,
+                mgr,
+            )
+        })
     } else {
         None
     }

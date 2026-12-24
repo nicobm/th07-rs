@@ -1525,7 +1525,9 @@ impl CombatWorld {
         if player.pending_break_border {
             player.pending_break_border = false;
             let effect_slot = if let Ok(mut fx) = crate::effect::global_effects().lock() {
-                let slot = fx.spawn_reserved_effect(28, pos, 4, 0, 0xffff_ffff, &ctx, mgr);
+                let slot = fx.spawn_reserved_effect(
+                    28, pos, 4, 0, 0xffff_ffff, &mut self.rng, &ctx, mgr,
+                );
                 if let Some(slot) = slot
                     && let Some(effect) = fx.effect_mut(slot) {
                         let vm = &mut effect.vm;
@@ -1546,7 +1548,9 @@ impl CombatWorld {
                 for i in 0..32 {
                     let angle = -std::f32::consts::PI
                         + i as f32 * std::f32::consts::PI / 16.0;
-                    if let Some(slot) = fx.spawn_effect(29, pos, 1, 0xffff_ffff, &ctx, mgr)
+                    if let Some(slot) = fx.spawn_effect(
+                        29, pos, 1, 0xffff_ffff, &mut self.rng, &ctx, mgr,
+                    )
                         && let Some(effect) = fx.effect_mut(slot) {
                             effect.direction = [angle.cos(), angle.sin(), 0.0];
                         }
@@ -1564,8 +1568,10 @@ impl CombatWorld {
         if player.pending_death_fx {
             player.pending_death_fx = false;
             if let Ok(mut fx) = crate::effect::global_effects().lock() {
-                fx.spawn_reserved_effect(12, pos, 3, 0, 0xff4040ff, &ctx, mgr);
-                fx.spawn_effect(6, pos, 16, 0xffff_ffff, &ctx, mgr);
+                fx.spawn_reserved_effect(
+                    12, pos, 3, 0, 0xff4040ff, &mut self.rng, &ctx, mgr,
+                );
+                fx.spawn_effect(6, pos, 16, 0xffff_ffff, &mut self.rng, &ctx, mgr);
             }
             if let Ok(snd) = global_sound().lock() {
                 snd.play_sfx(sfx::PICHUN);
@@ -2481,6 +2487,7 @@ impl CombatWorld {
         mgr: Option<&AnmManager>,
         ecl_globals: &EclGlobalsHandle,
         pos: [f32; 2],
+        rng: &mut Rng,
     ) {
         if !player.is_bomb_in_use() {
             if state.graze < 999_999 {
@@ -2505,7 +2512,7 @@ impl CombatWorld {
         };
         let ctx = Self::effect_ctx(player.x, player.y, state);
         if let Ok(mut fx) = crate::effect::global_effects().lock() {
-            fx.spawn_effect(8, [gx, gy, 0.0], count, color, &ctx, mgr);
+            fx.spawn_effect(8, [gx, gy, 0.0], count, color, rng, &ctx, mgr);
         }
         state.add_sub_rank(6);
         if let Ok(snd) = global_sound().lock() {
@@ -2542,7 +2549,7 @@ impl CombatWorld {
         if is_projectile && timer % 6 == 0 {
             let graze_size = [size[0] / 0.7, size[1] / 0.7];
             if player.check_graze(center, graze_size) == 1 {
-                Self::score_graze(player, state, mgr, ecl_globals, center);
+                Self::score_graze(player, state, mgr, ecl_globals, center, rng);
             }
         }
         let hit_size = [size[0] / 1.5, size[1] / 1.5];
@@ -2894,6 +2901,7 @@ impl CombatWorld {
                     [x - PLAYFIELD_X, y - PLAYFIELD_Y, 0.0],
                     1,
                     0xffff_ffff,
+                    &mut self.rng,
                     &ctx,
                     mgr,
                 );
@@ -4829,7 +4837,7 @@ impl CombatWorld {
                     let threshold = e.timer_cb_threshold;
                     if let Ok(mut fx) = crate::effect::global_effects().lock()
                         && let Some(slot) =
-                            fx.spawn_reserved_effect(25, pos, 1, 0, 0xffff_ffff, &ctx, mgr)
+                            fx.spawn_reserved_effect(25, pos, 1, 0, 0xffff_ffff, rng, &ctx, mgr)
                         {
                             if let Some(effect) = fx.effect_mut(slot) {
                                 effect.vm.interp_start[4] = 0;
@@ -5094,7 +5102,7 @@ impl CombatWorld {
                     let pos = [e.x - PLAYFIELD_X, e.y - PLAYFIELD_Y, e.z];
                     let mut spawned = None;
                     if let Ok(mut fx) = crate::effect::global_effects().lock() {
-                        spawned = fx.spawn_effect(13, pos, 1, color, &ctx, mgr);
+                        spawned = fx.spawn_effect(13, pos, 1, color, rng, &ctx, mgr);
                         if let Some(slot) = spawned
                             && let Some(effect) = fx.effect_mut(slot) {
                                 effect.direction =
@@ -5117,7 +5125,7 @@ impl CombatWorld {
                     let ctx = Self::effect_ctx(player_x, player_y, state);
                     let pos = [e.x - PLAYFIELD_X, e.y - PLAYFIELD_Y, e.z];
                     if let Ok(mut fx) = crate::effect::global_effects().lock() {
-                        fx.spawn_effect(id, pos, count, color, &ctx, mgr);
+                        fx.spawn_effect(id, pos, count, color, rng, &ctx, mgr);
                     }
                 }
                 118 => {
@@ -5134,7 +5142,7 @@ impl CombatWorld {
                     let ctx = Self::effect_ctx(player_x, player_y, state);
                     let pos = [e.x - PLAYFIELD_X, e.y - PLAYFIELD_Y, e.z];
                     if let Ok(mut fx) = crate::effect::global_effects().lock() {
-                        fx.spawn_effect_with_velocity(id, pos, custom, count, color, &ctx, mgr);
+                        fx.spawn_effect_with_velocity(id, pos, custom, count, color, rng, &ctx, mgr);
                     }
                 }
                 138 => {
@@ -6368,7 +6376,7 @@ impl CombatWorld {
             let ctx = Self::effect_ctx(player.x, player.y, state);
             if let Ok(mut fx) = crate::effect::global_effects().lock() {
                 for (id, pos, count) in pending_death_effects {
-                    fx.spawn_effect(id, pos, count, 0xffff_ffff, &ctx, mgr);
+                    fx.spawn_effect(id, pos, count, 0xffff_ffff, &mut self.rng, &ctx, mgr);
                 }
             }
         }
@@ -6733,7 +6741,7 @@ impl CombatWorld {
         if !pending_item_effects.is_empty()
             && let Ok(mut fx) = crate::effect::global_effects().lock() {
                 for pos in pending_item_effects {
-                    fx.spawn_effect(0, pos, 1, 0xffff_ffff, &shot_ctx, mgr);
+                    fx.spawn_effect(0, pos, 1, 0xffff_ffff, &mut self.rng, &shot_ctx, mgr);
                 }
             }
 
@@ -6896,7 +6904,7 @@ impl CombatWorld {
                     let res = player.check_graze([b.x, b.y], bullet_size);
                     if res == 1 {
                         b.grazed = true;
-                        Self::score_graze(player, state, mgr, ecl_globals, [b.x, b.y]);
+                        Self::score_graze(player, state, mgr, ecl_globals, [b.x, b.y], rng);
                     } else if res == 2 {
                         if b.more_flags & 0x1000 == 0 {
                             remove = true;
@@ -7005,6 +7013,7 @@ impl CombatWorld {
                                 mgr,
                                 ecl_globals,
                                 [player.x, player.y],
+                                rng,
                             );
                         }
                     }
@@ -7037,6 +7046,7 @@ impl CombatWorld {
                             mgr,
                             ecl_globals,
                             [player.x, player.y],
+                            rng,
                         );
                     }
                     if l.timer < l.duration {
@@ -7076,6 +7086,7 @@ impl CombatWorld {
                                 mgr,
                                 ecl_globals,
                                 [player.x, player.y],
+                                rng,
                             );
                         }
                     }
@@ -12220,7 +12231,8 @@ mod tests {
         let ctx = crate::effect::EffectCtx::default();
         let slot = {
             let mut fx = crate::effect::global_effects().lock().expect("effects");
-            fx.spawn_effect(3, [0.0; 3], 1, 0xffff_ffff, &ctx, None)
+            let mut rng = Rng::new(1);
+            fx.spawn_effect(3, [0.0; 3], 1, 0xffff_ffff, &mut rng, &ctx, None)
                 .expect("effect slot")
         };
         let mut e = enemy_running(0);
@@ -12270,8 +12282,18 @@ mod tests {
         let ctx = crate::effect::EffectCtx::default();
         let slot = {
             let mut fx = crate::effect::global_effects().lock().expect("effects");
-            fx.spawn_reserved_effect(25, [0.0, 0.0, 0.0], 7, 0, 0xffff_ffff, &ctx, None)
-                .expect("special effect slot")
+            let mut rng = Rng::new(1);
+            fx.spawn_reserved_effect(
+                25,
+                [0.0, 0.0, 0.0],
+                7,
+                0,
+                0xffff_ffff,
+                &mut rng,
+                &ctx,
+                None,
+            )
+            .expect("special effect slot")
         };
         let old_effect = crate::effect::global_effects()
             .lock()

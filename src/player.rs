@@ -435,15 +435,18 @@ impl Player {
         };
         let mgr_ref = mgr.or(guard.as_deref());
         let slot = if let Ok(mut fx) = crate::effect::global_effects().lock() {
-            let slot = fx.spawn_reserved_effect(
-                28,
-                [pos[0], pos[1], 0.0],
-                4,
-                0,
-                0xffff_ffff,
-                &ctx,
-                mgr_ref,
-            );
+            let slot = crate::core::global::with_rng(|rng| {
+                fx.spawn_reserved_effect(
+                    28,
+                    [pos[0], pos[1], 0.0],
+                    4,
+                    0,
+                    0xffff_ffff,
+                    rng,
+                    &ctx,
+                    mgr_ref,
+                )
+            });
             if let Some(slot) = slot
                 && let Some(effect) = fx.effect_mut(slot) {
                     let vm = &mut effect.vm;
@@ -1001,15 +1004,18 @@ impl Player {
         };
         let guard = global_anm().lock().ok();
         if let Ok(mut fx) = crate::effect::global_effects().lock() {
-            self.focus_effect = fx.spawn_reserved_effect(
-                24,
-                [self.x - PLAYFIELD_X, self.y - PLAYFIELD_Y, 0.0],
-                2,
-                0,
-                0xffff_ffff,
-                &ctx,
-                guard.as_deref(),
-            );
+            self.focus_effect = crate::core::global::with_rng(|rng| {
+                fx.spawn_reserved_effect(
+                    24,
+                    [self.x - PLAYFIELD_X, self.y - PLAYFIELD_Y, 0.0],
+                    2,
+                    0,
+                    0xffff_ffff,
+                    rng,
+                    &ctx,
+                    guard.as_deref(),
+                )
+            });
         }
     }
 
@@ -1751,8 +1757,18 @@ mod tests {
         };
         let slot = {
             let mut fx = crate::effect::global_effects().lock().expect("effects");
-            fx.spawn_reserved_effect(25, [0.0, 0.0, 0.0], 3, 0, 0xffff_ffff, &ctx, None)
-                .expect("special effect slot")
+            let mut rng = crate::unsorted::Rng::new(1);
+            fx.spawn_reserved_effect(
+                25,
+                [0.0, 0.0, 0.0],
+                3,
+                0,
+                0xffff_ffff,
+                &mut rng,
+                &ctx,
+                None,
+            )
+            .expect("special effect slot")
         };
         p.effect = Some(slot);
         p.player_state = PlayerState::Invulnerable;

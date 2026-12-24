@@ -935,16 +935,16 @@ impl Supervisor {
                         cherry: self.game.cherry,
                         cherry_max: self.game.cherry_max,
                     };
+                    let mut fx_rng = crate::core::global::get_rng();
                     if let Ok(anm) = crate::spriteengine::global_anm().lock()
                         && let Ok(mut fx) = crate::effect::global_effects().lock() {
-                            fx.rng = crate::core::global::get_rng();
                             fx.framerate_multiplier = self
                                 .combat
                                 .as_ref()
                                 .map_or(1.0, |c| c.effective_framerate_multiplier);
-                            fx.on_update(&anm, &fx_ctx);
-                            crate::core::global::set_rng(fx.rng);
+                            fx.on_update(&anm, &fx_ctx, &mut fx_rng);
                         }
+                    crate::core::global::set_rng(fx_rng);
                     let mut game_over = false;
                     let mut stage_done = false;
                     let mut popup_requests = Vec::new();

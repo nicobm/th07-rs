@@ -285,7 +285,11 @@ impl Effect {
 }
 
 
-/// `EffectManager`: the effect pool, its RNG and the per-frame draw layers.
+/// `EffectManager`: the effect pool and the per-frame draw layers.
+///
+/// The original draws effect-init randomness from the global `g_Rng`, so
+/// callers pass the active `Rng` into `spawn_*`/`on_update` instead of the
+/// manager owning a separate stream.
 pub struct EffectManager {
     pub effects: Vec<Effect>,
     next_index: usize,
@@ -296,7 +300,6 @@ pub struct EffectManager {
     pub frame_counter: i32,
     /// `globalColorMultiplier{R,G,B,A}` (`ECL_SET_GLOBAL_EFFECT_COLOR_MUL`, 140).
     pub global_color_mul: [f32; 4],
-    pub rng: Rng,
     /// `g_Supervisor.effectiveFramerateMultiplier` used by effect init
     /// callbacks (`EffectManager.cpp:112-113,134-135,338-339,...`).
     pub framerate_multiplier: f32,
@@ -321,7 +324,6 @@ impl EffectManager {
             layer: [Vec::new(), Vec::new(), Vec::new(), Vec::new()],
             frame_counter: 0,
             global_color_mul: [1.0; 4],
-            rng: Rng::new(0x7e57),
             framerate_multiplier: 1.0,
             stage_num: 1,
             stage_eff_anm: stage_effect_anm(1).to_owned(),
@@ -405,6 +407,7 @@ impl EffectManager {
         pos: [f32; 3],
         custom: [f32; 3],
         color: u32,
+        rng: &mut Rng,
         ctx: &EffectCtx,
         mgr: Option<&AnmManager>,
         z_write_disable: bool,
@@ -416,7 +419,7 @@ impl EffectManager {
             effect.vm = AnmVm::with_script(&key, info.script);
             // `SetAnmIdxAndExecuteScript` runs the script once immediately.
             if let Some(mgr) = mgr {
-                effect.vm.tick(mgr);
+                effect.vm.tick_with_rng(mgr, rng);
             }
             effect.vm.z_write_disable = z_write_disable;
             effect.vm.color = color;
@@ -438,13 +441,12 @@ impl EffectManager {
             effect.fade_out_time = 0;
             effect.draw_type = 0;
         }
-        self.run_init(slot, info.init, ctx);
+        self.run_init(slot, info.init, ctx, rng);
     }
 
-    fn run_init(&mut self, slot: usize, kind: InitKind, ctx: &EffectCtx) {
+    fn run_init(&mut self, slot: usize, kind: InitKind, ctx: &EffectCtx, rng: &mut Rng) {
         let mul = self.framerate_multiplier;
         let effect = &mut self.effects[slot];
-        let rng = &mut self.rng;
         match kind {
             InitKind::None => {}
             InitKind::DeceleratingBurst => {
@@ -508,12 +510,14 @@ impl EffectManager {
     }
 
     /// `SpawnEffect`: up to `count` copies of effect `id`.
+    #[allow(clippy::too_many_arguments)]
     pub fn spawn_effect(
         &mut self,
         id: i32,
         pos: [f32; 3],
         count: i32,
         color: u32,
+        rng: &mut Rng,
         ctx: &EffectCtx,
         mgr: Option<&AnmManager>,
     ) -> Option<usize> {
@@ -523,7 +527,7 @@ impl EffectManager {
         let mut last = None;
         for _ in 0..count.max(0) {
             let slot = self.take_slot()?;
-            self.prepare(slot, id, pos, [0.0; 3], color, ctx, mgr, true);
+            self.prepare(slot, id, pos, [0.0; 3], color, rng, ctx, mgr, true);
             last = Some(slot);
         }
         last
@@ -539,6 +543,7 @@ impl EffectManager {
         velocity: [f32; 3],
         count: i32,
         color: u32,
+        rng: &mut Rng,
         ctx: &EffectCtx,
         mgr: Option<&AnmManager>,
     ) -> Option<usize> {
@@ -548,7 +553,7 @@ impl EffectManager {
         let mut last = None;
         for _ in 0..count.max(0) {
             let slot = self.take_slot()?;
-            self.prepare(slot, id, pos, velocity, color, ctx, mgr, false);
+            self.prepare(slot, id, pos, velocity, color, rng, ctx, mgr, false);
             last = Some(slot);
         }
         last
@@ -564,6 +569,7 @@ impl EffectManager {
         slot: i32,
         _count: i32,
         color: u32,
+        rng: &mut Rng,
         ctx: &EffectCtx,
         mgr: Option<&AnmManager>,
     ) -> Option<usize> {
@@ -571,7 +577,7 @@ impl EffectManager {
             return None;
         }
         let slot = MAX_NORMAL_EFFECTS + slot.clamp(0, 7) as usize;
-        self.prepare(slot, id, pos, [0.0; 3], color, ctx, mgr, true);
+        self.prepare(slot, id, pos, [0.0; 3], color, rng, ctx, mgr, true);
         Some(slot)
     }
 
@@ -599,7 +605,7 @@ impl EffectManager {
 
     /// `EffectManager::OnUpdate`: run the per-type callback and the ANM script,
     /// retire finished effects and rebuild the draw layers.
-    pub fn on_update(&mut self, mgr: &AnmManager, ctx: &EffectCtx) {
+    pub fn on_update(&mut self, mgr: &AnmManager, ctx: &EffectCtx, rng: &mut Rng) {
         self.layer = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
         self.active_effects = 0;
         for i in 0..MAX_EFFECTS {
@@ -608,12 +614,12 @@ impl EffectManager {
             }
             self.active_effects += 1;
             let kind = self.effects[i].update;
-            let keep = update_effect(&mut self.effects[i], kind, ctx, &mut self.rng);
+            let keep = update_effect(&mut self.effects[i], kind, ctx);
             if !keep {
                 self.effects[i].in_use = false;
                 continue;
             }
-            self.effects[i].vm.tick(mgr);
+            self.effects[i].vm.tick_with_rng(mgr, rng);
             if self.effects[i].vm.finished {
                 self.effects[i].in_use = false;
                 continue;
@@ -1171,8 +1177,7 @@ fn weather_sprite(e: &mut Effect, rng: &mut Rng, ctx: &EffectCtx) {
 
 
 /// Runs one effect's `updateCallback`. `false` retires the effect.
-fn update_effect(e: &mut Effect, kind: UpdateKind, ctx: &EffectCtx, rng: &mut Rng) -> bool {
-    let _ = rng;
+fn update_effect(e: &mut Effect, kind: UpdateKind, ctx: &EffectCtx) -> bool {
     match kind {
         UpdateKind::None | UpdateKind::NoOp => true,
         UpdateKind::Physics => {
@@ -1387,8 +1392,9 @@ mod tests {
         let mgr = manager_with_etama(vec![(0xae, vec![instr(3, 0, &[1]), instr(20, 0, &[])])]);
         let mut fx = EffectManager::new();
         fx.reset_for_stage(1);
+        let mut rng = Rng::new(0x7e57);
         let slot = fx
-            .spawn_effect(3, [10.0, 20.0, 0.0], 2, 0xffff_ffff, &ctx(), Some(&mgr))
+            .spawn_effect(3, [10.0, 20.0, 0.0], 2, 0xffff_ffff, &mut rng, &ctx(), Some(&mgr))
             .expect("two slots");
         assert_eq!(slot, 1, "the second particle lands in slot 1");
         assert!(fx.effects[0].in_use && fx.effects[1].in_use);
@@ -1397,7 +1403,7 @@ mod tests {
         assert!(fx.effects[0].velocity[0].abs() > 0.0, "burst velocity set");
 
         let vx = fx.effects[0].velocity[0];
-        fx.on_update(&mgr, &ctx());
+        fx.on_update(&mgr, &ctx(), &mut rng);
         assert_eq!(fx.active_effects, 2);
         assert!(
             (fx.effects[0].pos[0] - (10.0 + vx)).abs() < 1e-4,
@@ -1418,16 +1424,35 @@ mod tests {
         ]);
         let mut fx = EffectManager::new();
         fx.reset_for_stage(1);
+        let mut rng = Rng::new(0x7e57);
         let normal = fx
-            .spawn_effect(3, [0.0; 3], 1, 0xffff_ffff, &ctx(), Some(&mgr))
+            .spawn_effect(3, [0.0; 3], 1, 0xffff_ffff, &mut rng, &ctx(), Some(&mgr))
             .expect("normal slot");
         assert!(fx.effects[normal].vm.z_write_disable);
         let ex = fx
-            .spawn_effect_with_velocity(3, [0.0; 3], [1.0; 3], 1, 0xffff_ffff, &ctx(), Some(&mgr))
+            .spawn_effect_with_velocity(
+                3,
+                [0.0; 3],
+                [1.0; 3],
+                1,
+                0xffff_ffff,
+                &mut rng,
+                &ctx(),
+                Some(&mgr),
+            )
             .expect("ex slot");
         assert!(!fx.effects[ex].vm.z_write_disable);
         let special = fx
-            .spawn_reserved_effect(25, [0.0; 3], 1, 0, 0xffff_ffff, &ctx(), Some(&mgr))
+            .spawn_reserved_effect(
+                25,
+                [0.0; 3],
+                1,
+                0,
+                0xffff_ffff,
+                &mut rng,
+                &ctx(),
+                Some(&mgr),
+            )
             .expect("special slot");
         assert!(fx.effects[special].vm.z_write_disable);
     }
@@ -1462,8 +1487,18 @@ mod tests {
         let mgr = manager_with_etama(vec![(0xda, vec![instr(3, 0, &[1]), instr(20, 0, &[])])]);
         let mut fx = EffectManager::new();
         fx.reset_for_stage(1);
+        let mut rng = Rng::new(0x7e57);
         let slot = fx
-            .spawn_reserved_effect(25, [0.0; 3], 1, 0, 0xffff_ffff, &ctx(), Some(&mgr))
+            .spawn_reserved_effect(
+                25,
+                [0.0; 3],
+                1,
+                0,
+                0xffff_ffff,
+                &mut rng,
+                &ctx(),
+                Some(&mgr),
+            )
             .expect("special slot");
         assert_eq!(slot, MAX_NORMAL_EFFECTS + 1);
         assert!(fx.effects[slot].in_use);
@@ -1476,11 +1511,12 @@ mod tests {
         let mgr = manager_with_etama(vec![(0xae, vec![instr(3, 0, &[1]), instr(2, 0, &[])])]);
         let mut fx = EffectManager::new();
         fx.reset_for_stage(1);
+        let mut rng = Rng::new(0x7e57);
         let slot = fx
-            .spawn_effect(3, [0.0; 3], 1, 0xffff_ffff, &ctx(), Some(&mgr))
+            .spawn_effect(3, [0.0; 3], 1, 0xffff_ffff, &mut rng, &ctx(), Some(&mgr))
             .expect("slot");
         assert!(fx.effects[slot].vm.finished, "spawn executed ANM_EXIT");
-        fx.on_update(&mgr, &ctx());
+        fx.on_update(&mgr, &ctx(), &mut rng);
         assert!(!fx.effects[slot].in_use, "finished effects leave the pool");
     }
 
@@ -1489,13 +1525,14 @@ mod tests {
         let mgr = manager_with_etama(vec![(0xae, vec![instr(3, 0, &[1]), instr(20, 0, &[])])]);
         let mut fx = EffectManager::new();
         fx.reset_for_stage(1);
+        let mut rng = Rng::new(0x7e57);
         for _ in 0..MAX_NORMAL_EFFECTS {
             assert!(fx
-                .spawn_effect(3, [0.0; 3], 1, 0xffff_ffff, &ctx(), Some(&mgr))
+                .spawn_effect(3, [0.0; 3], 1, 0xffff_ffff, &mut rng, &ctx(), Some(&mgr))
                 .is_some());
         }
         assert!(
-            fx.spawn_effect(3, [0.0; 3], 1, 0xffff_ffff, &ctx(), Some(&mgr))
+            fx.spawn_effect(3, [0.0; 3], 1, 0xffff_ffff, &mut rng, &ctx(), Some(&mgr))
                 .is_none(),
             "the normal bank is full"
         );
@@ -1560,14 +1597,45 @@ mod tests {
     }
 
     #[test]
+    fn weather_spawn_batches_advance_shared_rng_without_repeating() {
+        // `SpawnEffect` -> `EffectInitPetal20` draws from the global `g_Rng`.
+        // Consecutive batches must consume that single stream so each batch
+        // gets fresh positions and velocities instead of lining up in trails.
+        let ctx = EffectCtx {
+            cam_pos: [0.0, 0.0, -600.0],
+            cam_look: [0.0, 0.0, 1.0],
+            ..EffectCtx::default()
+        };
+        let mut fx = EffectManager::new();
+        fx.reset_for_stage(1);
+        let mut rng = Rng::new(0x1234);
+        let before = rng.get_generated();
+        fx.spawn_effect(20, [0.0; 3], 4, 0xffff_ffff, &mut rng, &ctx, None)
+            .expect("first batch");
+        let after_first = rng.get_generated();
+        assert!(after_first > before, "effect init must consume the shared Rng");
+        fx.spawn_effect(20, [0.0; 3], 4, 0xffff_ffff, &mut rng, &ctx, None)
+            .expect("second batch");
+        assert!(rng.get_generated() > after_first);
+
+        for i in 0..4 {
+            let a = &fx.effects[i];
+            let b = &fx.effects[4 + i];
+            assert_ne!(a.base_pos, b.base_pos);
+            assert_ne!(a.velocity, b.velocity);
+        }
+    }
+
+    #[test]
     fn modify_effect_1e_acceleration_targets_weather_id_30() {
         let mut fx = EffectManager::new();
         fx.reset_for_stage(1);
+        let mut rng = Rng::new(0x7e57);
         let s30 = fx
-            .spawn_effect(30, [0.0; 3], 1, 0xffff_ffff, &ctx(), None)
+            .spawn_effect(30, [0.0; 3], 1, 0xffff_ffff, &mut rng, &ctx(), None)
             .expect("slot 30");
         let s3 = fx
-            .spawn_effect(3, [0.0; 3], 1, 0xffff_ffff, &ctx(), None)
+            .spawn_effect(3, [0.0; 3], 1, 0xffff_ffff, &mut rng, &ctx(), None)
             .expect("slot 3");
         fx.modify_effect_1e_acceleration();
         assert!((fx.effects[s30].accel[2] - (-0.01)).abs() < 1e-6);
@@ -1580,8 +1648,10 @@ mod tests {
         let mut b = EffectManager::new();
         b.framerate_multiplier = 2.0;
         let ctx = EffectCtx::default();
-        a.spawn_effect(3, [0.0; 3], 1, 0xffff_ffff, &ctx, None);
-        b.spawn_effect(3, [0.0; 3], 1, 0xffff_ffff, &ctx, None);
+        let mut ra = Rng::new(0x7e57);
+        let mut rb = Rng::new(0x7e57);
+        a.spawn_effect(3, [0.0; 3], 1, 0xffff_ffff, &mut ra, &ctx, None);
+        b.spawn_effect(3, [0.0; 3], 1, 0xffff_ffff, &mut rb, &ctx, None);
         let ea = &a.effects[0];
         let eb = &b.effects[0];
         assert!((eb.velocity[0] - ea.velocity[0] * 2.0).abs() < 1e-5);
@@ -1592,8 +1662,10 @@ mod tests {
         let mut c = EffectManager::new();
         let mut d = EffectManager::new();
         d.framerate_multiplier = 2.0;
-        c.spawn_effect(20, [0.0; 3], 1, 0xffff_ffff, &ctx, None);
-        d.spawn_effect(20, [0.0; 3], 1, 0xffff_ffff, &ctx, None);
+        let mut rc = Rng::new(0x7e57);
+        let mut rd = Rng::new(0x7e57);
+        c.spawn_effect(20, [0.0; 3], 1, 0xffff_ffff, &mut rc, &ctx, None);
+        d.spawn_effect(20, [0.0; 3], 1, 0xffff_ffff, &mut rd, &ctx, None);
         let ec = &c.effects[0];
         let ed = &d.effects[0];
         assert!((ed.velocity[0] - ec.velocity[0] * 2.0).abs() < 1e-6);
