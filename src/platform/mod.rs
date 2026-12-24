@@ -198,7 +198,7 @@ const DEFAULT_PRIMARY_KEYS: [KeyCode; 9] = [
     KeyCode::KeyS,   // 5: Down
     KeyCode::KeyA,   // 6: Left
     KeyCode::KeyD,   // 7: Right
-    KeyCode::KeyU,   // 8: Skip
+    KeyCode::KeyI,   // 8: Skip
 ];
 
 const ACTION_BITS: [u16; 9] = [
@@ -275,7 +275,7 @@ pub fn set_primary_key(action: usize, code: KeyCode) {
     }
 }
 
-/// Restores all 9 primary keyboard bindings to their defaults (WASD + JKL + U/Esc).
+/// Restores all 9 primary keyboard bindings to their defaults (WASD + JKLI + Esc).
 pub fn reset_default_keys() {
     if let Ok(mut keys) = primary_keys().lock() {
         *keys = DEFAULT_PRIMARY_KEYS;
@@ -360,7 +360,7 @@ fn parse_key_name(name: &str) -> u16 {
         "bomb" | "k" | "x" => button::TH_BUTTON_BOMB,
         "focus" | "l" | "shift" => button::TH_BUTTON_FOCUS,
         "menu" | "esc" => button::TH_BUTTON_MENU,
-        "skip" | "u" | "ctrl" => button::TH_BUTTON_SKIP,
+        "skip" | "i" | "ctrl" => button::TH_BUTTON_SKIP,
         "enter" => button::TH_BUTTON_ENTER,
         "q" => button::TH_BUTTON_Q,
         "r" => button::TH_BUTTON_RESET,
@@ -2403,12 +2403,19 @@ mod tests {
     static KEY_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
-    fn pause_uses_enter_and_key_i_is_unbound() {
+    fn default_keys_use_wasd_jkli_enter_and_escape() {
         let _guard = KEY_TEST_LOCK.lock().expect("key test lock");
-        assert_eq!(key_bit(KeyCode::KeyI), 0);
+        assert_eq!(key_bit(KeyCode::KeyW), button::TH_BUTTON_UP);
+        assert_eq!(key_bit(KeyCode::KeyS), button::TH_BUTTON_DOWN);
+        assert_eq!(key_bit(KeyCode::KeyA), button::TH_BUTTON_LEFT);
+        assert_eq!(key_bit(KeyCode::KeyD), button::TH_BUTTON_RIGHT);
+        assert_eq!(key_bit(KeyCode::KeyJ), button::TH_BUTTON_SHOOT);
+        assert_eq!(key_bit(KeyCode::KeyK), button::TH_BUTTON_BOMB);
+        assert_eq!(key_bit(KeyCode::KeyL), button::TH_BUTTON_FOCUS);
+        assert_eq!(key_bit(KeyCode::KeyI), button::TH_BUTTON_SKIP);
         assert_eq!(key_bit(KeyCode::Enter), button::TH_BUTTON_ENTER);
         assert_eq!(key_bit(KeyCode::Escape), button::TH_BUTTON_MENU);
-        assert_eq!(parse_key_name("i"), 0);
+        assert_eq!(parse_key_name("i"), button::TH_BUTTON_SKIP);
         assert_eq!(parse_key_name("enter"), button::TH_BUTTON_ENTER);
         assert_eq!(parse_key_name("esc"), button::TH_BUTTON_MENU);
     }

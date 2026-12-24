@@ -778,7 +778,7 @@ impl Supervisor {
                 }
                 if !self.demo_mode
                     && !self.slow_mode_slow_active
-                    && (pressed(button::TH_BUTTON_MENU) || pressed(button::TH_BUTTON_ENTER))
+                    && pressed(button::TH_BUTTON_MENU)
                 {
                     self.pause_game_time();
                     self.state = SupervisorState::Paused;

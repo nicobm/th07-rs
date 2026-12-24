@@ -24,7 +24,7 @@ th07 --assets "/path/to/touhou7_folder"
 th07 --version    # th07 v1.0.0 (commit <short-hash>)
 ```
 
-Use `TH07_BACKEND=gl` to force OpenGL/Zink and `TH07_NO_AUDIO=1` to disable audio. Controls: `WASD` move, `J` shoot/confirm, `K` bomb/cancel, `L` focus, `U` skip dialogue, `F11`/`Alt+Enter` fullscreen, `Esc`/`Enter` pause; classic arrows/`Z`/`X`/`Shift` also work. USB/Bluetooth gamepads use the Xbox layout.
+Use `TH07_BACKEND=gl` to force OpenGL/Zink and `TH07_NO_AUDIO=1` to disable audio. Controls: `WASD` move, `J` shoot/confirm, `K` bomb/cancel, `L` focus, `I` skip dialogue, `Enter` accept, `Esc` pause/back, `F11`/`Alt+Enter` fullscreen; classic arrows/`Z`/`X`/`Shift` also work. USB/Bluetooth gamepads use the Xbox layout with plug-and-play hotplug (`A` shoot/confirm, `B` bomb/cancel, `RB` focus, `X` skip, `Start` pause/menu).
 
 ## Required Game Files
 

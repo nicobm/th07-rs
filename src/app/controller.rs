@@ -479,7 +479,7 @@ impl DeviceState {
                     BTN_B => bits |= button::TH_BUTTON_BOMB,
                     BTN_TR => bits |= button::TH_BUTTON_FOCUS,
                     BTN_X => bits |= button::TH_BUTTON_SKIP,
-                    BTN_START => bits |= button::TH_BUTTON_ENTER,
+                    BTN_START => bits |= button::TH_BUTTON_MENU,
                     // `BTN_SELECT` (Back/View) is intentionally unmapped:
                     // TH07's pause/menu button is not Select.
                     BTN_DPAD_UP => bits |= button::TH_BUTTON_UP,
@@ -526,7 +526,7 @@ impl DeviceState {
                 bits |= button::TH_BUTTON_SKIP;
             }
             if is_raw_pressed(7) || is_raw_pressed(9) {
-                bits |= button::TH_BUTTON_ENTER;
+                bits |= button::TH_BUTTON_MENU;
             }
         }
 
@@ -913,7 +913,7 @@ mod tests {
         dev.apply_js_event(JsEvent { time: 6, value: 0, event_type: JS_EVENT_BUTTON, number: 5 });
 
         dev.apply_js_event(JsEvent { time: 7, value: 1, event_type: JS_EVENT_BUTTON, number: 7 });
-        assert_eq!(dev.to_input_bits(map, 600, 600), button::TH_BUTTON_ENTER);
+        assert_eq!(dev.to_input_bits(map, 600, 600), button::TH_BUTTON_MENU);
         dev.apply_js_event(JsEvent { time: 8, value: 0, event_type: JS_EVENT_BUTTON, number: 7 });
 
         // SELECT / Back must not trigger pause (`TH_BUTTON_MENU`) or confirm.
