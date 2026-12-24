@@ -967,7 +967,7 @@ impl Supervisor {
                         framerate_multiplier = combat.effective_framerate_multiplier;
                         for e in &combat.enemies {
                             if e.active && e.is_boss && (0..4).contains(&e.boss_id) {
-                                let marker_x = if e.has_no_collision { -999.0 } else { e.x };
+                                let marker_x = if e.hidden { -999.0 } else { e.x };
                                 boss_marker_updates.push((
                                     e.boss_id as usize,
                                     marker_x,

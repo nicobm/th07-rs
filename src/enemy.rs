@@ -455,37 +455,41 @@ pub struct Enemy {
     pub hitbox: [f32; 3],
     /// `Enemy::grazeSize` (`ECL_SET_GRAZE_SIZE`, 153) — shot graze box.
     pub graze_box: [f32; 3],
-    /// `ECL_SET_HAS_CONTACT_HITBOX` (102).
-    pub has_contact_hitbox: bool,
-    /// `flags2.canDie` / `flags2.isHittable`.
-    pub can_die: bool,
-    pub is_hittable: bool,
-    /// `Enemy::canBeDamaged` (`ECL_SET_CAN_BE_DAMAGED`, 103).
-    pub can_be_damaged: bool,
-    /// `Enemy::deathType` (`ECL_SET_DEATH_TYPE`, 106).
-    pub death_type: i32,
-    /// `Enemy::primaryVmAutoRotate` (`ECL_SET_VM_AUTO_ROTATE`, 120).
-    pub vm_auto_rotate: bool,
-    /// `Enemy::deathAnm[3]` (`ECL_SET_DEATH_ANM`, 98).
+    /// `flags.contactDamage` (opcode 102): touching the player's hitbox is a
+    /// body contact (`Enemy::CheckPlayerContact`).
+    pub contact_damage: bool,
+    /// `flags.shootable` (opcode 116): can be shot, touched and killed.
+    pub shootable: bool,
+    /// `flags.hitByShots` (opcode 104): the player's shots and bombs hit it.
+    pub hit_by_shots: bool,
+    /// `flags.takesDamage` (opcode 103): shot damage comes off the life.
+    pub takes_damage: bool,
+    /// `flags.deathMode` (opcode 106).
+    pub death_mode: i32,
+    /// `flags.rotateSprite` (opcode 120): turns the main sprite (and trail
+    /// ghosts) with the enemy's angle.
+    pub rotate_sprite: bool,
+    /// `deathEffect` / `deathEffect2` / `deathEffect3` (opcode 98).
     pub death_anm: [i32; 3],
-    /// `Enemy::hasNoCollision` (`ECL_SET_HAS_NO_COLLISION`, 132). The original
-    /// skips contact damage, player-shot hits and the collision z-layers.
-    pub has_no_collision: bool,
-    /// `Enemy::invisibleOnBomb` (`EclManager.cpp:2265-2281`): Extra/Phantasm
-    /// bosses become uncollidable and hide their main sprite while a bomb is
-    /// active during boss spellcards from `SPELLCARD_EX_BOSS_1` onward.
+    /// `flags.hidden` (opcode 132): the enemy is not drawn (including its
+    /// trails, sub-sprites and following effects) and skips contact, shots
+    /// and target selection.
+    pub hidden: bool,
+    /// `flags.hiddenByBomb` (`enemyscript.cpp:2158-2167`): Extra/Phantasm
+    /// bosses hide their main sprite and skip contact/shots while a bomb is
+    /// active during spellcards from `SPELLCARD_EX_BOSS_1` onward.
     pub invisible_on_bomb: bool,
-    /// `Enemy::spellcardDelayTimer` (u16): one-frame linger before
-    /// `invisibleOnBomb` clears after the bomb ends.
+    /// `Enemy::hiddenByBombDelay` (u16): one-frame linger before
+    /// `hiddenByBomb` clears after the bomb ends.
     pub spellcard_delay_timer: u16,
-    /// `Enemy::isProjectile` (`ECL_SET_IS_PROJECTILE`, 136): the enemy behaves
-    /// like a bullet — it grazes, loses 10 life to the player hitbox instead of
-    /// killing the player, and drops point items when cleared.
-    pub is_projectile: bool,
-    /// `Enemy::isSurvivalSpellcard` (`ECL_SET_IS_SURVIVAL_SPELLCARD`, 135).
-    pub is_survival_spellcard: bool,
-    /// `Enemy::disableOOBDespawn` (`ECL_SET_DESPAWN_ON_OOB`, 137).
-    pub disable_oob_despawn: bool,
+    /// `flags.grazeable` (opcode 136): grazes the player every sixth frame
+    /// instead of taking body contact; also moves the enemy to draw list 2.
+    pub grazeable: bool,
+    /// `flags.keepSpellCard` (opcode 135): the timeout callback keeps the
+    /// spell card and bullets, as th06's.
+    pub keep_spell_card: bool,
+    /// `flags.staysOffscreen` (opcode 137): do not despawn once offscreen.
+    pub stays_offscreen: bool,
     /// `Enemy::isInBounds`: set once the enemy has entered the playfield;
     /// OOB despawn only applies after that point.
     pub is_in_bounds: bool,
@@ -585,20 +589,26 @@ pub struct Enemy {
     /// `Enemy::moveInterp` (`ECL_VAR_MOVE_INTERP_TARGET_*`).
     pub move_interp: [f32; 3],
     pub vm: AnmVm,
-    /// `Enemy::anmExDefaults` / `anmExFarLeft` / `anmExFarRight` / `anmExLeft`
-    /// / `anmExRight` / `anmExFlags` (`ECL_SET_MOVE_ANM`, 96).
-    pub anm_ex_defaults: i32,
-    pub anm_ex_far_left: i32,
-    pub anm_ex_far_right: i32,
-    pub anm_ex_left: i32,
-    pub anm_ex_right: i32,
-    pub anm_ex_flags: i32,
+    /// `Enemy::turnStill` / `turnStillFromLeft` / `turnStillFromRight` /
+    /// `turnLeft` / `turnRight` / `spriteDirection` (opcode 96).
+    pub turn_still: i32,
+    pub turn_still_from_left: i32,
+    pub turn_still_from_right: i32,
+    pub turn_left: i32,
+    pub turn_right: i32,
+    pub sprite_direction: i32,
     /// `Enemy::vms[2]`: `ECL_SET_SUB_ANM` (97). `None` = `anmFileIdx < 0`.
     pub sub_vms: [Option<AnmVm>; 2],
     pub active: bool,
 }
 
 impl Enemy {
+    /// `EnemyManager::OnUpdate` (`enemy.cpp:1046`): only active, non-hidden
+    /// enemies are inserted into the draw list.
+    fn in_draw_list(&self) -> bool {
+        self.active && !self.hidden
+    }
+
     /// `Enemy::ClampPos` (`enemy.cpp`): clamps to movement bounds when armed.
     pub fn clamp_position(&mut self) {
         if !self.has_move_bounds {
@@ -842,9 +852,9 @@ fn enemy_color2(e: &Enemy, color: u32) -> u32 {
 
 /// `EnemyManager::ActualOnDraw` primary VM state:
 /// `primaryVm.pos = enemy->pos + primaryVm.offset`, rotation driven by
-/// `primaryVmAutoRotate` or the VM script, color with `useColor2` override.
+/// `flags.rotateSprite` or the VM script, color with `useColor2` override.
 fn enemy_primary_draw_state(e: &Enemy) -> (f32, f32, f32, [f32; 2], u32) {
-    let rot = if e.vm_auto_rotate {
+    let rot = if e.rotate_sprite {
         e.angle
     } else {
         e.vm.rotation[2]
@@ -1078,30 +1088,30 @@ impl CombatWorld {
             laser_props: LaserProps::default(),
             laser_ids: [0; 32],
             laser_idx: 0,
-            anm_ex_defaults: -1,
-            anm_ex_far_left: -1,
-            anm_ex_far_right: -1,
-            anm_ex_left: -1,
-            anm_ex_right: -1,
-            anm_ex_flags: 255,
+            turn_still: -1,
+            turn_still_from_left: -1,
+            turn_still_from_right: -1,
+            turn_left: -1,
+            turn_right: -1,
+            sprite_direction: 0xff,
             sub_vms: [None, None],
             // `EnemyManager::Initialize` template defaults
             // (`EnemyManager.hpp:302,325`): 12x12 hitbox and contact damage on.
             hitbox: [12.0, 12.0, 12.0],
             graze_box: [0.0, 0.0, 0.0],
-            has_contact_hitbox: true,
-            can_die: true,
-            is_hittable: true,
-            can_be_damaged: true,
-            death_type: 0,
-            vm_auto_rotate: false,
+            contact_damage: true,
+            shootable: true,
+            hit_by_shots: true,
+            takes_damage: true,
+            death_mode: 0,
+            rotate_sprite: false,
             death_anm: [0, 0, 0],
-            has_no_collision: false,
+            hidden: false,
             invisible_on_bomb: false,
             spellcard_delay_timer: 0,
-            is_projectile: false,
-            is_survival_spellcard: false,
-            disable_oob_despawn: false,
+            grazeable: false,
+            keep_spell_card: false,
+            stays_offscreen: false,
             is_in_bounds: false,
             freeze_ecl_during_bombs: false,
             no_stack_ret: false,
@@ -1238,7 +1248,7 @@ impl CombatWorld {
                 continue;
             }
             e.hp = 0;
-            if e.is_projectile {
+            if e.grazeable {
                 self.items.push(Self::make_auto_item(
                     ItemKind::PointBullet,
                     e.x,
@@ -1282,7 +1292,7 @@ impl CombatWorld {
             }
             // `RemoveAllEnemies` triggers non-dying enemies' death callback
             // immediately (`EnemyManager.cpp:1520-1526`).
-            if !e.can_die
+            if !e.shootable
                 && let Some(cb) = e.death_cb_sub.take() {
                     e.life_cb_thresholds.fill(-1);
                     e.timer_cb_threshold = -1;
@@ -2539,14 +2549,14 @@ impl CombatWorld {
         rng: &mut Rng,
         mgr: Option<&AnmManager>,
         ecl_globals: &EclGlobalsHandle,
-        is_projectile: bool,
-        can_die: bool,
+        grazeable: bool,
+        shootable: bool,
         is_boss: bool,
         timer: i32,
         center: [f32; 2],
         size: [f32; 2],
     ) -> i32 {
-        if is_projectile && timer % 6 == 0 {
+        if grazeable && timer % 6 == 0 {
             let graze_size = [size[0] / 0.7, size[1] / 0.7];
             if player.check_graze(center, graze_size) == 1 {
                 Self::score_graze(player, state, mgr, ecl_globals, center, rng);
@@ -2554,9 +2564,9 @@ impl CombatWorld {
         }
         let hit_size = [size[0] / 1.5, size[1] / 1.5];
         if player.calc_killbox_collision(state, rng, center, hit_size) == 1
-            && can_die
+            && shootable
             && !is_boss
-            && !is_projectile
+            && !grazeable
         {
             10
         } else {
@@ -3691,7 +3701,7 @@ impl CombatWorld {
             return;
         }
         let pos = [e.x - PLAYFIELD_X, e.y - PLAYFIELD_Y, e.z];
-        let visible = !e.has_no_collision;
+        let visible = !e.hidden;
         if let Ok(mut fx) = crate::effect::global_effects().lock() {
             for i in 0..e.effects_num {
                 let Some(slot) = e.effects[i] else { continue };
@@ -3944,7 +3954,7 @@ impl CombatWorld {
             e.timer_cb_threshold = -1;
             e.timer_cb_sub = e.death_cb_sub;
             e.timer = 0;
-            if !e.is_survival_spellcard {
+            if !e.keep_spell_card {
                 if out.clear_bullets.is_none() {
                     out.clear_bullets = Some(false);
                 }
@@ -4932,17 +4942,17 @@ impl CombatWorld {
                     }
                 }
                 96 => {
-                    // ECL_SET_MOVE_ANM (`EclManager.cpp:1640-1647`): packs five
-                    // signed 16-bit animation script indices into args[0..3].
+                    // `enemyscript.cpp:1561-1567`: the five signed 16-bit
+                    // turning sprite script ids, then reset spriteDirection.
                     let w0 = ins.arg_i32(0);
                     let w1 = ins.arg_i32(1);
                     let w2 = ins.arg_i32(2);
-                    e.anm_ex_defaults = (w0 & 0xffff) as i16 as i32;
-                    e.anm_ex_far_left = ((w0 >> 16) & 0xffff) as i16 as i32;
-                    e.anm_ex_far_right = (w1 & 0xffff) as i16 as i32;
-                    e.anm_ex_left = ((w1 >> 16) & 0xffff) as i16 as i32;
-                    e.anm_ex_right = (w2 & 0xffff) as i16 as i32;
-                    e.anm_ex_flags = 255;
+                    e.turn_still = (w0 & 0xffff) as i16 as i32;
+                    e.turn_still_from_left = ((w0 >> 16) & 0xffff) as i16 as i32;
+                    e.turn_still_from_right = (w1 & 0xffff) as i16 as i32;
+                    e.turn_left = ((w1 >> 16) & 0xffff) as i16 as i32;
+                    e.turn_right = (w2 & 0xffff) as i16 as i32;
+                    e.sprite_direction = 0xff;
                 }
                 97 => {
                     // ECL_SET_SUB_ANM (`EclManager.cpp:1204-1220`):
@@ -4979,21 +4989,21 @@ impl CombatWorld {
                     }
                 }
                 103 => {
-                    // ECL_SET_CAN_BE_DAMAGED (`args[0].b[0]`)
-                    e.can_be_damaged = (ins.arg_i32(0) & 0xff) != 0;
+                    // `enemyscript.cpp:1582`: `flags.takesDamage`
+                    e.takes_damage = (ins.arg_i32(0) & 0xff) != 0;
                 }
                 104 => {
-                    // ECL_SET_IS_HITTABLE (`args[0].b[0]`)
-                    e.is_hittable = (ins.arg_i32(0) & 0xff) != 0;
+                    // `enemyscript.cpp:1585`: `flags.hitByShots`
+                    e.hit_by_shots = (ins.arg_i32(0) & 0xff) != 0;
                 }
-                106 => e.death_type = ins.arg_i32(0) & 0xff,
+                106 => e.death_mode = ins.arg_i32(0) & 0xff,
                 116 => {
-                    // ECL_SET_ENEMY_CAN_DIE (`args[0].b[0]`)
-                    e.can_die = (ins.arg_i32(0) & 0xff) != 0;
+                    // `enemyscript.cpp:1672`: `flags.shootable`
+                    e.shootable = (ins.arg_i32(0) & 0xff) != 0;
                 }
                 120 => {
-                    // ECL_SET_VM_AUTO_ROTATE (`args[0].b[0]`)
-                    e.vm_auto_rotate = (ins.arg_i32(0) & 0xff) != 0;
+                    // `enemyscript.cpp:1727`: `flags.rotateSprite`
+                    e.rotate_sprite = (ins.arg_i32(0) & 0xff) != 0;
                 }
                 121 => {
                     // ECL_RUN_EX_INS: one-shot EX instruction.
@@ -5023,20 +5033,29 @@ impl CombatWorld {
                     }
                 }
                 130 => e.no_stack_ret = (ins.arg_i32(0) & 0xff) != 0,
-                132 => e.has_no_collision = (ins.arg_i32(0) & 0xff) != 0,
+                132 => {
+                    // `enemyscript.cpp:1827`: `flags.hidden`
+                    e.hidden = (ins.arg_i32(0) & 0xff) != 0;
+                }
                 133 => {
-                    // ECL_BIND_TIMER_CALLBACK_TO_DEATH: the death callback also
-                    // becomes the timer callback, and the timer restarts.
+                    // `enemyscript.cpp:1830`: timerCallbackSub = deathSub and
+                    // reset callbackTimer.
                     e.timer_cb_sub = e.death_cb_sub;
                     e.timer = 0;
                 }
-                135 => e.is_survival_spellcard = (ins.arg_i32(0) & 0xff) != 0,
-                136 => {
-                    // ECL_SET_IS_PROJECTILE: the enemy behaves like a bullet
-                    // (`zLayer = 2` in the original; the port has no z layers).
-                    e.is_projectile = (ins.arg_i32(0) & 0xff) != 0;
+                135 => {
+                    // `enemyscript.cpp:1834`: `flags.keepSpellCard`
+                    e.keep_spell_card = (ins.arg_i32(0) & 0xff) != 0;
                 }
-                137 => e.disable_oob_despawn = (ins.arg_i32(0) & 0xff) != 0,
+                136 => {
+                    // `enemyscript.cpp:1837`: `flags.grazeable` and
+                    // `drawListIndex = 2`.
+                    e.grazeable = (ins.arg_i32(0) & 0xff) != 0;
+                }
+                137 => {
+                    // `enemyscript.cpp:1841`: `flags.staysOffscreen`
+                    e.stays_offscreen = (ins.arg_i32(0) & 0xff) != 0;
+                }
                 108 => {
                     // ECL_SET_INTERRUPT: store sub `arg0` under index `arg1`.
                     let slot = resolve_i(e, 1, rng).clamp(0, 31) as usize;
@@ -5331,8 +5350,8 @@ impl CombatWorld {
                     e.hitbox = [resolve_f(e, 0, rng), resolve_f(e, 1, rng), resolve_f(e, 2, rng)];
                 }
                 102 => {
-                    // ECL_SET_HAS_CONTACT_HITBOX (`instr->args[0].b[0]`)
-                    e.has_contact_hitbox = (ins.arg_i32(0) & 0xff) != 0;
+                    // `enemyscript.cpp:1579`: `flags.contactDamage`
+                    e.contact_damage = (ins.arg_i32(0) & 0xff) != 0;
                 }
                 153 => {
                     // ECL_SET_GRAZE_SIZE
@@ -5394,7 +5413,7 @@ impl CombatWorld {
         // `EclManager.cpp:2247-2264`: drain the spellcard capture score once
         // per frame for boss slot 0 while the spellcard is still capturing.
         if e.is_boss && e.boss_id == 0 {
-            let survival = e.is_survival_spellcard;
+            let survival = e.keep_spell_card;
             let globals = e.ecl_globals.clone();
             if let Ok(mut g) = globals.lock()
                 && g.spellcard_active && g.spellcard_capturing {
@@ -5735,11 +5754,11 @@ impl CombatWorld {
                     }
                 }
 
-                // `EnemyManager.cpp` direction animation switch
-                // (`EclManager.cpp:2109-2171`): `ECL_SET_MOVE_ANM` (96) selects
-                // default / far-left / far-right / left / right scripts based
-                // on horizontal velocity and `mirror`.
-                if e.hp > 0 && e.anm_ex_left >= 0 {
+                // `enemyscript.cpp:2018-2071`: the turning sprite scripts from
+                // opcode 96 are selected from horizontal velocity and
+                // `mirrored`, starting at `turnStill` when `spriteDirection`
+                // is still `0xff`.
+                if e.hp > 0 && e.turn_left >= 0 {
                     let dir = if !e.mirror {
                         if e.vx < -0.01 {
                             1
@@ -5755,19 +5774,19 @@ impl CombatWorld {
                     } else {
                         0
                     };
-                    if e.anm_ex_flags != dir {
+                    if e.sprite_direction != dir {
                         let script_id = match dir {
                             0 => {
-                                if e.anm_ex_flags == 255 {
-                                    e.anm_ex_defaults
-                                } else if e.anm_ex_flags == 1 {
-                                    e.anm_ex_far_left
+                                if e.sprite_direction == 255 {
+                                    e.turn_still
+                                } else if e.sprite_direction == 1 {
+                                    e.turn_still_from_left
                                 } else {
-                                    e.anm_ex_far_right
+                                    e.turn_still_from_right
                                 }
                             }
-                            1 => e.anm_ex_left,
-                            _ => e.anm_ex_right,
+                            1 => e.turn_left,
+                            _ => e.turn_right,
                         };
                         if script_id >= 0 {
                             e.vm = AnmVm::with_script(enm_anm, script_id as u32);
@@ -5775,7 +5794,7 @@ impl CombatWorld {
                                 e.vm.tick(mgr);
                             }
                         }
-                        e.anm_ex_flags = dir;
+                        e.sprite_direction = dir;
                     }
                 }
 
@@ -5794,7 +5813,7 @@ impl CombatWorld {
                     Some(sp) => (sp.width, sp.height),
                     None => {
                         if mgr.is_some_and(|m| m.get(&e.vm.anm_key).is_some()) {
-                            e.has_no_collision = true;
+                            e.hidden = true;
                         }
                         (e.hitbox[0].max(1.0), e.hitbox[1].max(1.0))
                     }
@@ -5805,10 +5824,10 @@ impl CombatWorld {
                     sw,
                     sh,
                 );
-                if !e.has_no_collision && !e.is_in_bounds && head_in {
+                if !e.hidden && !e.is_in_bounds && head_in {
                     e.is_in_bounds = true;
                 }
-                let should_oob_despawn = if e.is_in_bounds && !e.disable_oob_despawn {
+                let should_oob_despawn = if e.is_in_bounds && !e.stays_offscreen {
                     if e.trail_flags == 0 {
                         !head_in
                     } else if !head_in {
@@ -5838,10 +5857,10 @@ impl CombatWorld {
                 // `EnemyManager.cpp:576-595`). The hitbox is passed as full
                 // size; projectiles use size/0.7 for CheckGraze and size/1.5
                 // for CalcKillboxCollision, regular bodies use size/1.5.
-                if !e.has_no_collision
+                if !e.hidden
                     && !e.invisible_on_bomb
-                    && e.can_die
-                    && e.has_contact_hitbox
+                    && e.shootable
+                    && e.contact_damage
                 {
                     let base_box = [e.hitbox[0], e.hitbox[1]];
                     let loss = Self::enemy_contact_collision(
@@ -5850,8 +5869,8 @@ impl CombatWorld {
                         rng,
                         mgr,
                         ecl_globals,
-                        e.is_projectile,
-                        e.can_die,
+                        e.grazeable,
+                        e.shootable,
                         e.is_boss,
                         e.timer,
                         [e.x, e.y],
@@ -5881,8 +5900,8 @@ impl CombatWorld {
                                 rng,
                                 mgr,
                                 ecl_globals,
-                                e.is_projectile,
-                                e.can_die,
+                                e.grazeable,
+                                e.shootable,
                                 e.is_boss,
                                 e.timer,
                                 [p[0] + PLAYFIELD_X, p[1] + PLAYFIELD_Y],
@@ -5918,7 +5937,7 @@ impl CombatWorld {
                     continue;
                 }
                 e.hp = 0;
-                if !e.can_die
+                if !e.shootable
                     && let Some(cb) = e.death_cb_sub.take()
                 {
                     e.life_cb_thresholds.fill(-1);
@@ -6058,10 +6077,10 @@ impl CombatWorld {
             .map(|e| {
                 (
                     e.active,
-                    e.can_die,
-                    e.is_hittable,
-                    e.can_be_damaged,
-                    e.has_no_collision,
+                    e.shootable,
+                    e.hit_by_shots,
+                    e.takes_damage,
+                    e.hidden,
                     e.invisible_on_bomb,
                     e.is_boss,
                     e.x,
@@ -6077,10 +6096,10 @@ impl CombatWorld {
             e,
             (
                 active,
-                can_die,
-                is_hittable,
-                can_be_damaged,
-                has_no_collision,
+                shootable,
+                hit_by_shots,
+                takes_damage,
+                hidden,
                 invisible_on_bomb,
                 is_boss,
                 ex,
@@ -6100,7 +6119,7 @@ impl CombatWorld {
                 apply_enemy_damage_feedback(e, false);
                 continue;
             }
-            if !can_die || !is_hittable || has_no_collision || invisible_on_bomb {
+            if !shootable || !hit_by_shots || hidden || invisible_on_bomb {
                 e.last_collision_out = 0;
                 apply_enemy_damage_feedback(e, false);
                 continue;
@@ -6208,7 +6227,7 @@ impl CombatWorld {
                 damage = 70;
             }
             state.add_score((damage / 5 * 10) as u64);
-            if can_be_damaged {
+            if takes_damage {
                 if spellcard_active {
                     // `EnemyManager.cpp:847-875`: normal shots /7, bomb damage
                     // /2.5 only when the bomb was used during the spellcard,
@@ -6249,28 +6268,28 @@ impl CombatWorld {
         let mut boss_removed = false;
         let mut pending_death_effects: Vec<(i32, [f32; 3], i32)> = Vec::new();
         for (slot_idx, e) in self.enemies.iter_mut().enumerate() {
-            if !e.active || e.hp > 0 || !e.can_die {
+            if !e.active || e.hp > 0 || !e.shootable {
                 continue;
             }
             e.life_cb_thresholds.fill(-1);
             e.timer_cb_threshold = -1;
             e.timer_cb_sub = None;
             e.periodic_sub = None;
-            let death_type = e.death_type;
+            let death_mode = e.death_mode;
             state.replay_event_flags |= crate::replay::replay_event::ENEMY_KILLED;
             if e.is_boss {
                 // `EnemyManager.cpp:956,976`: bossPresent = 0 when a boss dies.
                 boss_removed = true;
             }
             let pos = [e.x - PLAYFIELD_X, e.y - PLAYFIELD_Y, e.z];
-            match death_type {
+            match death_mode {
                 3 => {
                     // ENEMY_DEATH_BOSS: consume the killing blow, keep the
                     // dying boss alive for its death callback (sub 51 for
                     // Letty), spawn the death effects and hide the HP bar.
                     e.hp = 1;
-                    e.can_be_damaged = false;
-                    e.death_type = 0;
+                    e.takes_damage = false;
+                    e.death_mode = 0;
                     if e.death_anm[0] >= 0 {
                         pending_death_effects.push((e.death_anm[0], pos, 1));
                         pending_death_effects.push((e.death_anm[0], pos, 1));
@@ -6281,7 +6300,7 @@ impl CombatWorld {
                     // ENEMY_DEATH_SCORE_ONLY (midbosses): score, stop dying,
                     // then fall through to the item-drop branch below.
                     state.add_score(e.score_value);
-                    e.can_die = false;
+                    e.shootable = false;
                     if e.is_boss {
                         Self::reset_enemy_effects(e);
                     }
@@ -6296,7 +6315,7 @@ impl CombatWorld {
                 }
                 _ => {}
             }
-            if death_type != 3 {
+            if death_mode != 3 {
                 let drop_state = if e.last_collision_out != 0 {
                     ItemState::AutoCollect
                 } else {
@@ -7216,6 +7235,11 @@ impl CombatWorld {
         }
 
         for e in &self.enemies {
+            // `EnemyManager::OnUpdate` (`enemy.cpp:1046-1050`) only adds an
+            // enemy to the draw list when it is active and not hidden.
+            if !e.in_draw_list() {
+                continue;
+            }
             let sp_id = if e.vm.active_sprite_id >= 0 {
                 e.vm.active_sprite_id
             } else if e.is_boss {
@@ -7242,7 +7266,7 @@ impl CombatWorld {
                         while j < limit {
                             let p = e.enemy_history[j].pos;
                             if p[0] >= -990.0 {
-                                let rot = if e.vm_auto_rotate {
+                                let rot = if e.rotate_sprite {
                                     e.enemy_history[j].angle
                                 } else {
                                     e.vm.rotation[2]
@@ -7524,6 +7548,19 @@ mod tests {
         let mut e = CombatWorld::make_enemy("stg1enm.anm", None, 1, 192.0, 100.0, 100, 0, 1000);
         e.sub_id = Some(sub_id);
         e
+    }
+
+    #[test]
+    fn hidden_and_inactive_enemies_are_excluded_from_draw_list() {
+        // `enemy.cpp:1046`: the draw list only receives active, non-hidden
+        // enemies, so opcode 132 hidden controllers stay invisible.
+        let mut e = enemy_running(0);
+        assert!(e.in_draw_list());
+        e.hidden = true;
+        assert!(!e.in_draw_list());
+        e.hidden = false;
+        e.active = false;
+        assert!(!e.in_draw_list());
     }
 
     fn step_enemy(e: &mut Enemy, world: &CombatWorld) {
@@ -8016,7 +8053,7 @@ mod tests {
 
         let mut e = enemy_running(0);
         e.sub_id = None;
-        e.has_contact_hitbox = true;
+        e.contact_damage = true;
         e.hitbox = [16.0, 16.0, 16.0];
         e.x = player.x;
         e.y = player.y;
@@ -8103,7 +8140,7 @@ mod tests {
         player.invuln_timer = 0;
         let mut e = enemy_running(0);
         e.sub_id = None;
-        e.has_contact_hitbox = true;
+        e.contact_damage = true;
         e.hitbox = [8.0, 8.0, 8.0];
         e.trail_flags = 1;
         e.trail_count = 12;
@@ -8704,7 +8741,7 @@ mod tests {
         // entities (slots 1..3), and immediately broadcast run_interrupt 0 to
         // them in the same frame. Each sister's t0 script registers its boss
         // slot and installs interrupt 0 -> entrance sub (4/5/6), which clears
-        // has_no_collision. The controller then polls slot 1..3 ECL var 10061
+        // hidden. The controller then polls slot 1..3 ECL var 10061
         // (lastDamage) at t1 to mirror shot damage onto its shared HP.
         let mut poll = ins(43, 1, 72, &[10000, 10061, 1]);
         poll.param_mask = 0x0003;
@@ -8803,7 +8840,7 @@ mod tests {
             assert!(sister.is_boss, "sister registered as boss");
             assert_eq!(sister.boss_id, slot);
             assert!(
-                !sister.has_no_collision,
+                !sister.hidden,
                 "t0 broadcast interrupt ran the entrance sub in the same frame"
             );
             assert_eq!(
@@ -9131,10 +9168,10 @@ mod tests {
     }
 
     #[test]
-    fn is_hittable_false_and_can_be_damaged_false_block_damage() {
+    fn hit_by_shots_false_and_takes_damage_false_block_damage() {
         let mut world = world_with_sub(Vec::new());
         let mut e = enemy_running(0);
-        e.is_hittable = false;
+        e.hit_by_shots = false;
         e.hitbox = [32.0, 32.0, 32.0];
         world.enemies.push(e);
         world.enemies[0].x = 200.0;
@@ -9147,8 +9184,8 @@ mod tests {
         assert_eq!(world.enemies[0].hp, 100, "`isHittable` blocks damage");
 
         // `canBeDamaged = false` blocks it just the same.
-        world.enemies[0].is_hittable = true;
-        world.enemies[0].can_be_damaged = false;
+        world.enemies[0].hit_by_shots = true;
+        world.enemies[0].takes_damage = false;
         player.bullets.push(PlayerBullet::simple(200.0, 200.0, 0.0, 0.0, 10, false));
         world.update(&mut player, &mut state, false, false);
         assert_eq!(world.enemies[0].hp, 100, "`canBeDamaged` blocks damage");
@@ -9882,7 +9919,7 @@ mod tests {
             0,
             100,
         );
-        e.is_projectile = true;
+        e.grazeable = true;
         e.trail_flags = 1;
         e.trail_count = 12;
         for (i, node) in e.enemy_history.iter_mut().take(12).enumerate() {
@@ -10351,7 +10388,7 @@ mod tests {
     fn enemy_template_defaults_and_end_of_frame_timer_match_cpp() {
         let e = CombatWorld::make_enemy("stg1enm.anm", None, 0, 100.0, 100.0, 10, 0, 100);
         assert_eq!(e.hitbox, [12.0, 12.0, 12.0]);
-        assert!(e.has_contact_hitbox);
+        assert!(e.contact_damage);
         assert_eq!((e.vx, e.vy, e.speed, e.angle), (0.0, 0.0, 0.0, 0.0));
         let props = e.bullet_props.expect("template bullet props");
         assert_eq!((props.sound_idx, props.sound_override), (7, 25));
@@ -10377,8 +10414,8 @@ mod tests {
         player.invuln_timer = 0;
         let mut e = enemy_running(0);
         e.sub_id = None;
-        e.has_contact_hitbox = true;
-        e.can_die = true;
+        e.contact_damage = true;
+        e.shootable = true;
         e.hitbox = [30.0, 30.0, 0.0];
         e.hp = 100;
         e.x = player.x;
@@ -10397,9 +10434,9 @@ mod tests {
         player.invuln_timer = 0;
         let mut e = enemy_running(0);
         e.sub_id = None;
-        e.has_contact_hitbox = true;
-        e.can_die = true;
-        e.is_projectile = true;
+        e.contact_damage = true;
+        e.shootable = true;
+        e.grazeable = true;
         e.hitbox = [30.0, 30.0, 0.0];
         e.hp = 100;
         e.timer = 6; // timer is tested before the end-of-frame increment
@@ -10664,8 +10701,8 @@ mod tests {
         boss.is_boss = true;
         boss.boss_id = 0;
         boss.hp = 0;
-        boss.can_die = true;
-        boss.death_type = 0;
+        boss.shootable = true;
+        boss.death_mode = 0;
         boss.score_value = 0;
         boss.item_drop = -2;
         boss.ecl_globals = world.ecl_globals.clone();
@@ -10756,10 +10793,10 @@ mod tests {
     }
 
     #[test]
-    fn has_no_collision_lets_player_shots_through() {
+    fn hidden_lets_player_shots_through() {
         let mut world = world_with_subs(vec![vec![]]);
         let mut e = enemy_running(0);
-        e.has_no_collision = true;
+        e.hidden = true;
         e.hp = 100;
         let (ex, ey) = (e.x, e.y);
         world.enemies.push(e);
@@ -10781,7 +10818,7 @@ mod tests {
     fn despawn_on_oob_can_be_disabled() {
         let mut world = world_with_subs(vec![vec![]]);
         let mut stays = enemy_running(0);
-        stays.disable_oob_despawn = true;
+        stays.stays_offscreen = true;
         stays.is_in_bounds = true;
         stays.y = PLAYFIELD_Y + PLAYFIELD_H + 500.0;
         let mut dies = enemy_running(0);
@@ -10803,8 +10840,8 @@ mod tests {
             "the in-bounds enemy despawns out of bounds"
         );
         assert!(
-            world.enemies[0].disable_oob_despawn && world.enemies[0].active,
-            "ECL_SET_DESPAWN_ON_OOB(1) keeps the enemy alive"
+            world.enemies[0].stays_offscreen && world.enemies[0].active,
+            "flags.staysOffscreen (opcode 137) keeps the enemy alive"
         );
         assert!(!world.enemies[1].is_in_bounds);
         assert_eq!(
@@ -11522,15 +11559,15 @@ mod tests {
     }
 
     #[test]
-    fn boss_death_type_consumes_kill_and_runs_death_callback() {
+    fn boss_death_mode_consumes_kill_and_runs_death_callback() {
         let mut world = world_with_subs(vec![vec![], vec![]]);
         let mut boss = enemy_running(0);
         boss.is_boss = true;
         boss.boss_id = 0;
         boss.hp = 0;
-        boss.can_die = true;
-        boss.can_be_damaged = true;
-        boss.death_type = 3; // ENEMY_DEATH_BOSS
+        boss.shootable = true;
+        boss.takes_damage = true;
+        boss.death_mode = 3; // ENEMY_DEATH_BOSS
         boss.death_cb_sub = Some(1);
         boss.death_anm = [0, 3, 0];
         boss.bullet_rank_speed = [0.7, -0.7];
@@ -11542,8 +11579,8 @@ mod tests {
         let boss = &world.enemies[0];
         assert!(boss.active, "dying boss stays alive for its death callback");
         assert_eq!(boss.hp, 1);
-        assert!(!boss.can_be_damaged);
-        assert_eq!(boss.death_type, 0);
+        assert!(!boss.takes_damage);
+        assert_eq!(boss.death_mode, 0);
         assert_eq!(boss.sub_id, Some(1));
         assert_eq!(boss.death_cb_sub, None);
         assert_eq!(
@@ -11560,8 +11597,8 @@ mod tests {
         boss.is_boss = true;
         boss.boss_id = 0;
         boss.hp = 0;
-        boss.can_die = true;
-        boss.death_type = 1; // ENEMY_DEATH_SCORE_ONLY
+        boss.shootable = true;
+        boss.death_mode = 1; // ENEMY_DEATH_SCORE_ONLY
         boss.death_cb_sub = Some(1);
         boss.score_value = 100_000;
         world.enemies.push(boss);
@@ -11571,7 +11608,7 @@ mod tests {
         world.update(&mut player, &mut state, false, false);
         let boss = &world.enemies[0];
         assert_eq!(state.score, 100_000);
-        assert!(!boss.can_die);
+        assert!(!boss.shootable);
         assert_eq!(boss.hp, 0);
         assert_eq!(
             state.replay_event_flags & crate::replay::replay_event::ENEMY_KILLED,
@@ -11994,8 +12031,8 @@ mod tests {
         ));
         world.items.push(Item::new(ItemKind::Point, 50.0, 50.0));
         let mut e = enemy_running(0);
-        e.is_projectile = true;
-        e.can_die = true;
+        e.grazeable = true;
+        e.shootable = true;
         e.x = PLAYFIELD_X + 120.0;
         e.y = PLAYFIELD_Y + 120.0;
         world.enemies.push(e);
@@ -12244,7 +12281,7 @@ mod tests {
         e.effects[0] = Some(slot);
         e.effects_num = 1;
         e.effect_distance = 1.0;
-        e.has_no_collision = false;
+        e.hidden = false;
         world.enemies.push(e);
         let mut player = Player::new(ShotType::ReimuA);
         player.player_state = PlayerState::Alive;
@@ -12263,7 +12300,7 @@ mod tests {
             assert!((effect.radius - 0.3).abs() < 1e-4);
             assert!((effect.angle_vel - std::f32::consts::PI / 100.0).abs() < 1e-6);
         }
-        world.enemies[0].has_no_collision = true;
+        world.enemies[0].hidden = true;
         world.enemies[0].vx = 0.0;
         world.update(&mut player, &mut state, false, false);
         {
@@ -12337,7 +12374,7 @@ mod tests {
         minion.hp = 100;
         let mut special = enemy_running(0);
         special.hp = 100;
-        special.can_die = false;
+        special.shootable = false;
         special.death_cb_sub = Some(2);
         world.enemies.push(boss);
         world.enemies.push(minion);
@@ -12496,8 +12533,8 @@ mod tests {
         let mut boss = enemy_running(0);
         boss.is_boss = true;
         boss.boss_id = 0;
-        boss.can_die = true;
-        boss.has_contact_hitbox = true;
+        boss.shootable = true;
+        boss.contact_damage = true;
         boss.hitbox = [40.0, 40.0, 0.0];
         boss.hp = 100;
         boss.x = PLAYFIELD_X + 192.0;
@@ -12574,7 +12611,7 @@ mod tests {
             enemy_primary_draw_state(&e),
             (e.x + 8.0, e.y - 4.0, 0.25, [2.0, 3.0], 0x80aa_bbcc)
         );
-        e.vm_auto_rotate = true;
+        e.rotate_sprite = true;
         assert_eq!(enemy_primary_draw_state(&e).2, 0.5);
         e.use_color2 = true;
         assert_eq!(enemy_primary_draw_state(&e).4, 0x80ff_80c0);
