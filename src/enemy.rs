@@ -724,6 +724,8 @@ struct SpellcardEndInfo {
     graze_bonus_score: i32,
     spellcard_idx: usize,
     name: String,
+    enemies_cleared: bool,
+    enemy_bonus: i32,
 }
 
 #[derive(Default)]
@@ -1259,21 +1261,26 @@ impl CombatWorld {
     /// `EnemyManager::RemoveAllEnemies` (`EnemyManager.cpp:1458-1531`):
     /// kills every non-boss enemy; projectile enemies (and their trail nodes)
     /// drop auto-collected point-bullet items worth up to `score_max` each.
-    pub fn remove_all_enemies(&mut self, score_max: i32, score_min: i32) -> i32 {
+    /// `EnemyManager::ClearEnemiesForBonus` (`enemy.cpp:1356-1415`): marks all
+    /// active non-boss enemies dead, spawns auto-collected point-bullet items
+    /// and popups for `grazeable` enemies, and switches `!shootable` enemies
+    /// onto their `deathSub` immediately.
+    fn clear_non_boss_enemies_for_bonus(
+        enemies: &mut [Enemy],
+        items: &mut Vec<Item>,
+        popups: &mut Vec<PopupRequest>,
+        score_max: i32,
+        score_min: i32,
+    ) -> i32 {
         let mut total_score = score_min;
         let mut popup_score = 2000;
-        let mut popups = Vec::new();
-        for e in &mut self.enemies {
+        for e in enemies.iter_mut() {
             if !e.active || e.is_boss {
                 continue;
             }
             e.hp = 0;
             if e.grazeable {
-                self.items.push(Self::make_auto_item(
-                    ItemKind::PointBullet,
-                    e.x,
-                    e.y,
-                ));
+                items.push(Self::make_auto_item(ItemKind::PointBullet, e.x, e.y));
                 let color = if popup_score >= score_max {
                     0xffff_ff00
                 } else {
@@ -1288,12 +1295,11 @@ impl CombatWorld {
                 total_score += popup_score;
                 popup_score = (popup_score + 30).min(score_max);
                 if e.trail_flags != 0 {
-                    let count = (e.trail_count.max(0) as usize)
-                        .min(e.enemy_history.len());
+                    let count = (e.trail_count.max(0) as usize).min(e.enemy_history.len());
                     let mut j = 0usize;
                     while j < count {
                         let p = e.enemy_history[j].pos;
-                        self.items.push(Self::make_auto_item(
+                        items.push(Self::make_auto_item(
                             ItemKind::PointBullet,
                             p[0] + PLAYFIELD_X,
                             p[1] + PLAYFIELD_Y,
@@ -1313,20 +1319,33 @@ impl CombatWorld {
             // `RemoveAllEnemies` triggers non-dying enemies' death callback
             // immediately (`EnemyManager.cpp:1520-1526`).
             if !e.shootable
-                && let Some(cb) = e.death_cb_sub.take() {
-                    e.life_cb_thresholds.fill(-1);
-                    e.timer_cb_threshold = -1;
-                    e.timer_cb_sub = None;
-                    e.periodic_sub = None;
-                    e.bullet_props = None;
-                    e.shoot_interval = 0;
-                    e.call_stack.clear();
-                    e.wait_timer = 0;
-                    e.sub_id = Some(cb);
-                    e.pc = 0;
-                    e.ecl_time = 0;
-                }
+                && let Some(cb) = e.death_cb_sub.take()
+            {
+                e.life_cb_thresholds.fill(-1);
+                e.timer_cb_threshold = -1;
+                e.timer_cb_sub = None;
+                e.periodic_sub = None;
+                e.bullet_props = None;
+                e.shoot_interval = 0;
+                e.call_stack.clear();
+                e.wait_timer = 0;
+                e.sub_id = Some(cb);
+                e.pc = 0;
+                e.ecl_time = 0;
+            }
         }
+        total_score
+    }
+
+    pub fn remove_all_enemies(&mut self, score_max: i32, score_min: i32) -> i32 {
+        let mut popups = Vec::new();
+        let total_score = Self::clear_non_boss_enemies_for_bonus(
+            &mut self.enemies,
+            &mut self.items,
+            &mut popups,
+            score_max,
+            score_min,
+        );
         self.pending_popups.extend(popups);
         total_score
     }
@@ -2227,6 +2246,9 @@ impl CombatWorld {
         // args[0].s[0] = bullet type, args[0].s[1] = sprite/colour offset.
         // `EclManager.cpp:1280-1285,1324-1327`: each 16-bit half is resolved
         // independently as a variable when its own paramMask bit is set.
+        if e.hp <= 0 {
+            return;
+        }
         let word0 = ins.arg_i32(0);
         let type_raw = (word0 & 0xffff) as i16 as i32;
         let offset_raw = (word0 >> 16) as u16 as i16 as i32;
@@ -2286,7 +2308,7 @@ impl CombatWorld {
             }
         }
 
-        if e.bullets_disabled || count1 <= 0 || count2 <= 0 {
+        if count1 <= 0 || count2 <= 0 {
             return;
         }
 
@@ -2323,20 +2345,24 @@ impl CombatWorld {
             sound_override: prev_props.map_or(-1, |p| p.sound_override),
             commands: prev_props.map_or([BulletCommand::default(); 6], |p| p.commands),
         };
-        // The original keeps the evaluated props on the enemy so that
-        // `ECL_SET_SHOOT_INTERVAL` can replay the pattern later.
+        // The original writes `enemy->shooter` even while `holdFire`
+        // (`bullets_disabled`) is set, then only skips `FirePattern`
+        // (`enemyscript.cpp:1257-1260`), so `ECL_SET_SHOOT_INTERVAL` (73/74)
+        // and `ECL_FIRE_BULLET` (77) replay the newly configured pattern.
         e.bullet_props = Some(props);
-        emit_bullet_props_at(
-            e.x + e.shoot_offset[0],
-            e.y + e.shoot_offset[1],
-            &props,
-            player_x,
-            player_y,
-            framerate_mul,
-            mgr,
-            rng,
-            &mut out.new_bullets,
-        );
+        if !e.bullets_disabled {
+            emit_bullet_props_at(
+                e.x + e.shoot_offset[0],
+                e.y + e.shoot_offset[1],
+                &props,
+                player_x,
+                player_y,
+                framerate_mul,
+                mgr,
+                rng,
+                &mut out.new_bullets,
+            );
+        }
     }
 
 
@@ -4676,7 +4702,10 @@ impl CombatWorld {
                     // hitboxEnd, flags.
                     // `EclManager.cpp:1382-1388`: low/high i16 halves are
                     // resolved independently from paramMask bits 0 and 1.
-                    let word0 = ins.arg_i32(0);
+                    if e.hp <= 0 {
+            return;
+        }
+        let word0 = ins.arg_i32(0);
                     let sprite_raw = (word0 & 0xffff) as i16 as i32;
                     let offset_raw = (word0 >> 16) as u16 as i16 as i32;
                     let sprite = if (ins.param_mask & 1) == 0 {
@@ -4907,6 +4936,8 @@ impl CombatWorld {
                                 graze_bonus_score: g.graze_bonus_score,
                                 spellcard_idx: g.spellcard_idx,
                                 name,
+                                enemies_cleared: false,
+                                enemy_bonus: 0,
                             });
                             g.spellcard_active = false;
                             g.spellcard_capturing = false;
@@ -4966,7 +4997,7 @@ impl CombatWorld {
                     // `global_anm().lock()` (that would re-enter the frame's
                     // own guard and deadlock the game loop).
                     let script_id = resolve_i(e, 0, rng).max(0) as u32;
-                    e.vm = AnmVm::with_script(enm_anm, script_id);
+                    e.vm.start_script(enm_anm, script_id);
                     if let Some(mgr) = mgr {
                         e.vm.tick_with_rng(mgr, rng);
                     }
@@ -5761,6 +5792,32 @@ impl CombatWorld {
                         }
                     }
                 }
+                if let Some(info) = out.spellcard_end.as_mut()
+                    && !info.failed
+                    && !info.enemies_cleared
+                {
+                    // `EndSpellCard` (`enemyscript.cpp:763`) calls
+                    // `ClearEnemiesForBonus` immediately so subsequent enemy
+                    // slots in this same frame run their `deathSub` right away.
+                    info.enemy_bonus = Self::clear_non_boss_enemies_for_bonus(
+                        enemies,
+                        &mut out.new_items,
+                        &mut self.pending_popups,
+                        8000,
+                        0,
+                    );
+                    info.enemies_cleared = true;
+                }
+                if out.remove_non_boss_enemies {
+                    out.remove_non_boss_enemies = false;
+                    Self::clear_non_boss_enemies_for_bonus(
+                        enemies,
+                        &mut out.new_items,
+                        &mut self.pending_popups,
+                        8000,
+                        0,
+                    );
+                }
                 'enemy_body: {
                 let e = &mut enemies[enemy_idx];
                 if !e.active {
@@ -5850,7 +5907,7 @@ impl CombatWorld {
                             _ => e.turn_right,
                         };
                         if script_id >= 0 {
-                            e.vm = AnmVm::with_script(enm_anm, script_id as u32);
+                            e.vm.start_script(enm_anm, script_id as u32);
                             if let Some(mgr) = mgr {
                                 e.vm.tick_with_rng(mgr, rng);
                             }
@@ -6336,7 +6393,11 @@ impl CombatWorld {
             self.pending_end_spellcard_banner = true;
             if !info.failed {
                 let mut bonus_score = self.despawn_bullets(8000, true);
-                bonus_score = self.remove_all_enemies(8000, bonus_score);
+                bonus_score += if info.enemies_cleared {
+                    info.enemy_bonus
+                } else {
+                    self.remove_all_enemies(8000, 0)
+                };
                 if bonus_score != 0 {
                     state.add_score(bonus_score as u64);
                     self.pending_gui_bonus_score = Some(bonus_score);
@@ -12697,5 +12758,77 @@ mod tests {
         assert_eq!((color >> 24) & 0xff, 0x40);
         assert_eq!(enemy_trail_ribbon_color(0x80ff_ffff, true, 8, 16), 0x40ff_ffff);
         assert_eq!(enemy_trail_ribbon_color(0x80ff_ffff, false, 8, 16), 0x80ff_ffff);
+    }
+
+    #[test]
+    fn hold_fire_updates_bullet_props_without_emitting() {
+        // `enemyscript.cpp:1209-1260`: opcode 75 (`holdFire`) suppresses
+        // bullet emission on opcodes 64..=72 while still updating
+        // `enemy.bullet_props` so a subsequent opcode 77 fires the new pattern.
+        let mut world = world_with_subs(vec![vec![
+            ins(75, 0, 0, &[]),
+            bullet_ins(67, 0, 0, 5, 1, 2.0, 2.0, 0.0, 0.0),
+            ins(76, 1, 0, &[]),
+            ins(77, 1, 0, &[]),
+        ]]);
+        let mut e = enemy_running(0);
+        e.hp = 100;
+        world.enemies.push(e);
+        let mut player = Player::new(ShotType::ReimuA);
+        let mut state = GameState::default();
+
+        // Frame 0: holdFire suppresses immediate firing, but stores bullet_props.
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(world.bullets.len(), 0);
+        let props = world.enemies[0]
+            .bullet_props
+            .expect("bullet_props must be updated even while holdFire is active");
+        assert_eq!(props.count1, 5);
+
+        // Frame 1: unhold + opcode 77 emits the newly configured 5-way pattern.
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(world.bullets.len(), 5);
+    }
+
+    #[test]
+    fn end_spellcard_clears_minions_inline_same_frame() {
+        // `enemyscript.cpp:763`: `EndSpellCard` calls `ClearEnemiesForBonus`
+        // immediately inside the boss's slot, so a non-shootable minion in a
+        // later slot switches to its `deathSub` and executes frame 0 of that
+        // death sub on the same frame.
+        let mut world = world_with_subs(vec![
+            // Sub 0 (boss): begin spellcard at t=0, end spellcard at t=1.
+            vec![ins(114, 0, 0, &[600]), ins(90, 0, 12, &[0]), ins(91, 1, 24, &[])],
+            // Sub 1 (minion): wait forever.
+            vec![ins(1, 999, 0, &[])],
+            // Sub 2 (minion deathSub): despawn at t=0.
+            vec![ins(1, 0, 0, &[])],
+        ]);
+        let mut boss = enemy_running(0);
+        boss.is_boss = true;
+        boss.boss_id = 0;
+        boss.hp = 10_000;
+        boss.ecl_globals = world.ecl_globals.clone();
+        let mut minion = enemy_running(1);
+        minion.shootable = false;
+        minion.death_cb_sub = Some(2);
+        minion.ecl_globals = world.ecl_globals.clone();
+        world.enemies.push(boss);
+        world.enemies.push(minion);
+
+        let mut player = Player::new(ShotType::ReimuA);
+        let mut state = GameState::default();
+
+        // Frame 0: spellcard starts, minion stays alive.
+        world.update(&mut player, &mut state, false, false);
+        assert!(world.enemies[1].active);
+
+        // Frame 1: boss runs ECL_END_SPELLCARD -> minion switches to sub 2
+        // inline and executes `ECL_END` (opcode 1) on the very same frame.
+        world.update(&mut player, &mut state, false, false);
+        assert!(
+            !world.enemies[1].active,
+            "minion must execute its deathSub on the same frame as EndSpellCard"
+        );
     }
 }

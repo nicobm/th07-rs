@@ -187,6 +187,35 @@ impl AnmVm {
         }
     }
 
+    /// `SpriteEngine::StartScript` (`sprite.h:579-583`, `spriteengine.cpp:596-613`):
+    /// resets the `SpriteBase` fields (`vm->Initialize()`) and arms `script_id`,
+    /// preserving the post-`SpriteBase` fields (`active_sprite_id`, `base_sprite_id`,
+    /// `pos`, `offset`, `font_width`, `font_height`). Callers follow up with
+    /// `tick_with_rng` to execute frame 0 immediately.
+    pub fn start_script(&mut self, anm_key: &str, script_id: u32) {
+        let prev_sprite_id = self.active_sprite_id;
+        let prev_base_sprite_id = self.base_sprite_id;
+        let prev_sprite_anm_key = if self.sprite_anm_key.is_some() {
+            self.sprite_anm_key.take()
+        } else if prev_sprite_id >= 0 && !self.anm_key.is_empty() && self.anm_key != anm_key {
+            Some(std::mem::take(&mut self.anm_key))
+        } else {
+            None
+        };
+        let prev_pos = self.pos;
+        let prev_offset = self.offset;
+        let prev_font_width = self.font_width;
+        let prev_font_height = self.font_height;
+        *self = Self::with_script(anm_key, script_id);
+        self.active_sprite_id = prev_sprite_id;
+        self.base_sprite_id = prev_base_sprite_id;
+        self.sprite_anm_key = prev_sprite_anm_key;
+        self.pos = prev_pos;
+        self.offset = prev_offset;
+        self.font_width = prev_font_width;
+        self.font_height = prev_font_height;
+    }
+
     #[must_use]
     pub fn with_sprite(anm_key: &str, sprite_id: i32) -> Self {
         Self {
@@ -2086,5 +2115,37 @@ mod tests {
         assert!((120..=135).contains(&a), "alpha halfway was {a}");
         vm.tick(&mgr);
         assert_eq!((vm.color >> 24) & 0xff, 0, "the fade reaches alpha 0");
+    }
+
+    #[test]
+    fn start_script_preserves_sprite_when_new_script_skips_set_sprite() {
+        // `SpriteEngine::StartScript` (`sprite.h:579-583`, `spriteengine.cpp:596-613`)
+        // only clears `SpriteBase`, keeping `spriteData` / `spriteIndex` intact
+        // when the new script does not run `ANM_SET_ACTIVE_SPRITE` (as happens
+        // on 1/4 of Stage 1 `stg1enm.anm` script 11 snow enemies).
+        let mut mgr = AnmManager::new();
+        let mut anm = LoadedAnm {
+            script_sprite_offsets: HashMap::new(),
+            name: "test.anm".to_owned(),
+            sprites: HashMap::new(),
+            scripts: HashMap::new(),
+            entries: Vec::new(),
+            texture_ids: Vec::new(),
+        };
+        anm.scripts.insert(0, vec![instr_at(0, 0, 3, 0, &[7])]);
+        anm.scripts.insert(1, vec![instr_at(0, 0, 8, 0, &[0])]);
+        mgr.loaded.insert("test.anm".to_owned(), anm);
+
+        let mut vm = AnmVm::with_script("test.anm", 0);
+        vm.tick(&mgr);
+        assert_eq!(vm.active_sprite_id, 7);
+
+        vm.start_script("test.anm", 1);
+        vm.tick(&mgr);
+        assert_eq!(
+            vm.active_sprite_id, 7,
+            "start_script preserves the prior sprite when the new script skips SetSprite"
+        );
+        assert_eq!((vm.color >> 24) & 0xff, 0);
     }
 }
