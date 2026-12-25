@@ -171,7 +171,15 @@ impl DialogueVm {
         let shoot_pressed =
             (input & button::TH_BUTTON_SHOOT) != 0 && (prev_input & button::TH_BUTTON_SHOOT) == 0;
         let skip_held = (input & button::TH_BUTTON_SKIP) != 0;
-        let fast_skip = skip_held && self.dialogue_skippable;
+        // `GuiImpl::RunMsg` (`gui.cpp:696-699`): when skip is held on a
+        // skippable script, jump `timer` straight to the current instruction's
+        // timestamp so waiting gaps advance in a single frame.
+        if self.dialogue_skippable
+            && skip_held
+            && let Some(ins) = instrs.get(self.pc)
+        {
+            self.timer = i32::from(ins.time);
+        }
 
         while self.pc < instrs.len() {
             let ins = &instrs[self.pc];
@@ -307,7 +315,10 @@ impl DialogueVm {
             }
             self.pc += 1;
         }
-        self.timer += if fast_skip { 4 } else { 1 };
+        self.timer += 1;
+        if self.timer < 60 && self.dialogue_skippable && skip_held {
+            self.timer = 60;
+        }
         if self.pc >= instrs.len() {
             self.finish();
             return;

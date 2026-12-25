@@ -788,9 +788,10 @@ fn point_to_segment_dist_sq(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32
 fn despawn_pool_items(
     pool: &mut [Item],
     skip_item_idx: usize,
+    rng: &mut Rng,
+    fx_ctx: &crate::effect::EffectCtx,
     mgr: Option<&AnmManager>,
-) -> Vec<[f32; 3]> {
-    let mut effect_positions = Vec::new();
+) {
     for (i, item) in pool.iter_mut().enumerate() {
         if !item.active || i == skip_item_idx {
             continue;
@@ -800,11 +801,21 @@ fn despawn_pool_items(
                 item.vx = 0.0;
                 item.vy = -0.5;
             }
-            effect_positions.push([item.x - PLAYFIELD_X, item.y - PLAYFIELD_Y, 0.0]);
+            if let Ok(mut fx) = crate::effect::global_effects().lock() {
+                fx.spawn_effect(
+                    0,
+                    [item.x - PLAYFIELD_X, item.y - PLAYFIELD_Y, 0.0],
+                    1,
+                    0xffff_ffff,
+                    rng,
+                    fx_ctx,
+                    mgr,
+                );
+            }
             item.kind = ItemKind::Cherry;
-            // `ItemManager::DespawnAllItems` (`ItemManager.cpp:527-529`):
-            // switch itemType to Cherry and execute item despawn script 35
-            // (the Cherry spawn script) immediately.
+            // `ItemManager::ConvertPowerItems` (`item.cpp:540-550`):
+            // switch itemType to Cherry and execute item script 0x2cb
+            // immediately.
             let old_color = item.sprite.color;
             item.sprite = AnmVm::with_script(
                 "etama.anm",
@@ -813,12 +824,11 @@ fn despawn_pool_items(
             item.sprite.z_write_disable = true;
             item.sprite.color = old_color;
             if let Some(m) = mgr {
-                item.sprite.tick(m);
+                item.sprite.tick_with_rng(m, rng);
                 item.sprite_started = true;
             }
         }
     }
-    effect_positions
 }
 
 /// `EnemyManager.cpp:1042-1061`: per-frame hit flash timer and damage sound.
@@ -4958,7 +4968,7 @@ impl CombatWorld {
                     let script_id = resolve_i(e, 0, rng).max(0) as u32;
                     e.vm = AnmVm::with_script(enm_anm, script_id);
                     if let Some(mgr) = mgr {
-                        e.vm.tick(mgr);
+                        e.vm.tick_with_rng(mgr, rng);
                     }
                 }
                 96 => {
@@ -4982,7 +4992,7 @@ impl CombatWorld {
                     if script_id >= 0 {
                         let mut vm = AnmVm::with_script(enm_anm, script_id as u32);
                         if let Some(mgr) = mgr {
-                            vm.tick(mgr);
+                            vm.tick_with_rng(mgr, rng);
                         }
                         e.sub_vms[slot] = Some(vm);
                     } else {
@@ -6483,7 +6493,6 @@ impl CombatWorld {
         let mut item_acquired = false;
         let mut remove_all_bullets_now = false;
         let mut border_activated = false;
-        let mut pending_item_effects: Vec<[f32; 3]> = Vec::new();
         let mut idx = 0usize;
         while idx < pool.len() {
             if !pool[idx].active {
@@ -6493,7 +6502,7 @@ impl CombatWorld {
             let mut item = pool[idx].clone();
             if !item.sprite_started {
                 if let Some(m) = mgr {
-                    item.sprite.tick(m);
+                    item.sprite.tick_with_rng(m, &mut self.rng);
                 }
                 // `ItemManager::SpawnItem` (`ItemManager.cpp:90-93`):
                 // execute the spawn script, then reset sprite color to white.
@@ -6593,7 +6602,8 @@ impl CombatWorld {
                                     remove_all_bullets_now = true;
                                 }
                                 state.pending_status_popup = Some((0, 1));
-                                pending_item_effects.extend(despawn_pool_items(&mut pool, idx, mgr));
+                                let fx_ctx = Self::effect_ctx(player.x, player.y, state);
+                                despawn_pool_items(&mut pool, idx, &mut self.rng, &fx_ctx, mgr);
                             }
                             state.add_score(10);
                             if crate::item::power_tier(state.power) != prev_tier {
@@ -6656,7 +6666,8 @@ impl CombatWorld {
                                     remove_all_bullets_now = true;
                                 }
                                 state.pending_status_popup = Some((0, 1));
-                                pending_item_effects.extend(despawn_pool_items(&mut pool, idx, mgr));
+                                let fx_ctx = Self::effect_ctx(player.x, player.y, state);
+                                despawn_pool_items(&mut pool, idx, &mut self.rng, &fx_ctx, mgr);
                             }
                             state.add_score(10);
                             if crate::item::power_tier(state.power) != prev_tier {
@@ -6694,7 +6705,8 @@ impl CombatWorld {
                                 snd.play_sfx(sfx::POWERUP);
                             }
                             self.push_popup1(item.x, item.y, -1, 0xffff_c0a0);
-                            pending_item_effects.extend(despawn_pool_items(&mut pool, idx, mgr));
+                            let fx_ctx = Self::effect_ctx(player.x, player.y, state);
+                            despawn_pool_items(&mut pool, idx, &mut self.rng, &fx_ctx, mgr);
                         }
                         state.power = 128;
                         // `item.cpp:416`.
@@ -6779,7 +6791,7 @@ impl CombatWorld {
             if !item.sprite.finished
                 && let Some(m) = mgr
             {
-                item.sprite.tick(m);
+                item.sprite.tick_with_rng(m, &mut self.rng);
             }
             pool[idx] = item;
             idx += 1;
@@ -6796,14 +6808,6 @@ impl CombatWorld {
         }
         if remove_all_bullets_now {
             self.cancel_all_bullets(state);
-        }
-        if !pending_item_effects.is_empty()
-            && let Ok(mut fx) = crate::effect::global_effects().lock()
-        {
-            let item_fx_ctx = Self::effect_ctx(player.x, player.y, state);
-            for pos in pending_item_effects {
-                fx.spawn_effect(0, pos, 1, 0xffff_ffff, &mut self.rng, &item_fx_ctx, mgr);
-            }
         }
 
 
@@ -6846,7 +6850,7 @@ impl CombatWorld {
                                     .is_some_and(|anm| anm.scripts.contains_key(&vm.script_id))
                             });
                             if let Some(mgr) = mgr {
-                                vm.tick(mgr);
+                                vm.tick_with_rng(mgr, rng);
                             }
                             if has_script {
                                 vm.finished
@@ -6876,7 +6880,7 @@ impl CombatWorld {
                                     .is_some_and(|anm| anm.scripts.contains_key(&vm.script_id))
                             });
                             if let Some(mgr) = mgr {
-                                vm.tick(mgr);
+                                vm.tick_with_rng(mgr, rng);
                             }
                             if has_script {
                                 vm.finished
@@ -6896,9 +6900,9 @@ impl CombatWorld {
                     BulletSpawnState::Normal => {}
                 }
                 if !spawn_done {
-                    // C++ decrements timer2 in the spawning case but jumps to
-                    // `update_timers`, which increments it again on the same
-                    // frame (net zero while the spawn animation plays).
+                    // C++ (`bullet.cpp:948-965`) decrements `grazeDelayTimer`
+                    // in the spawning case (`b.timer2 -= 1` above) and
+                    // increments it at loop end (net 0).
                     b.timer2 += 1;
                     continue;
                 }
@@ -7207,7 +7211,7 @@ impl CombatWorld {
         if let Some(m) = mgr {
             for item in &mut self.items {
                 if item.active && !item.sprite_started {
-                    item.sprite.tick(m);
+                    item.sprite.tick_with_rng(m, &mut self.rng);
                     item.sprite.color = 0xffff_ffff;
                     item.sprite.z_write_disable = true;
                     item.sprite_started = true;

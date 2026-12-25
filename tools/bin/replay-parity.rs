@@ -128,6 +128,22 @@ fn run_single_replay(plan: &ReplayPlan) -> Result<Vec<ObservedStage>, String> {
         }
     }
     let trace_events = env::var_os("TH07_TRACE_EVENTS").is_some();
+    if trace_events
+        && let Ok(bundle) = parse_replay(&plan.raw_bytes)
+        && let Some(st0) = bundle.stages.iter().flatten().next()
+    {
+        let first_in: Vec<u16> = st0.inputs.iter().take(4).map(|i| i.frame_num).collect();
+        let first_ev: Vec<u16> = st0.inputs.iter().take(4).map(|i| i.input_key).collect();
+        eprintln!(
+            "  [hdr] shot={} diff={} slow_mode={} shot_slow={} fx_qual={} fskip={} in0..4={first_in:?} ev0..4={first_ev:?}",
+            bundle.data.shot_type,
+            bundle.data.difficulty,
+            bundle.data.cfg.slow_mode,
+            bundle.data.cfg.shot_slow,
+            bundle.data.cfg.effect_quality,
+            bundle.data.cfg.frameskip_config,
+        );
+    }
     let trace_frame_range: Option<(u64, u64)> = env::var("TH07_TRACE_FRAMES").ok().and_then(|s| {
         let (a, b) = s.split_once("..")?;
         Some((a.parse().ok()?, b.parse().ok()?))
