@@ -5627,15 +5627,33 @@ impl CombatWorld {
             enemy_framerate_mul,
         );
 
-        let mut frozen_enemies: Vec<u32> = Vec::new();
+        let spellcard_active = self.spellcard_active();
+        let spellcard_used_bomb = self
+            .ecl_globals
+            .lock()
+            .is_ok_and(|g| g.spellcard_used_bomb);
+        let stage_factor = if state.stage >= 5 { 10 } else { state.stage * 2 };
+        let mut border_activation_requested = false;
+        let mut boss_death_clear = false;
+        let mut boss_removed = false;
+        let mut ticked_slots: Vec<usize> = Vec::new();
+        let mut invuln_slots: Vec<usize> = Vec::new();
+
+        // Single-pass `EnemyManager::OnUpdate` loop (`enemy.cpp:637-1055`):
+        // ECL execution, movement, OOB despawn, sprite step, player contact,
+        // player-shot damage/homing, death/item drops, hit-flash, and timers
+        // run per enemy slot in index order so `g_Rng` and `g_EffectManager`
+        // interleaving across enemies matches the original.
         {
-            // Borrow the ECL script without deep-cloning it every frame.
             let Self {
                 enemies,
                 ecl,
                 enm_anm,
                 rng,
                 ecl_globals,
+                items,
+                random_item_spawn_idx,
+                random_item_table_idx,
                 ..
             } = self;
             let mut enemy_idx = 0usize;
@@ -5644,17 +5662,18 @@ impl CombatWorld {
                     enemy_idx += 1;
                     continue;
                 }
-                // `ECL_FREEZE_ECL_DURING_BOMB` (161): while a bomb runs the
-                // original skips this enemy's script, movement, collisions and
-                // timer increment (`EnemyManager.cpp:655-664`).
+                // `ECL_FREEZE_ECL_DURING_BOMB` (161): while a bomb runs or the
+                // player is not Alive, skip script, movement, collisions and
+                // timer increment (`enemy.cpp:645-649`, `goto flash`).
                 if enemies[enemy_idx].freeze_ecl_during_bombs
                     && (player.bomb_timer > 0
                         || player.player_state != crate::player::PlayerState::Alive)
                 {
-                    frozen_enemies.push(enemies[enemy_idx].uid);
-                    // `goto LAB_00421da7` still reaches `Enemy::UpdateEffects`
-                    // (EnemyManager.cpp:1091) before the loop continues.
-                    Self::update_enemy_effects(&mut enemies[enemy_idx]);
+                    let e = &mut enemies[enemy_idx];
+                    e.last_collision_out = 0;
+                    apply_enemy_damage_feedback(e, false);
+                    Self::update_enemy_effects(e);
+                    invuln_slots.push(enemy_idx);
                     enemy_idx += 1;
                     continue;
                 }
@@ -5704,33 +5723,52 @@ impl CombatWorld {
                         resume = true;
                     }
                 }
-                'enemy_body: {
-                let e = &mut enemies[enemy_idx];
-                if let Some(mgr) = mgr {
-                    e.vm.tick_with_rng(mgr, rng);
-                    // `ECL_SET_SUB_ANM` VMs: a finished script clears the slot
-                    // (`anmFileIdx = -1` in `EnemyManager.cpp`).
-                    for slot in &mut e.sub_vms {
-                        if let Some(vm) = slot {
-                            vm.pos = [e.x, e.y, 0.3];
-                            vm.tick_with_rng(mgr, rng);
-                            if vm.finished {
-                                *slot = None;
-                            }
+                // `Enemy::HandleLifeCallback` / `HandleTimerCallback`
+                // (`enemy.cpp:402-421, 484-504`): wipe non-boss minions
+                // immediately so subsequent slots in this frame's loop see
+                // `hp == 0` right away.
+                if enemies[enemy_idx].clear_minions {
+                    enemies[enemy_idx].clear_minions = false;
+                    for other in enemies.iter_mut() {
+                        if other.is_boss || !other.active {
+                            continue;
+                        }
+                        other.hp = 0;
+                        if !other.shootable
+                            && let Some(cb) = other.death_cb_sub.take()
+                        {
+                            other.life_cb_thresholds.fill(-1);
+                            other.timer_cb_threshold = -1;
+                            other.timer_cb_sub = None;
+                            other.periodic_sub = None;
+                            other.bullet_props = None;
+                            other.shoot_interval = 0;
+                            other.call_stack.clear();
+                            other.wait_timer = 0;
+                            other.sub_id = Some(cb);
+                            other.pc = 0;
+                            other.ecl_time = 0;
                         }
                     }
+                }
+                'enemy_body: {
+                let e = &mut enemies[enemy_idx];
+                if !e.active {
+                    state.replay_event_flags |= crate::replay::replay_event::ENEMY_KILLED;
+                    Self::reset_enemy_effects(e);
+                    break 'enemy_body;
                 }
 
                 let prev_x = e.x;
                 let prev_y = e.y;
                 let prev_z = e.z;
-                // `EnemyManager.cpp:672-681`: `Enemy::Move`/ClampPos (and the
+                // `enemy.cpp:657-666`: `Enemy::Move`/ClampPos (and the
                 // attached specialEffect movement) are skipped entirely when
                 // `disableMovement` is set by EX 0, while trail history still
                 // records the stationary position below.
                 if !e.disable_movement {
-                    // `Enemy::Move()` (`EnemyManager.hpp:75-93`) scales all
-                    // enemy motion by `g_Supervisor.effectiveFramerateMultiplier`.
+                    // `Enemy::Move()` scales all enemy motion by
+                    // `g_Supervisor.effectiveFramerateMultiplier`.
                     if e.mirror {
                         e.x -= e.vx * enemy_framerate_mul;
                     } else {
@@ -5739,9 +5777,8 @@ impl CombatWorld {
                     e.y += e.vy * enemy_framerate_mul;
                     e.z += e.vz * enemy_framerate_mul;
                     Self::clamp_pos(e);
-                    // `EnemyManager.cpp:677-680`: the spellcard ring follows
-                    // the enemy with 1/16 easing unless customSpecialEffectPos
-                    // is set.
+                    // `enemy.cpp:662-665`: the spellcard ring follows the
+                    // enemy with 1/16 easing unless customSpecialEffectPos is set.
                     if !e.custom_special_effect_pos
                         && let Some(slot) = e.special_effect
                     {
@@ -5755,10 +5792,6 @@ impl CombatWorld {
                         }
                     }
                 }
-                // `Enemy::UpdateEffects` runs after `Enemy::Move`/ring follow
-                // (EnemyManager.cpp:672-681 then 1091), so emitters and
-                // `angleVel` see the moved position.
-                Self::update_enemy_effects(e);
                 e.delta_pos = [e.x - prev_x, e.y - prev_y, e.z - prev_z];
                 if e.trail_flags != 0 && e.trail_count > 0 {
                     let count = e.trail_count as usize;
@@ -5772,7 +5805,7 @@ impl CombatWorld {
                     };
                 }
 
-                // `enemyscript.cpp:2018-2071`: the turning sprite scripts from
+                // `enemyscript.cpp:2018-2071`: turning sprite scripts from
                 // opcode 96 are selected from horizontal velocity and
                 // `mirrored`, starting at `turnStill` when `spriteDirection`
                 // is still `0xff`.
@@ -5809,16 +5842,17 @@ impl CombatWorld {
                         if script_id >= 0 {
                             e.vm = AnmVm::with_script(enm_anm, script_id as u32);
                             if let Some(mgr) = mgr {
-                                e.vm.tick(mgr);
+                                e.vm.tick_with_rng(mgr, rng);
                             }
                         }
                         e.sprite_direction = dir;
                     }
                 }
 
-                // `EnemyManager.cpp:697-729`: sprite-size `IsInBounds` and OOB
+                // `enemy.cpp:679-702`: sprite-size `IsInPlayArea` and OOB
                 // despawn. Enemies only despawn after they have entered the
-                // playfield at least once (`isInBounds`).
+                // playfield at least once (`isInBounds`), and OOB despawn does
+                // NOT set `replay_event::ENEMY_KILLED`.
                 let sprite = mgr.and_then(|m| {
                     let key = e
                         .vm
@@ -5871,66 +5905,386 @@ impl CombatWorld {
                     break 'enemy_body;
                 }
 
-                // Enemy body contact damage (`Enemy::CheckBulletPlayerCollision`,
-                // `EnemyManager.cpp:576-595`). The hitbox is passed as full
-                // size; projectiles use size/0.7 for CheckGraze and size/1.5
-                // for CalcKillboxCollision, regular bodies use size/1.5.
-                if !e.hidden
-                    && !e.invisible_on_bomb
-                    && e.shootable
-                    && e.contact_damage
-                {
-                    let base_box = [e.hitbox[0], e.hitbox[1]];
-                    let loss = Self::enemy_contact_collision(
-                        player,
-                        state,
-                        rng,
-                        mgr,
-                        ecl_globals,
-                        e.grazeable,
-                        e.shootable,
-                        e.is_boss,
-                        e.timer,
-                        [e.x, e.y],
-                        base_box,
-                    );
-                    if loss > 0 {
-                        e.hp -= loss;
-                    }
-                    if e.trail_flags != 0 && e.trail_interval > 1 {
-                        let mut j = 1usize;
-                        while j < e.trail_interval as usize
-                            && j < e.enemy_history.len()
-                        {
-                            let box_now = if e.trail_flags & 2 != 0 {
-                                let frac = j as f32 / e.trail_interval as f32;
-                                [
-                                    base_box[0] - base_box[0] * frac,
-                                    base_box[1] - base_box[1] * frac,
-                                ]
-                            } else {
-                                base_box
-                            };
-                            let p = e.enemy_history[j].pos;
-                            let loss = Self::enemy_contact_collision(
-                                player,
-                                state,
-                                rng,
-                                mgr,
-                                ecl_globals,
-                                e.grazeable,
-                                e.shootable,
-                                e.is_boss,
-                                e.timer,
-                                [p[0] + PLAYFIELD_X, p[1] + PLAYFIELD_Y],
-                                box_now,
-                            );
-                            if loss > 0 {
-                                e.hp -= loss;
+                // `enemy.cpp:711-720`: step primary and sub-ANM VMs after OOB
+                // despawn check so despawned enemies do not consume `g_Rng`.
+                if let Some(mgr) = mgr {
+                    e.vm.tick_with_rng(mgr, rng);
+                    for slot in &mut e.sub_vms {
+                        if let Some(vm) = slot {
+                            vm.pos = [e.x, e.y, 0.3];
+                            vm.tick_with_rng(mgr, rng);
+                            if vm.finished {
+                                *slot = None;
                             }
-                            j += 6;
                         }
                     }
+                }
+
+                // `enemy.cpp:721-885`: contact damage, player shot damage,
+                // cherry-plus, score, HP loss, and homing target selection.
+                let mut hit = false;
+                e.last_collision_out = 0;
+                if !e.hidden && !e.invisible_on_bomb {
+                    if e.shootable && e.contact_damage {
+                        let base_box = [e.hitbox[0], e.hitbox[1]];
+                        let loss = Self::enemy_contact_collision(
+                            player,
+                            state,
+                            rng,
+                            mgr,
+                            ecl_globals,
+                            e.grazeable,
+                            e.shootable,
+                            e.is_boss,
+                            e.timer,
+                            [e.x, e.y],
+                            base_box,
+                        );
+                        if loss > 0 {
+                            e.hp -= loss;
+                        }
+                        if e.trail_flags != 0 && e.trail_interval > 1 {
+                            let mut j = 1usize;
+                            while j < e.trail_interval as usize
+                                && j < e.enemy_history.len()
+                            {
+                                let box_now = if e.trail_flags & 2 != 0 {
+                                    let frac = j as f32 / e.trail_interval as f32;
+                                    [
+                                        base_box[0] - base_box[0] * frac,
+                                        base_box[1] - base_box[1] * frac,
+                                    ]
+                                } else {
+                                    base_box
+                                };
+                                let p = e.enemy_history[j].pos;
+                                let loss = Self::enemy_contact_collision(
+                                    player,
+                                    state,
+                                    rng,
+                                    mgr,
+                                    ecl_globals,
+                                    e.grazeable,
+                                    e.shootable,
+                                    e.is_boss,
+                                    e.timer,
+                                    [p[0] + PLAYFIELD_X, p[1] + PLAYFIELD_Y],
+                                    box_now,
+                                );
+                                if loss > 0 {
+                                    e.hp -= loss;
+                                }
+                                j += 6;
+                            }
+                        }
+                    }
+
+                    e.last_damage = 0.0;
+                    if e.shootable && e.hit_by_shots {
+                        let bomb_in_use = player.is_bomb_in_use();
+                        let shot_ctx = Self::effect_ctx(player.x, player.y, state);
+                        let mut collision_out = 0i32;
+                        let mut raw_damage = player.calc_damage_to_enemy(
+                            [e.x, e.y],
+                            [e.hitbox[0], e.hitbox[1]],
+                            bomb_in_use,
+                            rng,
+                            Some(&shot_ctx),
+                            mgr,
+                            &mut collision_out,
+                        );
+                        if e.graze_box[0] > 0.0 {
+                            let graze_damage = player.calc_damage_to_enemy(
+                                [e.x, e.y],
+                                [e.graze_box[0], e.graze_box[1]],
+                                bomb_in_use,
+                                rng,
+                                Some(&shot_ctx),
+                                mgr,
+                                &mut collision_out,
+                            );
+                            if collision_out == 0 {
+                                raw_damage += (graze_damage as f32 / 2.5) as i32;
+                            }
+                        }
+                        e.last_collision_out = collision_out;
+
+                        if raw_damage > 0 {
+                            let mut damage = raw_damage;
+                            if (e.is_boss || !player.focused) && !bomb_in_use {
+                                let mut cherry_gain = if e.is_boss && !player.focused {
+                                    damage / (10 - stage_factor / 3) * 10
+                                } else {
+                                    damage / (30 - stage_factor) * 10
+                                };
+                                cherry_gain = cherry_gain.min(70);
+                                if cherry_gain == 0 && (!player.focused || (e.timer & 1) != 0) {
+                                    cherry_gain = 10;
+                                }
+                                if state.shot_type == crate::gamemanager::ShotType::ReimuA {
+                                    if (cherry_gain == 20 || cherry_gain == 30)
+                                        && (e.timer & 1) != 0
+                                    {
+                                        cherry_gain -= 10;
+                                    }
+                                    if (5..=6).contains(&state.stage) && !e.is_boss {
+                                        damage /= 2;
+                                    }
+                                    if state.stage == 4 && !e.is_boss {
+                                        damage -= damage / 4 + damage / 16;
+                                    }
+                                }
+                                if cherry_gain != 0 && state.add_cherry_plus(cherry_gain) {
+                                    border_activation_requested = true;
+                                }
+                            }
+                            if damage >= 70 {
+                                damage = 70;
+                            }
+                            state.add_score((damage / 5 * 10) as u64);
+                            if e.takes_damage {
+                                if spellcard_active {
+                                    if collision_out == 0 {
+                                        if damage > 7 {
+                                            damage /= 7;
+                                        } else if damage != 0 {
+                                            damage = 1;
+                                        }
+                                    } else if spellcard_used_bomb {
+                                        if damage > 2 {
+                                            damage = (damage as f32 / 2.5) as i32;
+                                        } else if damage != 0 {
+                                            damage = 1;
+                                        }
+                                    } else {
+                                        damage = 0;
+                                    }
+                                }
+                                if e.invuln_timer > 0 {
+                                    if e.is_boss {
+                                        damage /= 9;
+                                    } else {
+                                        damage = 0;
+                                    }
+                                }
+                                e.hp -= damage;
+                                e.last_damage = damage as f32;
+                            }
+                            hit = true;
+                        }
+
+                        // Homing / Sakuya target selection (`enemy.cpp:855-885`).
+                        let sakuya = matches!(
+                            state.shot_type,
+                            crate::gamemanager::ShotType::SakuyaA
+                                | crate::gamemanager::ShotType::SakuyaB
+                        );
+                        if e.is_boss {
+                            let diff_x = player.position_of_last_enemy_hit[0] - player.x;
+                            let enemy_diff_x = e.x - player.x;
+                            if !player.targeting_enemy || diff_x.abs() > enemy_diff_x.abs() {
+                                player.position_of_last_enemy_hit = [e.x, e.y];
+                            }
+                            if sakuya {
+                                let diff_x = player.sakuya_target_position[0] - player.x;
+                                let angle = (e.y - player.y).atan2(e.x - player.x);
+                                if (-std::f32::consts::TAU / 3.0
+                                    ..=-std::f32::consts::PI / 3.0)
+                                    .contains(&angle)
+                                    && (!player.targeting_enemy
+                                        || diff_x.abs() > enemy_diff_x.abs())
+                                {
+                                    player.sakuya_target_position = [e.x, e.y];
+                                    player.targeting_enemy = true;
+                                }
+                            } else {
+                                player.targeting_enemy = true;
+                            }
+                        }
+                        if !player.targeting_enemy {
+                            if player.position_of_last_enemy_hit[1] < e.y {
+                                player.position_of_last_enemy_hit = [e.x, e.y];
+                            }
+                            if sakuya && player.sakuya_target_position[1] < -900.0 {
+                                let angle = (e.y - player.y).atan2(e.x - player.x);
+                                if (-std::f32::consts::TAU / 3.0
+                                    ..=-std::f32::consts::PI / 3.0)
+                                    .contains(&angle)
+                                {
+                                    player.sakuya_target_position = [e.x, e.y];
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // `enemy.cpp:890-991`: defeated enemy, item drop, death
+                // effects, SFX, and death callback.
+                if e.hp <= 0 && e.shootable {
+                    e.life_cb_thresholds.fill(-1);
+                    e.timer_cb_threshold = -1;
+                    e.timer_cb_sub = None;
+                    e.periodic_sub = None;
+                    let death_mode = e.death_mode;
+                    state.replay_event_flags |= crate::replay::replay_event::ENEMY_KILLED;
+                    if e.is_boss {
+                        boss_removed = true;
+                    }
+                    let pos = [e.x - PLAYFIELD_X, e.y - PLAYFIELD_Y, e.z];
+                    let death_ctx = Self::effect_ctx(player.x, player.y, state);
+                    match death_mode {
+                        3 => {
+                            e.hp = 1;
+                            e.takes_damage = false;
+                            e.death_mode = 0;
+                            if e.death_anm[0] >= 0
+                                && let Ok(mut fx) = crate::effect::global_effects().lock()
+                            {
+                                for _ in 0..3 {
+                                    fx.spawn_effect(
+                                        e.death_anm[0],
+                                        pos,
+                                        1,
+                                        0xffff_ffff,
+                                        rng,
+                                        &death_ctx,
+                                        mgr,
+                                    );
+                                }
+                            }
+                        }
+                        1 => {
+                            state.add_score(e.score_value);
+                            e.shootable = false;
+                            if e.is_boss {
+                                Self::reset_enemy_effects(e);
+                            }
+                        }
+                        0 => {
+                            state.add_score(e.score_value);
+                            e.active = false;
+                            if e.is_boss {
+                                Self::reset_enemy_effects(e);
+                            }
+                        }
+                        _ => {}
+                    }
+                    if death_mode != 3 {
+                        let drop_state = if e.last_collision_out != 0 {
+                            ItemState::AutoCollect
+                        } else {
+                            ItemState::Default
+                        };
+                        if e.item_drop >= 0 {
+                            let kind = ItemKind::from_id(e.item_drop);
+                            if let Ok(mut fx) = crate::effect::global_effects().lock() {
+                                fx.spawn_effect(
+                                    e.death_anm[1] + 4,
+                                    pos,
+                                    3,
+                                    0xffff_ffff,
+                                    rng,
+                                    &death_ctx,
+                                    mgr,
+                                );
+                            }
+                            let item = Self::make_item(
+                                kind,
+                                e.x,
+                                e.y,
+                                drop_state,
+                                state.power,
+                                rng,
+                            );
+                            items.push(item);
+                        } else if e.item_drop == -1 {
+                            if i32::from(*random_item_spawn_idx) % 3 == 0 {
+                                if let Ok(mut fx) = crate::effect::global_effects().lock() {
+                                    fx.spawn_effect(
+                                        e.death_anm[1] + 4,
+                                        pos,
+                                        6,
+                                        0xffff_ffff,
+                                        rng,
+                                        &death_ctx,
+                                        mgr,
+                                    );
+                                }
+                                let table_len = crate::item::ITEM_DROP_TABLE.len();
+                                let idx = usize::from(*random_item_table_idx) % table_len;
+                                let kind = ItemKind::from_id(i32::from(
+                                    crate::item::ITEM_DROP_TABLE[idx],
+                                ));
+                                let item = Self::make_item(
+                                    kind,
+                                    e.x,
+                                    e.y,
+                                    drop_state,
+                                    state.power,
+                                    rng,
+                                );
+                                items.push(item);
+                                *random_item_table_idx = ((idx + 1) % table_len) as u16;
+                            }
+                            *random_item_spawn_idx = random_item_spawn_idx.wrapping_add(1);
+                        }
+                        if e.is_boss && !spellcard_active {
+                            boss_death_clear = true;
+                        }
+                        e.hp = 0;
+                    }
+                    if e.death_anm[0] >= 0
+                        && let Ok(mut fx) = crate::effect::global_effects().lock()
+                    {
+                        fx.spawn_effect(
+                            e.death_anm[0],
+                            pos,
+                            1,
+                            0xffff_ffff,
+                            rng,
+                            &death_ctx,
+                            mgr,
+                        );
+                        fx.spawn_effect(
+                            e.death_anm[1] + 4,
+                            pos,
+                            4,
+                            0xffff_ffff,
+                            rng,
+                            &death_ctx,
+                            mgr,
+                        );
+                    }
+                    if let Ok(snd) = global_sound().lock() {
+                        snd.play_sfx(2 + (enemy_idx & 1));
+                    }
+                    if let Some(cb) = e.death_cb_sub.take() {
+                        e.life_cb_thresholds.fill(-1);
+                        e.timer_cb_threshold = -1;
+                        e.timer_cb_sub = None;
+                        e.periodic_sub = None;
+                        e.bullet_props = None;
+                        e.shoot_interval = 0;
+                        e.bullet_rank_speed = [-0.5, 0.5];
+                        e.bullet_rank_amount1 = [0, 0];
+                        e.bullet_rank_amount2 = [0, 0];
+                        e.call_stack.clear();
+                        e.wait_timer = 0;
+                        e.sub_id = Some(cb);
+                        e.pc = 0;
+                        e.ecl_time = 0;
+                    }
+                }
+
+                // `flash:` (`enemy.cpp:992-1046`): hit flash and effect follow.
+                // `callbackTimer` / `invulnTimer` advance right after
+                // `apply_ex_ins` so EX handlers observe the pre-increment timer.
+                apply_enemy_damage_feedback(e, hit);
+                Self::update_enemy_effects(e);
+                ticked_slots.push(enemy_idx);
+                invuln_slots.push(enemy_idx);
+                if !e.active {
+                    Self::reset_enemy_effects(e);
                 }
                 }
                 enemy_idx += 1;
@@ -5943,41 +6297,23 @@ impl CombatWorld {
         }
         self.spellcard_seconds_remaining = out.spellcard_seconds_remaining;
 
-        // `Enemy::HandleLifeCallback` / `HandleTimerCallback` wipe every
-        // non-boss enemy; non-dying enemies run their death callback
-        // immediately (`EnemyManager.cpp:402-421, 484-504`).
-        if self.enemies.iter().any(|e| e.clear_minions) {
-            for e in &mut self.enemies {
-                e.clear_minions = false;
-            }
-            for e in &mut self.enemies {
-                if e.is_boss || !e.active {
-                    continue;
-                }
-                e.hp = 0;
-                if !e.shootable
-                    && let Some(cb) = e.death_cb_sub.take()
-                {
-                    e.life_cb_thresholds.fill(-1);
-                    e.timer_cb_threshold = -1;
-                    e.timer_cb_sub = None;
-                    e.periodic_sub = None;
-                    e.bullet_props = None;
-                    e.shoot_interval = 0;
-                    e.call_stack.clear();
-                    e.wait_timer = 0;
-                    e.sub_id = Some(cb);
-                    e.pc = 0;
-                    e.ecl_time = 0;
-                }
-            }
-        }
-
         if !out.ex_requests.is_empty() {
             let requests = std::mem::take(&mut out.ex_requests);
             let difficulty = state.difficulty;
             for (uid, index, args) in requests {
                 self.apply_ex_ins(uid, index, &args, difficulty, player.x, player.y, mgr);
+            }
+        }
+        for idx in ticked_slots {
+            if let Some(e) = self.enemies.get_mut(idx) {
+                e.timer += 1;
+            }
+        }
+        for idx in invuln_slots {
+            if let Some(e) = self.enemies.get_mut(idx)
+                && e.invuln_timer > 0
+            {
+                e.invuln_timer -= 1;
             }
         }
         self.update_screen_effects(state.stage_frame);
@@ -6053,9 +6389,10 @@ impl CombatWorld {
                     continue;
                 }
                 if let Some(slot) = e.special_effect.take()
-                    && let Ok(mut fx) = crate::effect::global_effects().lock() {
-                        fx.clear_effect(slot);
-                    }
+                    && let Ok(mut fx) = crate::effect::global_effects().lock()
+                {
+                    fx.clear_effect(slot);
+                }
             }
         }
         // `SpawnSingleBullet` (`BulletManager.cpp:335-338`): bullets spawned
@@ -6081,397 +6418,6 @@ impl CombatWorld {
         );
         self.items.extend(out.new_items);
 
-        let spellcard_active = self.spellcard_active();
-        let spellcard_used_bomb = self
-            .ecl_globals
-            .lock()
-            .is_ok_and(|g| g.spellcard_used_bomb);
-        let mut border_activation_requested = false;
-        let stage_factor = if state.stage >= 5 { 10 } else { state.stage * 2 };
-        let shot_ctx = Self::effect_ctx(player.x, player.y, state);
-        let enemy_snapshots: Vec<_> = self
-            .enemies
-            .iter()
-            .map(|e| {
-                (
-                    e.active,
-                    e.shootable,
-                    e.hit_by_shots,
-                    e.takes_damage,
-                    e.hidden,
-                    e.invisible_on_bomb,
-                    e.is_boss,
-                    e.x,
-                    e.y,
-                    e.hitbox,
-                    e.graze_box,
-                    e.timer,
-                    e.uid,
-                )
-            })
-            .collect();
-        for (
-            e,
-            (
-                active,
-                shootable,
-                hit_by_shots,
-                takes_damage,
-                hidden,
-                invisible_on_bomb,
-                is_boss,
-                ex,
-                ey,
-                hitbox,
-                graze_box,
-                enemy_timer,
-                enemy_uid,
-            ),
-        ) in self.enemies.iter_mut().zip(enemy_snapshots)
-        {
-            if !active {
-                continue;
-            }
-            if frozen_enemies.contains(&enemy_uid) {
-                e.last_collision_out = 0;
-                apply_enemy_damage_feedback(e, false);
-                continue;
-            }
-            if !shootable || !hit_by_shots || hidden || invisible_on_bomb {
-                e.last_collision_out = 0;
-                apply_enemy_damage_feedback(e, false);
-                continue;
-            }
-            e.last_damage = 0.0;
-            // `EnemyManager.cpp:776-793`: hitbox then graze-size
-            // `Player::CalcDamageToEnemy` calls with chef collisionOut.
-            let bomb_in_use = player.is_bomb_in_use();
-            let mut collision_out = 0i32;
-            let mut raw_damage = player.calc_damage_to_enemy(
-                [ex, ey],
-                [hitbox[0], hitbox[1]],
-                bomb_in_use,
-                &mut self.rng,
-                Some(&shot_ctx),
-                mgr,
-                &mut collision_out,
-            );
-            if graze_box[0] > 0.0 {
-                let graze_damage = player.calc_damage_to_enemy(
-                    [ex, ey],
-                    [graze_box[0], graze_box[1]],
-                    bomb_in_use,
-                    &mut self.rng,
-                    Some(&shot_ctx),
-                    mgr,
-                    &mut collision_out,
-                );
-                if collision_out == 0 {
-                    raw_damage += (graze_damage as f32 / 2.5) as i32;
-                }
-            }
-            // Homing / Sakuya target selection (`EnemyManager.cpp:886-935`).
-            let sakuya = matches!(
-                state.shot_type,
-                crate::gamemanager::ShotType::SakuyaA | crate::gamemanager::ShotType::SakuyaB
-            );
-            if is_boss {
-                let diff_x = player.position_of_last_enemy_hit[0] - player.x;
-                let enemy_diff_x = ex - player.x;
-                if !player.targeting_enemy || diff_x.abs() > enemy_diff_x.abs() {
-                    player.position_of_last_enemy_hit = [ex, ey];
-                }
-                if sakuya {
-                    let diff_x = player.sakuya_target_position[0] - player.x;
-                    let angle = (ey - player.y).atan2(ex - player.x);
-                    if (-std::f32::consts::TAU / 3.0..=-std::f32::consts::PI / 3.0)
-                        .contains(&angle)
-                        && (!player.targeting_enemy || diff_x.abs() > enemy_diff_x.abs())
-                    {
-                        player.sakuya_target_position = [ex, ey];
-                        player.targeting_enemy = true;
-                    }
-                } else {
-                    player.targeting_enemy = true;
-                }
-            }
-            if !player.targeting_enemy {
-                if player.position_of_last_enemy_hit[1] < ey {
-                    player.position_of_last_enemy_hit = [ex, ey];
-                }
-                if sakuya && player.sakuya_target_position[1] < -900.0 {
-                    let angle = (ey - player.y).atan2(ex - player.x);
-                    if (-std::f32::consts::TAU / 3.0..=-std::f32::consts::PI / 3.0)
-                        .contains(&angle)
-                    {
-                        player.sakuya_target_position = [ex, ey];
-                    }
-                }
-            }
-            e.last_collision_out = collision_out;
-            if raw_damage <= 0 {
-                apply_enemy_damage_feedback(e, false);
-                continue;
-            }
-            let mut damage = raw_damage;
-            // Cherry-plus gain depends on focus, shot type and stage
-            // (`EnemyManager.cpp:800-842`).
-            if (is_boss || !player.focused) && !player.is_bomb_in_use() {
-                let mut cherry_gain = if is_boss && !player.focused {
-                    damage / (10 - stage_factor / 3) * 10
-                } else {
-                    damage / (30 - stage_factor) * 10
-                };
-                cherry_gain = cherry_gain.min(70);
-                if cherry_gain == 0 && (!player.focused || (enemy_timer & 1) != 0) {
-                    cherry_gain = 10;
-                }
-                if state.shot_type == crate::gamemanager::ShotType::ReimuA {
-                    if (cherry_gain == 20 || cherry_gain == 30) && (enemy_timer & 1) != 0 {
-                        cherry_gain -= 10;
-                    }
-                    if (5..=6).contains(&state.stage) && !is_boss {
-                        damage /= 2;
-                    }
-                    if state.stage == 4 && !is_boss {
-                        damage -= damage / 4 + damage / 16;
-                    }
-                }
-                if cherry_gain != 0 && state.add_cherry_plus(cherry_gain) {
-                    border_activation_requested = true;
-                }
-            }
-            if damage >= 70 {
-                damage = 70;
-            }
-            state.add_score((damage / 5 * 10) as u64);
-            if takes_damage {
-                if spellcard_active {
-                    // `EnemyManager.cpp:847-875`: normal shots /7, bomb damage
-                    // /2.5 only when the bomb was used during the spellcard,
-                    // otherwise bomb damage is nullified.
-                    if collision_out == 0 {
-                        if damage > 7 {
-                            damage /= 7;
-                        } else if damage != 0 {
-                            damage = 1;
-                        }
-                    } else if spellcard_used_bomb {
-                        if damage > 2 {
-                            damage = (damage as f32 / 2.5) as i32;
-                        } else if damage != 0 {
-                            damage = 1;
-                        }
-                    } else {
-                        damage = 0;
-                    }
-                }
-                if e.invuln_timer > 0 {
-                    if is_boss {
-                        damage /= 9;
-                    } else {
-                        damage = 0;
-                    }
-                }
-                e.hp -= damage;
-                e.last_damage = damage as f32;
-            }
-            apply_enemy_damage_feedback(e, true);
-        }
-
-        // Defeated enemies, death callbacks & item drops
-        // (`EnemyManager.cpp:943-1040`).
-        let spellcard_active_on_death = self.spellcard_active();
-        let mut boss_death_clear = false;
-        let mut boss_removed = false;
-        let death_ctx = Self::effect_ctx(player.x, player.y, state);
-        for (slot_idx, e) in self.enemies.iter_mut().enumerate() {
-            if !e.active || e.hp > 0 || !e.shootable {
-                continue;
-            }
-            e.life_cb_thresholds.fill(-1);
-            e.timer_cb_threshold = -1;
-            e.timer_cb_sub = None;
-            e.periodic_sub = None;
-            let death_mode = e.death_mode;
-            state.replay_event_flags |= crate::replay::replay_event::ENEMY_KILLED;
-            if e.is_boss {
-                // `EnemyManager.cpp:956,976`: bossPresent = 0 when a boss dies.
-                boss_removed = true;
-            }
-            let pos = [e.x - PLAYFIELD_X, e.y - PLAYFIELD_Y, e.z];
-            match death_mode {
-                3 => {
-                    // ENEMY_DEATH_BOSS: consume the killing blow, keep the
-                    // dying boss alive for its death callback (sub 51 for
-                    // Letty), spawn the death effects and hide the HP bar.
-                    e.hp = 1;
-                    e.takes_damage = false;
-                    e.death_mode = 0;
-                    if e.death_anm[0] >= 0
-                        && let Ok(mut fx) = crate::effect::global_effects().lock()
-                    {
-                        for _ in 0..3 {
-                            fx.spawn_effect(
-                                e.death_anm[0],
-                                pos,
-                                1,
-                                0xffff_ffff,
-                                &mut self.rng,
-                                &death_ctx,
-                                mgr,
-                            );
-                        }
-                    }
-                }
-                1 => {
-                    // ENEMY_DEATH_SCORE_ONLY (midbosses): score, stop dying,
-                    // then fall through to the item-drop branch below.
-                    state.add_score(e.score_value);
-                    e.shootable = false;
-                    if e.is_boss {
-                        Self::reset_enemy_effects(e);
-                    }
-                }
-                0 => {
-                    // ENEMY_DEATH_DESPAWN
-                    state.add_score(e.score_value);
-                    e.active = false;
-                    if e.is_boss {
-                        Self::reset_enemy_effects(e);
-                    }
-                }
-                _ => {}
-            }
-            if death_mode != 3 {
-                let drop_state = if e.last_collision_out != 0 {
-                    ItemState::AutoCollect
-                } else {
-                    ItemState::Default
-                };
-                if e.item_drop >= 0 {
-                    // `EnemyManager.cpp:975-984`: drop effect + one item.
-                    let kind = ItemKind::from_id(e.item_drop);
-                    if let Ok(mut fx) = crate::effect::global_effects().lock() {
-                        fx.spawn_effect(
-                            e.death_anm[1] + 4,
-                            pos,
-                            3,
-                            0xffff_ffff,
-                            &mut self.rng,
-                            &death_ctx,
-                            mgr,
-                        );
-                    }
-                    let item = Self::make_item(
-                        kind,
-                        e.x,
-                        e.y,
-                        drop_state,
-                        state.power,
-                        &mut self.rng,
-                    );
-                    self.items.push(item);
-                } else if e.item_drop == -1 {
-                    // `EnemyManager.cpp:985-998`: every third random-drop
-                    // enemy spawns an item from `g_ItemDropTable`.
-                    if i32::from(self.random_item_spawn_idx) % 3 == 0 {
-                        if let Ok(mut fx) = crate::effect::global_effects().lock() {
-                            fx.spawn_effect(
-                                e.death_anm[1] + 4,
-                                pos,
-                                6,
-                                0xffff_ffff,
-                                &mut self.rng,
-                                &death_ctx,
-                                mgr,
-                            );
-                        }
-                        let table_len = crate::item::ITEM_DROP_TABLE.len();
-                        let idx = usize::from(self.random_item_table_idx) % table_len;
-                        let kind =
-                            ItemKind::from_id(i32::from(crate::item::ITEM_DROP_TABLE[idx]));
-                        let item = Self::make_item(
-                            kind,
-                            e.x,
-                            e.y,
-                            drop_state,
-                            state.power,
-                            &mut self.rng,
-                        );
-                        self.items.push(item);
-                        self.random_item_table_idx =
-                            ((idx + 1) % table_len) as u16;
-                    }
-                    self.random_item_spawn_idx =
-                        self.random_item_spawn_idx.wrapping_add(1);
-                }
-                if e.is_boss && !spellcard_active_on_death {
-                    boss_death_clear = true;
-                }
-                e.hp = 0;
-            }
-            if e.death_anm[0] >= 0
-                && let Ok(mut fx) = crate::effect::global_effects().lock()
-            {
-                fx.spawn_effect(
-                    e.death_anm[0],
-                    pos,
-                    1,
-                    0xffff_ffff,
-                    &mut self.rng,
-                    &death_ctx,
-                    mgr,
-                );
-                fx.spawn_effect(
-                    e.death_anm[1] + 4,
-                    pos,
-                    4,
-                    0xffff_ffff,
-                    &mut self.rng,
-                    &death_ctx,
-                    mgr,
-                );
-            }
-            if let Ok(snd) = global_sound().lock() {
-                // `EnemyManager.cpp:1014`: `PlaySoundByIdx(i % 2 + 2)`, the
-                // two pitched enemy-death samples.
-                snd.play_sfx(2 + (slot_idx & 1));
-            }
-            if let Some(cb) = e.death_cb_sub.take() {
-                e.life_cb_thresholds.fill(-1);
-                e.timer_cb_threshold = -1;
-                e.timer_cb_sub = None;
-                e.periodic_sub = None;
-                e.bullet_props = None;
-                e.shoot_interval = 0;
-                // `EnemyManager.cpp:1022-1029`: reset bullet rank params and
-                // the ECL stack before running the death callback.
-                e.bullet_rank_speed = [-0.5, 0.5];
-                e.bullet_rank_amount1 = [0, 0];
-                e.bullet_rank_amount2 = [0, 0];
-                e.call_stack.clear();
-                e.wait_timer = 0;
-                e.sub_id = Some(cb);
-                e.pc = 0;
-                e.ecl_time = 0;
-            }
-        }
-        for e in &mut self.enemies {
-            if !e.active {
-                Self::reset_enemy_effects(e);
-            }
-        }
-        // `EnemyManager.cpp:1092-1099`: timer and invincibilityTimer advance
-        // at the end of the enemy update, after ECL/EX/movement/collisions.
-        for e in &mut self.enemies {
-            if !frozen_enemies.contains(&e.uid) {
-                e.timer += 1;
-            }
-            if e.invuln_timer > 0 {
-                e.invuln_timer -= 1;
-            }
-        }
         if boss_removed {
             self.boss_spawned = false;
         }
@@ -6852,11 +6798,13 @@ impl CombatWorld {
             self.cancel_all_bullets(state);
         }
         if !pending_item_effects.is_empty()
-            && let Ok(mut fx) = crate::effect::global_effects().lock() {
-                for pos in pending_item_effects {
-                    fx.spawn_effect(0, pos, 1, 0xffff_ffff, &mut self.rng, &shot_ctx, mgr);
-                }
+            && let Ok(mut fx) = crate::effect::global_effects().lock()
+        {
+            let item_fx_ctx = Self::effect_ctx(player.x, player.y, state);
+            for pos in pending_item_effects {
+                fx.spawn_effect(0, pos, 1, 0xffff_ffff, &mut self.rng, &item_fx_ctx, mgr);
             }
+        }
 
 
         // Update bullets, lasers, graze, and player hit detection

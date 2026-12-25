@@ -552,6 +552,14 @@ impl Supervisor {
         self.boss_name = CombatWorld::stage_midboss_name(stage_num);
         combat.init_drop_table_from_global_rng();
         Self::reset_stage_effects(stage_num);
+        // `ReplayManager::PlayAddedCallback` (`replay.cpp:337-343`): if the
+        // stage starts with cherry+ >= 50,000, clamp and enter Border immediately.
+        if self.game.cherry_plus >= 50_000 {
+            self.game.cherry_plus = 50_000;
+            let anm = crate::spriteengine::global_anm().lock().ok();
+            self.player
+                .try_activate_border_with_mgr(&mut self.game, false, anm.as_deref());
+        }
         self.combat = Some(combat);
         self.dialogue = Some(DialogueVm::load(stage_num, shot_type));
         self.popups.clear();
@@ -679,10 +687,6 @@ impl Supervisor {
             snd.process_sfx_queue();
             snd.tick_midi();
         }
-        let stage_frame = self.game.stage_frame;
-        self.screen_effects.retain_mut(|effect| {
-            crate::core::global::with_rng(|rng| effect.update(false, stage_frame, rng))
-        });
         self.frame += 1;
         if self.stage_fade_frames > 0 {
             self.stage_fade_frames -= 1;
@@ -846,51 +850,7 @@ impl Supervisor {
                     } else {
                         live_delayed_input
                     };
-                    let mut next_level = false;
-                    let mut stage_results = false;
-                    let mut stage_music_text = None;
-                    let mut fade_in_fullscreen = false;
-                    if let Some(dlg) = &mut self.dialogue {
-                        dlg.update(game_input, self.prev_game_input);
-                        next_level = dlg.next_level;
-                        stage_results = dlg.stage_results;
-                        dlg.stage_results = false;
-                        stage_music_text = dlg.stage_music_text.take();
-                        fade_in_fullscreen = dlg.fade_in_fullscreen;
-                        dlg.fade_in_fullscreen = false;
-                    }
-                    if fade_in_fullscreen {
-                        self.screen_effects.push(ScreenEffect::new(
-                            ScreenEffectType::FadeOutFullscreen,
-                            0x192,
-                            0x00ff_ffff,
-                            0,
-                            0,
-                        ));
-                    }
-                    if let Some(idx) = stage_music_text {
-                        let guard = crate::spriteengine::global_anm().lock().ok();
-                        self.gui.show_stage_music_text(
-                            idx,
-                            self.game.stage == 6,
-                            guard.as_deref(),
-                        );
-                    }
-                    if stage_results {
-                        // `MSG_STAGERESULTS` (`Gui.cpp:999-1014`): stage 6 and
-                        // Extra/Phantasm disable further point-item extends.
-                        if self.game.stage >= 6 {
-                            self.game.extends_from_points = -1;
-                        }
-                        self.gui.begin_stage_results(&self.game);
-                    }
-                    if next_level {
-                        self.prev_game_input = game_input;
-                        self.record_live_frame(input);
-                        self.advance_next_stage();
-                        self.prev_input = input;
-                        return;
-                    }
+                    let prev_game_input = self.prev_game_input;
                     let dialogue_active = self
                         .dialogue
                         .as_ref()
@@ -910,7 +870,7 @@ impl Supervisor {
                         .map_or(1.0, |c| c.effective_framerate_multiplier);
                     let bomb = self.player.update_with_msg(
                         game_input,
-                        self.prev_game_input,
+                        prev_game_input,
                         &mut self.game,
                         dialogue_active,
                     );
@@ -980,10 +940,53 @@ impl Supervisor {
                             stage_done = true;
                         }
                     }
-                    // `GuiImpl::RunMsg` (`Gui.cpp:830-837`) runs in the GUI
-                    // calc chain after combat: every active-dialogue frame
-                    // breaks any ready/active Border naturally and recollects
-                    // all items (unless the player is dead).
+                    // `Gui::OnUpdate` / `GuiImpl::RunMsg` (calc chain priority
+                    // 13, after `EnemyManager`/`EffectManager`/`BulletManager`):
+                    // step dialogue, break any active Border, and recollect items.
+                    let mut next_level = false;
+                    let mut stage_results = false;
+                    let mut stage_music_text = None;
+                    let mut fade_in_fullscreen = false;
+                    if let Some(dlg) = &mut self.dialogue {
+                        dlg.update(game_input, prev_game_input);
+                        next_level = dlg.next_level;
+                        stage_results = dlg.stage_results;
+                        dlg.stage_results = false;
+                        stage_music_text = dlg.stage_music_text.take();
+                        fade_in_fullscreen = dlg.fade_in_fullscreen;
+                        dlg.fade_in_fullscreen = false;
+                    }
+                    if fade_in_fullscreen {
+                        self.screen_effects.push(ScreenEffect::new(
+                            ScreenEffectType::FadeOutFullscreen,
+                            0x192,
+                            0x00ff_ffff,
+                            0,
+                            0,
+                        ));
+                    }
+                    if let Some(idx) = stage_music_text {
+                        let guard = crate::spriteengine::global_anm().lock().ok();
+                        self.gui.show_stage_music_text(
+                            idx,
+                            self.game.stage == 6,
+                            guard.as_deref(),
+                        );
+                    }
+                    if stage_results {
+                        // `MSG_STAGERESULTS` (`Gui.cpp:999-1014`): stage 6 and
+                        // Extra/Phantasm disable further point-item extends.
+                        if self.game.stage >= 6 {
+                            self.game.extends_from_points = -1;
+                        }
+                        self.gui.begin_stage_results(&self.game);
+                    }
+                    if next_level {
+                        self.record_live_frame(input);
+                        self.advance_next_stage();
+                        self.prev_input = input;
+                        return;
+                    }
                     let run_msg = self
                         .dialogue
                         .as_ref()
@@ -1244,6 +1247,12 @@ impl Supervisor {
             }
             SupervisorState::Exit => {}
         }
+
+        // `ScreenEffect::OnUpdate` (calc chain priority 15, after `Gui`).
+        let stage_frame = self.game.stage_frame;
+        self.screen_effects.retain_mut(|effect| {
+            crate::core::global::with_rng(|rng| effect.update(false, stage_frame, rng))
+        });
 
         if let Ok(snd) = global_sound().lock() {
             snd.process_sfx_queue();
