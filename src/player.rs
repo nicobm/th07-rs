@@ -365,9 +365,10 @@ impl Player {
         self.active_bomb.is_some() || self.bomb_timer > 0
     }
 
-    /// `Player::Die` (`Player.cpp:1220-1230`): sets the DEAD state and leaves
-    /// the respawn/death animation countdown to `update_death`.
+    /// `Player::Die` (`player.cpp:1070-1079`): rerolls checksum keys, sets the
+    /// DEAD state and leaves the respawn/death animation countdown to `update_death`.
     pub fn die(&mut self) {
+        crate::core::global::with_rng(GameState::reroll_checksum_keys_rng);
         self.player_state = PlayerState::Dead;
         self.invuln_timer = 0;
         self.player_vm.color = 0xffff_ffff;
@@ -596,6 +597,11 @@ impl Player {
                 state.replay_event_flags |= crate::replay::replay_event::BOMB_USED;
                 state.bombs_used += 1;
                 state.bombs -= 1;
+                crate::core::global::with_rng(|rng| {
+                    // `AddBombsUsed(1)` + `AddBombs(-1)` (`player.cpp:1541-1542`).
+                    GameState::reroll_checksum_keys_rng(rng);
+                    GameState::reroll_checksum_keys_rng(rng);
+                });
                 self.is_bombing = true;
                 state.sub_sub_rank(200);
                 let mut bomb = ActiveBombState::start(
@@ -768,6 +774,11 @@ impl Player {
                 state.deaths += 1;
                 state.power_item_count_for_score = 0;
                 self.pending_spellcard_fail = true;
+                // `AddDeaths(1)` + power update (`player.cpp:1592-1631`).
+                crate::core::global::with_rng(|rng| {
+                    GameState::reroll_checksum_keys_rng(rng);
+                    GameState::reroll_checksum_keys_rng(rng);
+                });
                 if state.lives > 0 {
                     if state.power <= 16 {
                         state.power = 0;
@@ -820,6 +831,7 @@ impl Player {
                     self.pending_game_over = true;
                 } else {
                     state.lives -= 1;
+                    crate::core::global::with_rng(GameState::reroll_checksum_keys_rng);
                     state.bombs = self.sht_header.as_ref().map_or(
                         state.shot_type.initial_bombs(),
                         |h| h.initial_bombs.round() as i32,

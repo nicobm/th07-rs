@@ -1,0 +1,509 @@
+//! Headless TH07 v1.00b Replay Parity Oracle.
+//!
+//! Plays real `.rpy` (`T7RP`) replay recordings through the live `th07-rs`
+//! engine (`Supervisor::tick`) without any window or GPU rasterizer, verifying
+//! 1:1 behavioral parity against the original game:
+//! - Every recorded stage is played in order to natural completion.
+//! - Every stage ends with the exact recorded score (`ReplayStage::score`).
+//! - The final score matches `ReplayData::score`.
+//! - No desync, early game-over, or frame-limit timeout occurs.
+//!
+//! Usage:
+//!   cargo run --release --bin replay-parity -- --assets <DIR> [--dir <REPLAYS_DIR>] [REPLAY.rpy ...]
+
+#![forbid(unsafe_code)]
+#![deny(clippy::unwrap_used, clippy::panic)]
+
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use th07::app::{Supervisor, SupervisorState};
+use th07::assets::{init_assets, AssetIndex};
+use th07::gamemanager::Difficulty;
+use th07::replay::{parse_replay, ReplayController};
+
+const MAX_FRAMES_PER_REPLAY: u64 = 400_000;
+
+#[derive(Clone, Debug)]
+struct ExpectedStage {
+    stage_num: i32, // 1..=6, 7 Extra, 8 Phantasm
+    expected_end_score: u64,
+    expected_frames: usize,
+    initial_seed: u16,
+    recorded_events: Vec<u16>,
+}
+
+#[derive(Clone, Debug)]
+struct ReplayPlan {
+    raw_bytes: Vec<u8>,
+    difficulty: u8,
+    shot_type: u8,
+    final_score: u64,
+    stages: Vec<ExpectedStage>,
+}
+
+#[derive(Clone, Debug)]
+struct ObservedStage {
+    stage_num: i32,
+    end_score: u64,
+    frames: u64,
+    lives: i32,
+    bombs: i32,
+    power: i32,
+    graze: i32,
+    cherry: i32,
+    rng_seed: u16,
+    rng_count: u32,
+}
+
+fn parse_replay_plan(path: &Path) -> Result<ReplayPlan, String> {
+    let raw_bytes = fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let bundle = parse_replay(&raw_bytes)?;
+    let difficulty = Difficulty::ALL
+        .get(bundle.data.difficulty as usize)
+        .copied()
+        .unwrap_or(Difficulty::Normal);
+
+    let mut stages = Vec::new();
+    for (slot, stage_opt) in bundle.stages.iter().enumerate() {
+        let Some(stage) = stage_opt.as_deref() else {
+            continue;
+        };
+        let stage_num = ReplayController::stage_num_from_slot(slot, difficulty);
+        stages.push(ExpectedStage {
+            stage_num,
+            expected_end_score: u64::from(stage.score),
+            expected_frames: stage.inputs.len(),
+            initial_seed: stage.stage_rng_seed as u16,
+            recorded_events: stage.inputs.iter().map(|i| i.input_key).collect(),
+        });
+    }
+    if stages.is_empty() {
+        return Err(format!("{}: replay contains 0 stages", path.display()));
+    }
+
+    Ok(ReplayPlan {
+        raw_bytes,
+        difficulty: bundle.data.difficulty,
+        shot_type: bundle.data.shot_type,
+        final_score: u64::from(bundle.data.score.max(0) as u32),
+        stages,
+    })
+}
+
+fn run_single_replay(plan: &ReplayPlan) -> Result<Vec<ObservedStage>, String> {
+    let mut sup = Supervisor::new();
+    sup.config.music_mode = 0; // Off
+    sup.config.play_sounds = 0;
+    sup.config.frameskip_config = 0;
+    sup.config.slow_mode = 0;
+    sup.start_replay_bytes(&plan.raw_bytes)?;
+
+    let trace_stage: Option<i32> = env::var("TH07_TRACE_STAGE")
+        .ok()
+        .and_then(|v| v.parse().ok());
+    if let Ok(sub_str) = env::var("TH07_DUMP_SUB")
+        && let Some(ecl) = sup.combat.as_ref().and_then(|c| c.ecl.as_ref())
+    {
+        for tok in sub_str.split(',') {
+            if let Ok(sid) = tok.trim().parse::<usize>()
+                && let Some(sub) = ecl.subs.get(sid)
+            {
+                eprintln!("=== ECL sub {sid} ({} instrs) ===", sub.len());
+                for (ii, ins) in sub.iter().enumerate() {
+                    eprintln!(
+                        "  [{ii:02}] t={:4} id={:3} diff=0x{:02x} pmask=0x{:02x} args_i={:?}",
+                        ins.time,
+                        ins.id,
+                        ins.difficulty_mask,
+                        ins.param_mask,
+                        (0..ins.args.len() / 4)
+                            .map(|k| ins.arg_i32(k))
+                            .collect::<Vec<_>>()
+                    );
+                }
+            }
+        }
+    }
+    let trace_events = env::var_os("TH07_TRACE_EVENTS").is_some();
+    let trace_frame_range: Option<(u64, u64)> = env::var("TH07_TRACE_FRAMES").ok().and_then(|s| {
+        let (a, b) = s.split_once("..")?;
+        Some((a.parse().ok()?, b.parse().ok()?))
+    });
+    let mut event_diffs_printed = 0usize;
+
+    let mut observed: Vec<ObservedStage> = Vec::new();
+    let mut active_stage: i32 = sup.game.stage;
+    let mut stage_frames: u64 = 0;
+    let mut last_score = sup.game.score;
+    let mut last_lives = sup.game.lives;
+    let mut last_bombs = sup.game.bombs;
+    let mut last_power = sup.game.power;
+    let mut last_graze = sup.game.graze;
+    let mut last_cherry = sup.game.cherry;
+    let mut finished_naturally = false;
+
+    for _step in 0..MAX_FRAMES_PER_REPLAY {
+        sup.tick(0);
+
+        if sup.state == SupervisorState::InGame {
+            let stage_now = sup.game.stage;
+            if stage_now != active_stage {
+                let (rng_seed, rng_count) = th07::core::global::with_rng(|r| {
+                    (r.get_seed(), r.get_generated())
+                });
+                observed.push(ObservedStage {
+                    stage_num: active_stage,
+                    end_score: last_score,
+                    frames: stage_frames,
+                    lives: last_lives,
+                    bombs: last_bombs,
+                    power: last_power,
+                    graze: last_graze,
+                    cherry: last_cherry,
+                    rng_seed,
+                    rng_count,
+                });
+                active_stage = stage_now;
+                stage_frames = 1;
+            } else {
+                stage_frames += 1;
+            }
+            if let Some((lo, hi)) = trace_frame_range {
+                let f = stage_frames.saturating_sub(1);
+                if (lo..=hi).contains(&f) {
+                    let enemies_desc: String = sup
+                        .combat
+                        .as_ref()
+                        .map(|c| {
+                            c.enemies
+                                .iter()
+                                .filter(|e| e.active)
+                                .map(|e| {
+                                    format!(
+                                        "(sub={:?} pos=({:.2},{:.2}) v=({:.2},{:.2}) hp={} hb=({:.1},{:.1}) t={})",
+                                        e.sub_id, e.x, e.y, e.vx, e.vy, e.hp, e.hitbox[0], e.hitbox[1], e.ecl_time
+                                    )
+                                })
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        })
+                        .unwrap_or_default();
+                    let rec_ev = plan
+                        .stages
+                        .get(observed.len())
+                        .and_then(|s| s.recorded_events.get(f as usize + 1).copied())
+                        .unwrap_or(0);
+                    let (rng_seed, rng_count) = th07::core::global::with_rng(|r| {
+                        (r.get_seed(), r.get_generated())
+                    });
+                    let fx_active = th07::effect::global_effects()
+                        .lock()
+                        .map_or(0, |fx| fx.active_effects);
+                    let pbullets_desc: String = sup
+                        .player
+                        .bullets
+                        .iter()
+                        .filter(|b| b.bullet_state == 1)
+                        .take(8)
+                        .map(|b| {
+                            format!(
+                                "({:.1},{:.1} hb={:.0}x{:.0} d={})",
+                                b.x, b.y, b.hitbox_size[0], b.hitbox_size[1], b.damage
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    eprintln!(
+                        "  [f={f}] p=({:.2},{:.2}) ev=0x{:04x}/rec[f+1]=0x{:04x} tl={} fx={} rng=0x{rng_seed:04x}#{rng_count} pb=[{pbullets_desc}] enemies=[{enemies_desc}]",
+                        sup.player.x,
+                        sup.player.y,
+                        sup.game.last_replay_event_flags,
+                        rec_ev,
+                        sup.combat.as_ref().map_or(0, |c| c.timeline_time),
+                        fx_active,
+                    );
+                }
+            }
+            if trace_events && event_diffs_printed < 30 {
+                let stage_idx = observed.len();
+                if let Some(exp_stage) = plan.stages.get(stage_idx) {
+                    let f = (stage_frames as usize).saturating_sub(1);
+                    let obs_ev = sup.game.last_replay_event_flags;
+                    // `frames[f + 1].events` holds the events recorded during frame `f`.
+                    let rec_ev = exp_stage.recorded_events.get(f + 1).copied().unwrap_or(0);
+                    let rec_ev_same = exp_stage.recorded_events.get(f).copied().unwrap_or(0);
+                    if obs_ev != rec_ev {
+                        event_diffs_printed += 1;
+                        let (rng_seed, rng_count) = th07::core::global::with_rng(|r| {
+                            (r.get_seed(), r.get_generated())
+                        });
+                        eprintln!(
+                            "  [ev-diff S{stage_now} f={f}] obs=0x{obs_ev:04x} rec[f+1]=0x{rec_ev:04x} rec[f]=0x{rec_ev_same:04x} pos=({:.2},{:.2}) score={} power={} cherry={} rng=0x{rng_seed:04x}#{rng_count}",
+                            sup.player.x,
+                            sup.player.y,
+                            sup.game.score / 10,
+                            sup.game.power,
+                            sup.game.cherry,
+                        );
+                    }
+                }
+            }
+            if trace_stage == Some(stage_now)
+                && (sup.game.lives != last_lives
+                    || sup.game.bombs != last_bombs
+                    || stage_frames <= 5)
+            {
+                let (rng_seed, rng_count) = th07::core::global::with_rng(|r| {
+                    (r.get_seed(), r.get_generated())
+                });
+                eprintln!(
+                    "  [trace S{stage_now} f={stage_frames}] score={} lives={} bombs={} power={} pos=({:.4},{:.4}) pstate={:?} rng=0x{rng_seed:04x}#{rng_count}",
+                    sup.game.score,
+                    sup.game.lives,
+                    sup.game.bombs,
+                    sup.game.power,
+                    sup.player.x,
+                    sup.player.y,
+                    sup.player.player_state,
+                );
+            }
+            last_score = sup.game.score;
+            last_lives = sup.game.lives;
+            last_bombs = sup.game.bombs;
+            last_power = sup.game.power;
+            last_graze = sup.game.graze;
+            last_cherry = sup.game.cherry;
+        } else {
+            let (rng_seed, rng_count) =
+                th07::core::global::with_rng(|r| (r.get_seed(), r.get_generated()));
+            observed.push(ObservedStage {
+                stage_num: active_stage,
+                end_score: last_score,
+                frames: stage_frames,
+                lives: last_lives,
+                bombs: last_bombs,
+                power: last_power,
+                graze: last_graze,
+                cherry: last_cherry,
+                rng_seed,
+                rng_count,
+            });
+            finished_naturally = true;
+            break;
+        }
+    }
+
+    if !finished_naturally {
+        return Err(format!(
+            "did not finish naturally within {MAX_FRAMES_PER_REPLAY} frames (stages observed: {}, last score: {last_score})",
+            observed.len()
+        ));
+    }
+
+    Ok(observed)
+}
+
+fn verify_plan(plan: &ReplayPlan, observed: &[ObservedStage]) -> Result<(), String> {
+    if observed.len() != plan.stages.len() {
+        return Err(format!(
+            "stage count mismatch: expected {} stages, played {} (last observed: {:?})",
+            plan.stages.len(),
+            observed.len(),
+            observed.last()
+        ));
+    }
+    for (exp, obs) in plan.stages.iter().zip(observed.iter()) {
+        if obs.stage_num != exp.stage_num {
+            return Err(format!(
+                "stage order mismatch: expected Stage {}, got Stage {}",
+                exp.stage_num, obs.stage_num
+            ));
+        }
+        let obs_score_tens = obs.end_score / 10;
+        if obs_score_tens != exp.expected_end_score {
+            let diff = obs_score_tens as i64 - exp.expected_end_score as i64;
+            return Err(format!(
+                "Stage {} DESYNC: expected end score {}, got {} (diff {diff:+}, frames={}, rec_inputs={}, lives={}, bombs={}, power={}, graze={}, cherry={}, init_seed=0x{:04x}, rng=0x{:04x}#{})",
+                exp.stage_num,
+                exp.expected_end_score,
+                obs_score_tens,
+                obs.frames,
+                exp.expected_frames,
+                obs.lives,
+                obs.bombs,
+                obs.power,
+                obs.graze,
+                obs.cherry,
+                exp.initial_seed,
+                obs.rng_seed,
+                obs.rng_count,
+            ));
+        }
+    }
+    if let Some(last) = observed.last()
+        && last.end_score / 10 != plan.final_score
+    {
+        return Err(format!(
+            "final score mismatch: expected {}, got {} (diff={}, shot={})",
+            plan.final_score, last.end_score / 10, plan.difficulty, plan.shot_type
+        ));
+    }
+    Ok(())
+}
+
+fn collect_replays(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut out = Vec::new();
+    for entry in fs::read_dir(dir).map_err(|e| format!("read_dir {}: {e}", dir.display()))? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("rpy"))
+        {
+            out.push(path);
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+fn main() -> ExitCode {
+    let mut assets_dir: Option<PathBuf> = None;
+    let mut replays: Vec<PathBuf> = Vec::new();
+
+    let mut args = env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--assets" => {
+                let Some(val) = args.next() else {
+                    eprintln!("error: --assets requires a directory");
+                    return ExitCode::from(2);
+                };
+                assets_dir = Some(PathBuf::from(val));
+            }
+            "--dir" => {
+                let Some(val) = args.next() else {
+                    eprintln!("error: --dir requires a directory");
+                    return ExitCode::from(2);
+                };
+                match collect_replays(Path::new(&val)) {
+                    Ok(mut list) => replays.append(&mut list),
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            "-h" | "--help" => {
+                println!(
+                    "Usage: replay-parity --assets <ASSETS_DIR> [--dir <REPLAY_DIR>] [REPLAY.rpy ...]\n\
+                     When no replay files or --dir are passed, defaults to tools/replays/."
+                );
+                return ExitCode::SUCCESS;
+            }
+            other => replays.push(PathBuf::from(other)),
+        }
+    }
+
+    let Some(assets_dir) = assets_dir else {
+        eprintln!("error: --assets <DIR> is required");
+        return ExitCode::from(2);
+    };
+    let index = AssetIndex::scan(&assets_dir);
+    if !index.has_required_archives() {
+        eprintln!(
+            "error: {} does not contain Th07.dat",
+            assets_dir.display()
+        );
+        return ExitCode::from(2);
+    }
+    if let Err(err) = init_assets(index) {
+        eprintln!("error: failed to initialize assets: {err}");
+        return ExitCode::from(2);
+    }
+
+    if replays.is_empty() {
+        let default_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tools/replays");
+        if default_dir.is_dir() {
+            match collect_replays(&default_dir) {
+                Ok(mut list) => replays.append(&mut list),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::from(2);
+                }
+            }
+        }
+    }
+    if replays.is_empty() {
+        eprintln!("error: pass at least one .rpy file or --dir <REPLAY_DIR>");
+        return ExitCode::from(2);
+    }
+
+    let mut passed = 0usize;
+    let total = replays.len();
+
+    for path in &replays {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+        let plan = match parse_replay_plan(path) {
+            Ok(plan) => plan,
+            Err(err) => {
+                eprintln!("[FAIL] {name}: {err}");
+                continue;
+            }
+        };
+        match run_single_replay(&plan) {
+            Ok(observed) => match verify_plan(&plan, &observed) {
+                Ok(()) => {
+                    passed += 1;
+                    println!(
+                        "[PASS] {name}: {} stage(s), exact score {}",
+                        observed.len(),
+                        plan.final_score,
+                    );
+                }
+                Err(err) => {
+                    eprintln!("[FAIL] {name}: {err}");
+                    for (idx, obs) in observed.iter().enumerate() {
+                        let exp_score = plan
+                            .stages
+                            .get(idx)
+                            .map_or(0, |s| s.expected_end_score);
+                        let exp_frames = plan.stages.get(idx).map_or(0, |s| s.expected_frames);
+                        eprintln!(
+                            "       Stage {}: score={} (exp {}) frames={} (rec {}) lives={} bombs={} power={} graze={} cherry={} rng=0x{:04x}#{}",
+                            obs.stage_num,
+                            obs.end_score / 10,
+                            exp_score,
+                            obs.frames,
+                            exp_frames,
+                            obs.lives,
+                            obs.bombs,
+                            obs.power,
+                            obs.graze,
+                            obs.cherry,
+                            obs.rng_seed,
+                            obs.rng_count,
+                        );
+                    }
+                }
+            },
+            Err(err) => {
+                eprintln!("[FAIL] {name}: {err}");
+            }
+        }
+    }
+
+    println!("Replay parity summary: {passed} / {total} passed");
+    if passed == total {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}

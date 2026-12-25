@@ -980,6 +980,16 @@ impl CombatWorld {
         }
     }
 
+    /// `EnemyManager::AddedCallback` (`enemy.cpp:1296-1297`): rolls
+    /// `dropCounter` and `dropIndex` from the stage's shared `g_Rng`.
+    pub fn init_drop_table_from_global_rng(&mut self) {
+        let mut rng = crate::core::global::get_rng();
+        self.random_item_spawn_idx = rng.get_random_u16_in_range(3);
+        self.random_item_table_idx = rng.get_random_u16_in_range(8);
+        self.rng = rng;
+        crate::core::global::set_rng(rng);
+    }
+
     /// Queues `AsciiManager::CreatePopup1` with an absolute playfield-space
     /// `(x, y)` coordinate (converted to playfield-local before adding the
     /// arcade top-left offset inside `PopupManager`).
@@ -1840,8 +1850,18 @@ impl CombatWorld {
         if let Some(args) = spawn.args {
             Self::apply_ecl_args(&mut enemy, args);
         }
-        let idx = enemies.len();
-        enemies.push(enemy);
+        // `EnemyManager::Spawn` (`enemy.cpp:120-126`): scan from slot 0 for
+        // the first inactive entry in the 480-slot pool before growing.
+        let idx = if let Some(slot) = enemies.iter().position(|e| !e.active) {
+            enemies[slot] = enemy;
+            slot
+        } else if enemies.len() < 0x1e0 {
+            let slot = enemies.len();
+            enemies.push(enemy);
+            slot
+        } else {
+            return;
+        };
 
         if let Some(ecl) = ecl {
             let mut resume = false;
@@ -4105,15 +4125,15 @@ impl CombatWorld {
                 6 => {
                     // ECL_RAND
                     let var = ins.arg_i32(0);
-                    let max = resolve_i(e, 1, rng).max(1) as u32;
-                    Self::set_int_var(e, var, (rng.get_random_u32() % max) as i32);
+                    let max = resolve_i(e, 1, rng) as u32;
+                    Self::set_int_var(e, var, rng.get_random_u32_in_range(max) as i32);
                 }
                 7 => {
                     // ECL_RAND_ADD
                     let var = ins.arg_i32(0);
-                    let max = resolve_i(e, 1, rng).max(1) as u32;
+                    let max = resolve_i(e, 1, rng) as u32;
                     let base = resolve_i(e, 2, rng);
-                    Self::set_int_var(e, var, base + (rng.get_random_u32() % max) as i32);
+                    Self::set_int_var(e, var, base + rng.get_random_u32_in_range(max) as i32);
                 }
                 8 => {
                     // ECL_RAND_FLOAT
@@ -4131,13 +4151,13 @@ impl CombatWorld {
                 10 => {
                     let var = ins.arg_i32(0);
                     let mag = resolve_i(e, 1, rng);
-                    let sign = if rng.get_random_u16().is_multiple_of(2) { 1 } else { -1 };
+                    let sign = if (rng.get_random_u16() & 1) != 0 { 1 } else { -1 };
                     Self::set_int_var(e, var, sign * mag);
                 }
                 11 => {
                     let var = float_var_id(0);
                     let mag = resolve_f(e, 1, rng);
-                    let sign = if rng.get_random_u16().is_multiple_of(2) { 1.0 } else { -1.0 };
+                    let sign = if (rng.get_random_u16() & 1) != 0 { 1.0 } else { -1.0 };
                     Self::set_float_var(e, var, sign * mag);
                 }
                 12..=16 => {
@@ -5409,6 +5429,93 @@ impl CombatWorld {
             }
             e.pc += 1;
         }
+        // `EclManager::RunEnemy` `done:` block (`enemyscript.cpp:1914-2135`):
+        // runs both during `EnemyManager::Spawn` and during `EnemyManager::OnUpdate`.
+        match e.move_mode {
+            MoveMode::Axis => {}
+            MoveMode::Polar => {
+                e.angle = crate::core::zun_math::reduce_angle(
+                    e.angle + framerate_mul * e.angular_vel,
+                );
+                e.speed += framerate_mul * e.accel;
+                e.vx = e.angle.cos() * e.speed;
+                e.vy = e.angle.sin() * e.speed;
+                e.vz = 0.0;
+                if e.move_interp_start_time > 0 {
+                    e.move_interp_timer -= 1;
+                    if e.move_interp_timer <= 0 {
+                        e.move_mode = MoveMode::Axis;
+                    }
+                }
+            }
+            MoveMode::Orbit => {
+                e.orbit_angle = crate::core::zun_math::reduce_angle(
+                    e.orbit_angle + framerate_mul * e.orbit_angle_vel,
+                );
+                e.orbit_radius += framerate_mul * e.orbit_radial_vel;
+                let tx = e.move_interp_start_pos[0] + e.orbit_angle.cos() * e.orbit_radius;
+                let ty = e.move_interp_start_pos[1] + e.orbit_angle.sin() * e.orbit_radius;
+                e.vx = tx - e.x;
+                e.vy = ty - e.y;
+                e.angle = e.vy.atan2(e.vx);
+                if e.move_interp_start_time > 0 {
+                    e.move_interp_timer -= 1;
+                    if e.move_interp_timer <= 0 {
+                        e.move_mode = MoveMode::Axis;
+                    }
+                }
+            }
+            MoveMode::Interp => {
+                e.move_interp_timer -= 1;
+                let mut t = if e.move_interp_start_time > 0 {
+                    1.0 - e.move_interp_timer as f32 / e.move_interp_start_time as f32
+                } else {
+                    1.0
+                };
+                t = t.max(0.0);
+                let t = Self::anm_ease(e.interp_easing, t);
+                let tx = e.move_interp_start_pos[0] + e.move_interp[0] * t;
+                let ty = e.move_interp_start_pos[1] + e.move_interp[1] * t;
+                let tz = e.move_interp_start_pos[2] + e.move_interp[2] * t;
+                e.vx = tx - e.x;
+                e.vy = ty - e.y;
+                e.vz = tz - e.z;
+                if e.mirror {
+                    e.vx = -e.vx;
+                }
+                e.angle = e.vy.atan2(e.vx);
+                if e.move_interp_timer <= 0 {
+                    e.move_mode = MoveMode::Axis;
+                    e.x = e.move_interp_start_pos[0] + e.move_interp[0];
+                    e.y = e.move_interp_start_pos[1] + e.move_interp[1];
+                    e.z = e.move_interp_start_pos[2] + e.move_interp[2];
+                    e.vx = 0.0;
+                    e.vy = 0.0;
+                    e.vz = 0.0;
+                }
+            }
+        }
+        if e.hp > 0 {
+            if e.shoot_interval > 0 {
+                e.shoot_timer += 1;
+                if e.shoot_timer >= e.shoot_interval {
+                    if let Some(props) = e.bullet_props {
+                        Self::emit_bullet_props(
+                            e,
+                            &props,
+                            player_x,
+                            player_y,
+                            mgr,
+                            rng,
+                            out,
+                            framerate_mul,
+                        );
+                    }
+                    e.shoot_timer = 0;
+                }
+            }
+            Self::update_interps(e);
+        }
         e.ecl_time += 1;
         // `EclManager.cpp:2247-2264`: drain the spellcard capture score once
         // per frame for boss slot 0 while the spellcard is still capturing.
@@ -5600,13 +5707,13 @@ impl CombatWorld {
                 'enemy_body: {
                 let e = &mut enemies[enemy_idx];
                 if let Some(mgr) = mgr {
-                    e.vm.tick(mgr);
+                    e.vm.tick_with_rng(mgr, rng);
                     // `ECL_SET_SUB_ANM` VMs: a finished script clears the slot
                     // (`anmFileIdx = -1` in `EnemyManager.cpp`).
                     for slot in &mut e.sub_vms {
                         if let Some(vm) = slot {
                             vm.pos = [e.x, e.y, 0.3];
-                            vm.tick(mgr);
+                            vm.tick_with_rng(mgr, rng);
                             if vm.finished {
                                 *slot = None;
                             }
@@ -5614,74 +5721,6 @@ impl CombatWorld {
                     }
                 }
 
-                // `EclManager.cpp` movement block, keyed by `Enemy::moveMode`.
-                match e.move_mode {
-                    MoveMode::Axis => {}
-                    MoveMode::Polar => {
-                        // `EclManager.cpp:2022-2038`.
-                        e.angle = crate::core::zun_math::reduce_angle(
-                            e.angle + enemy_framerate_mul * e.angular_vel,
-                        );
-                        e.speed += enemy_framerate_mul * e.accel;
-                        e.vx = e.angle.cos() * e.speed;
-                        e.vy = e.angle.sin() * e.speed;
-                        e.vz = 0.0;
-                        if e.move_interp_start_time > 0 {
-                            e.move_interp_timer -= 1;
-                            if e.move_interp_timer <= 0 {
-                                e.move_mode = MoveMode::Axis;
-                            }
-                        }
-                    }
-                    MoveMode::Orbit => {
-                        // `EclManager.cpp:2000-2020`.
-                        e.orbit_angle = crate::core::zun_math::reduce_angle(
-                            e.orbit_angle + enemy_framerate_mul * e.orbit_angle_vel,
-                        );
-                        e.orbit_radius += enemy_framerate_mul * e.orbit_radial_vel;
-                        let tx = e.move_interp_start_pos[0]
-                            + e.orbit_angle.cos() * e.orbit_radius;
-                        let ty = e.move_interp_start_pos[1]
-                            + e.orbit_angle.sin() * e.orbit_radius;
-                        e.vx = tx - e.x;
-                        e.vy = ty - e.y;
-                        e.angle = e.vy.atan2(e.vx);
-                        if e.move_interp_start_time > 0 {
-                            e.move_interp_timer -= 1;
-                            if e.move_interp_timer <= 0 {
-                                e.move_mode = MoveMode::Axis;
-                            }
-                        }
-                    }
-                    MoveMode::Interp => {
-                        e.move_interp_timer -= 1;
-                        let mut t = if e.move_interp_start_time > 0 {
-                            1.0 - e.move_interp_timer as f32
-                                / e.move_interp_start_time as f32
-                        } else {
-                            1.0
-                        };
-                        t = t.max(0.0);
-                        let t = Self::anm_ease(e.interp_easing, t);
-                        let tx = e.move_interp_start_pos[0] + e.move_interp[0] * t;
-                        let ty = e.move_interp_start_pos[1] + e.move_interp[1] * t;
-                        let tz = e.move_interp_start_pos[2] + e.move_interp[2] * t;
-                        e.vx = tx - e.x;
-                        e.vy = ty - e.y;
-                        e.vz = tz - e.z;
-                        e.angle = e.vy.atan2(e.vx);
-                        if e.move_interp_timer <= 0 {
-                            e.move_mode = MoveMode::Axis;
-                            e.x = e.move_interp_start_pos[0] + e.move_interp[0];
-                            e.y = e.move_interp_start_pos[1] + e.move_interp[1];
-                            e.z = e.move_interp_start_pos[2] + e.move_interp[2];
-                            e.vx = 0.0;
-                            e.vy = 0.0;
-                            e.vz = 0.0;
-                        }
-                    }
-                }
-                Self::update_interps(e);
                 let prev_x = e.x;
                 let prev_y = e.y;
                 let prev_z = e.z;
@@ -5692,7 +5731,7 @@ impl CombatWorld {
                 if !e.disable_movement {
                     // `Enemy::Move()` (`EnemyManager.hpp:75-93`) scales all
                     // enemy motion by `g_Supervisor.effectiveFramerateMultiplier`.
-                    if e.mirror && e.move_mode != MoveMode::Interp {
+                    if e.mirror {
                         e.x -= e.vx * enemy_framerate_mul;
                     } else {
                         e.x += e.vx * enemy_framerate_mul;
@@ -5731,27 +5770,6 @@ impl CombatWorld {
                         velocity: [e.vx, e.vy, e.vz],
                         angle: e.angle,
                     };
-                }
-
-                // `shootInterval` (`ECL_SET_SHOOT_INTERVAL`): re-fire the last
-                // pattern every N frames while the enemy is alive.
-                if e.hp > 0 && e.shoot_interval > 0 {
-                    e.shoot_timer += 1;
-                    if e.shoot_timer >= e.shoot_interval {
-                        if let Some(props) = e.bullet_props {
-                            Self::emit_bullet_props(
-                                e,
-                                &props,
-                                player.x,
-                                player.y,
-                                mgr,
-                                rng,
-                                &mut out,
-                                enemy_framerate_mul,
-                            );
-                        }
-                        e.shoot_timer = 0;
-                    }
                 }
 
                 // `enemyscript.cpp:2018-2071`: the turning sprite scripts from
@@ -6266,7 +6284,7 @@ impl CombatWorld {
         let spellcard_active_on_death = self.spellcard_active();
         let mut boss_death_clear = false;
         let mut boss_removed = false;
-        let mut pending_death_effects: Vec<(i32, [f32; 3], i32)> = Vec::new();
+        let death_ctx = Self::effect_ctx(player.x, player.y, state);
         for (slot_idx, e) in self.enemies.iter_mut().enumerate() {
             if !e.active || e.hp > 0 || !e.shootable {
                 continue;
@@ -6290,10 +6308,20 @@ impl CombatWorld {
                     e.hp = 1;
                     e.takes_damage = false;
                     e.death_mode = 0;
-                    if e.death_anm[0] >= 0 {
-                        pending_death_effects.push((e.death_anm[0], pos, 1));
-                        pending_death_effects.push((e.death_anm[0], pos, 1));
-                        pending_death_effects.push((e.death_anm[0], pos, 1));
+                    if e.death_anm[0] >= 0
+                        && let Ok(mut fx) = crate::effect::global_effects().lock()
+                    {
+                        for _ in 0..3 {
+                            fx.spawn_effect(
+                                e.death_anm[0],
+                                pos,
+                                1,
+                                0xffff_ffff,
+                                &mut self.rng,
+                                &death_ctx,
+                                mgr,
+                            );
+                        }
                     }
                 }
                 1 => {
@@ -6324,7 +6352,17 @@ impl CombatWorld {
                 if e.item_drop >= 0 {
                     // `EnemyManager.cpp:975-984`: drop effect + one item.
                     let kind = ItemKind::from_id(e.item_drop);
-                    pending_death_effects.push((e.death_anm[1] + 4, pos, 3));
+                    if let Ok(mut fx) = crate::effect::global_effects().lock() {
+                        fx.spawn_effect(
+                            e.death_anm[1] + 4,
+                            pos,
+                            3,
+                            0xffff_ffff,
+                            &mut self.rng,
+                            &death_ctx,
+                            mgr,
+                        );
+                    }
                     let item = Self::make_item(
                         kind,
                         e.x,
@@ -6338,7 +6376,17 @@ impl CombatWorld {
                     // `EnemyManager.cpp:985-998`: every third random-drop
                     // enemy spawns an item from `g_ItemDropTable`.
                     if i32::from(self.random_item_spawn_idx) % 3 == 0 {
-                        pending_death_effects.push((e.death_anm[1] + 4, pos, 6));
+                        if let Ok(mut fx) = crate::effect::global_effects().lock() {
+                            fx.spawn_effect(
+                                e.death_anm[1] + 4,
+                                pos,
+                                6,
+                                0xffff_ffff,
+                                &mut self.rng,
+                                &death_ctx,
+                                mgr,
+                            );
+                        }
                         let table_len = crate::item::ITEM_DROP_TABLE.len();
                         let idx = usize::from(self.random_item_table_idx) % table_len;
                         let kind =
@@ -6363,9 +6411,27 @@ impl CombatWorld {
                 }
                 e.hp = 0;
             }
-            if e.death_anm[0] >= 0 {
-                pending_death_effects.push((e.death_anm[0], pos, 1));
-                pending_death_effects.push((e.death_anm[1] + 4, pos, 4));
+            if e.death_anm[0] >= 0
+                && let Ok(mut fx) = crate::effect::global_effects().lock()
+            {
+                fx.spawn_effect(
+                    e.death_anm[0],
+                    pos,
+                    1,
+                    0xffff_ffff,
+                    &mut self.rng,
+                    &death_ctx,
+                    mgr,
+                );
+                fx.spawn_effect(
+                    e.death_anm[1] + 4,
+                    pos,
+                    4,
+                    0xffff_ffff,
+                    &mut self.rng,
+                    &death_ctx,
+                    mgr,
+                );
             }
             if let Ok(snd) = global_sound().lock() {
                 // `EnemyManager.cpp:1014`: `PlaySoundByIdx(i % 2 + 2)`, the
@@ -6391,22 +6457,11 @@ impl CombatWorld {
                 e.ecl_time = 0;
             }
         }
-        if !pending_death_effects.is_empty() {
-            let ctx = Self::effect_ctx(player.x, player.y, state);
-            if let Ok(mut fx) = crate::effect::global_effects().lock() {
-                for (id, pos, count) in pending_death_effects {
-                    fx.spawn_effect(id, pos, count, 0xffff_ffff, &mut self.rng, &ctx, mgr);
-                }
+        for e in &mut self.enemies {
+            if !e.active {
+                Self::reset_enemy_effects(e);
             }
         }
-        self.enemies.retain_mut(|e| {
-            if e.active {
-                true
-            } else {
-                Self::reset_enemy_effects(e);
-                false
-            }
-        });
         // `EnemyManager.cpp:1092-1099`: timer and invincibilityTimer advance
         // at the end of the enemy update, after ECL/EX/movement/collisions.
         for e in &mut self.enemies {
@@ -6435,6 +6490,27 @@ impl CombatWorld {
         }
 
         self.apply_player_events(player, state, mgr);
+
+        // `EffectManager::OnUpdate` (calc chain priority 11: after
+        // `EnemyManager` priority 10, before `BulletManager` priority 12).
+        if let Some(anm) = mgr {
+            let (cam_pos, cam_look) = crate::stage::global_camera();
+            let fx_ctx = crate::effect::EffectCtx {
+                cam_pos,
+                cam_look,
+                player_pos: [
+                    player.x - PLAYFIELD_X,
+                    player.y - PLAYFIELD_Y,
+                    0.0,
+                ],
+                cherry: state.cherry,
+                cherry_max: state.cherry_max,
+            };
+            if let Ok(mut fx) = crate::effect::global_effects().lock() {
+                fx.framerate_multiplier = self.effective_framerate_multiplier;
+                fx.on_update(anm, &fx_ctx, &mut self.rng);
+            }
+        }
 
         // `ItemManager::OnUpdate` (`ItemManager.cpp:104-486`).
         let header = player.sht_header.as_ref();
@@ -6561,8 +6637,12 @@ impl CombatWorld {
                             let prev_tier = crate::item::power_tier(state.power);
                             state.power_item_count_for_score = 0;
                             state.power = (state.power + 1).min(128);
+                            // `AddPower(1)` (`item.cpp:242`).
+                            GameState::reroll_checksum_keys_rng(&mut self.rng);
                             if state.power >= 128 {
                                 state.power = 128;
+                                // `item.cpp:246`: clamp to 128 rerolls again.
+                                GameState::reroll_checksum_keys_rng(&mut self.rng);
                                 if !spellcard_active_items {
                                     remove_all_bullets_now = true;
                                 }
@@ -6603,10 +6683,13 @@ impl CombatWorld {
                             0xffff_ffff
                         };
                         self.push_popup1(item.x, item.y, pts, color);
-                        if state.collect_point_item_with_score(pts as u64)
-                            && let Ok(snd) = global_sound().lock() {
+                        if state.collect_point_item_with_score(pts as u64) {
+                            // `AddLifeOrBomb()` -> `AddLives(1)` / `AddBombs(1)` (`item.cpp:341`).
+                            GameState::reroll_checksum_keys_rng(&mut self.rng);
+                            if let Ok(snd) = global_sound().lock() {
                                 snd.play_sfx(sfx::EXTEND);
                             }
+                        }
                     }
                     ItemKind::BigPower => {
                         if state.power >= 128 {
@@ -6617,8 +6700,12 @@ impl CombatWorld {
                         } else {
                             let prev_tier = crate::item::power_tier(state.power);
                             state.power = (state.power + 8).min(128);
+                            // `AddPower(8)` (`item.cpp:366`).
+                            GameState::reroll_checksum_keys_rng(&mut self.rng);
                             if state.power >= 128 {
                                 state.power = 128;
+                                // `item.cpp:370`: clamp to 128 rerolls again.
+                                GameState::reroll_checksum_keys_rng(&mut self.rng);
                                 if !spellcard_active_items {
                                     remove_all_bullets_now = true;
                                 }
@@ -6639,14 +6726,19 @@ impl CombatWorld {
                     ItemKind::Bomb => {
                         if state.bombs < 8 {
                             state.bombs += 1;
+                            // `AddBombs(1)` (`item.cpp:398`).
+                            GameState::reroll_checksum_keys_rng(&mut self.rng);
                         }
                         state.add_sub_rank(5);
                     }
                     ItemKind::Life => {
-                        if state.extend_from_points()
-                            && let Ok(snd) = global_sound().lock() {
+                        if state.extend_from_points() {
+                            // `AddLifeOrBomb()` (`item.cpp:404`).
+                            GameState::reroll_checksum_keys_rng(&mut self.rng);
+                            if let Ok(snd) = global_sound().lock() {
                                 snd.play_sfx(sfx::EXTEND);
                             }
+                        }
                     }
                     ItemKind::FullPower => {
                         if state.power < 128 {
@@ -6659,6 +6751,8 @@ impl CombatWorld {
                             pending_item_effects.extend(despawn_pool_items(&mut pool, idx, mgr));
                         }
                         state.power = 128;
+                        // `item.cpp:416`.
+                        GameState::reroll_checksum_keys_rng(&mut self.rng);
                         state.add_score(1_000);
                         self.push_popup1(item.x, item.y, 1_000, 0xffff_ffff);
                     }
@@ -8124,12 +8218,15 @@ mod tests {
 
         // Once the tail follows the head out, the enemy despawns.
         for _ in 0..9 {
-            if world.enemies.is_empty() {
+            if world.enemies.iter().all(|e| !e.active) {
                 break;
             }
             world.update(&mut player, &mut state, false, false);
         }
-        assert!(world.enemies.is_empty(), "tail out of bounds despawns");
+        assert!(
+            world.enemies.iter().all(|e| !e.active),
+            "tail out of bounds despawns"
+        );
     }
 
     #[test]
@@ -10835,7 +10932,7 @@ mod tests {
         let mut state = GameState::default();
         world.update(&mut player, &mut state, false, false);
         assert_eq!(
-            world.enemies.len(),
+            world.enemies.iter().filter(|e| e.active).count(),
             2,
             "the in-bounds enemy despawns out of bounds"
         );
@@ -10843,7 +10940,8 @@ mod tests {
             world.enemies[0].stays_offscreen && world.enemies[0].active,
             "flags.staysOffscreen (opcode 137) keeps the enemy alive"
         );
-        assert!(!world.enemies[1].is_in_bounds);
+        assert!(!world.enemies[1].active, "the in-bounds enemy became inactive");
+        assert!(!world.enemies[2].is_in_bounds && world.enemies[2].active);
         assert_eq!(
             state.replay_event_flags & crate::replay::replay_event::ENEMY_KILLED,
             crate::replay::replay_event::ENEMY_KILLED
@@ -10914,7 +11012,7 @@ mod tests {
 
         // Frame 0: boss exits via ECL_DELETE (opcode 1) without hp <= 0.
         world.update(&mut player, &mut state, false, false);
-        assert!(world.enemies.is_empty());
+        assert!(world.enemies.iter().all(|e| !e.active));
 
         // Frame 1: WAIT_FOR_BOSS advances past end of timeline, clearing the stage.
         world.update(&mut player, &mut state, false, false);
@@ -12387,11 +12485,21 @@ mod tests {
         let mut state = GameState::default();
         world.update(&mut player, &mut state, false, false);
         assert_eq!(world.enemies[0].hp, 50, "boss life clamped to marker");
-        assert_eq!(world.enemies.len(), 2, "regular minion was killed/removed");
-        assert_eq!(world.enemies[1].hp, 0, "non-dying minion life zeroed");
-        assert_eq!(world.enemies[1].death_cb_sub, None);
-        assert_eq!(world.enemies[1].sub_id, Some(2));
-        assert_eq!(world.enemies[1].pc, 0);
+        assert_eq!(
+            world.enemies.iter().filter(|e| e.active).count(),
+            2,
+            "regular minion was killed/removed"
+        );
+        let survivor = world
+            .enemies
+            .iter()
+            .skip(1)
+            .find(|e| e.active)
+            .expect("non-dying minion survives");
+        assert_eq!(survivor.hp, 0, "non-dying minion life zeroed");
+        assert_eq!(survivor.death_cb_sub, None);
+        assert_eq!(survivor.sub_id, Some(2));
+        assert_eq!(survivor.pc, 0);
     }
 
     #[test]
@@ -12404,7 +12512,10 @@ mod tests {
         let mut player = Player::new(ShotType::ReimuA);
         let mut state = GameState::default();
         world.update(&mut player, &mut state, false, false);
-        assert!(world.enemies.is_empty(), "zero-life enemy dies normally");
+        assert!(
+            world.enemies.iter().all(|e| !e.active),
+            "zero-life enemy dies normally"
+        );
     }
 
     #[test]

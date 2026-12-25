@@ -202,6 +202,8 @@ pub struct GameState {
     /// `g_ReplayManager->replayEventFlags` accumulated during the current
     /// gameplay frame and stored in `ReplayDataInput.inputKey`.
     pub replay_event_flags: u16,
+    /// Snapshot of `replay_event_flags` from the most recently completed frame.
+    pub last_replay_event_flags: u16,
     /// `g_GameManager.globals->grazeInStage` (capped 9999, reset per stage).
     pub graze_in_stage: i32,
     pub point_items: i32,
@@ -313,6 +315,7 @@ impl GameState {
             deaths: 0,
             bombs_used: 0,
             replay_event_flags: 0,
+            last_replay_event_flags: 0,
             graze_in_stage: 0,
             point_items: 0,
             point_items_stage: 0,
@@ -345,7 +348,28 @@ impl GameState {
     }
 
     pub fn add_score(&mut self, pts: u64) {
-        self.score = self.score.saturating_add(pts).min(MAX_SCORE);
+        // `GameManager::AddScore(int points)` (`gamemanager.h:137`):
+        // `this->stats->score += points / 10;` (`stats->score` counts in tens).
+        let quantized = (pts / 10) * 10;
+        self.score = self.score.saturating_add(quantized).min(MAX_SCORE);
+    }
+
+    /// Consumes the exact 2 `g_Rng.GetRandomU32InRange(100000)` draws performed
+    /// by `GameManager::RerollChecksumKeys()` (`ascii.cpp:52-59`).
+    pub fn reroll_checksum_keys_rng(rng: &mut Rng) {
+        let _ = rng.get_random_u32_in_range(100_000);
+        let _ = rng.get_random_u32_in_range(100_000);
+    }
+
+    /// Consumes the exact 5 `GetRandomU32InRange(100000)` + 3 `GetRandomF32ZeroToOne()`
+    /// draws performed by `GameManager::RerollLifeChecksumKeys()` (`player.cpp:55-65`).
+    pub fn reroll_life_checksum_keys_rng(rng: &mut Rng) {
+        for _ in 0..5 {
+            let _ = rng.get_random_u32_in_range(100_000);
+        }
+        for _ in 0..3 {
+            let _ = rng.get_random_f32();
+        }
     }
 
     /// `GameManager::OnUpdate` score roll (`GameManager.cpp:227-267`).

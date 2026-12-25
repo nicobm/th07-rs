@@ -62,8 +62,46 @@ const BTN_TRIGGER_HAPPY1: u16 = 0x2c0;
 const BTN_TRIGGER_HAPPY40: u16 = 0x2e7;
 const KEY_MAX: u16 = 0x2ff;
 
-const DEFAULT_STICK_DEADZONE: i32 = 17_873;
+/// Default radial deadzone (normalized `0.0..=1.0`) for modern circular analog
+/// sticks when `pad_axis_x` / `pad_axis_y` is at TH07's default (`600`) or `0`.
+const DEFAULT_RADIAL_DEADZONE: f32 = 0.28;
 const HAT_THRESHOLD: i32 = 16_384;
+
+/// Maps normalized circular analog stick coordinates (`-32767..=32767`) to
+/// 8-way `TH_BUTTON_*` directional bits using a radial deadzone and 8 equal
+/// 45-degree sectors (eliminating the diagonal deadzone/narrow-cone artifact
+/// of square per-axis thresholds on circular thumbsticks).
+#[must_use]
+pub fn stick_direction_bits(stick_x: i32, stick_y: i32, pad_x: i16, pad_y: i16) -> u16 {
+    let avg_cfg = match (pad_x > 0, pad_y > 0) {
+        (true, true) => (f32::from(pad_x.clamp(200, 950)) + f32::from(pad_y.clamp(200, 950))) * 0.5,
+        (true, false) => f32::from(pad_x.clamp(200, 950)),
+        (false, true) => f32::from(pad_y.clamp(200, 950)),
+        (false, false) => 600.0,
+    };
+    let radial_deadzone = ((avg_cfg / 600.0) * DEFAULT_RADIAL_DEADZONE).clamp(0.12, 0.55);
+
+    let nx = stick_x as f32 / 32_767.0;
+    let ny = stick_y as f32 / 32_767.0;
+    if nx.hypot(ny) < radial_deadzone {
+        return 0;
+    }
+
+    let angle = ny.atan2(nx);
+    let sector =
+        ((angle + std::f32::consts::PI) / std::f32::consts::FRAC_PI_4 + 0.5).floor() as i32 & 7;
+    match sector {
+        0 => button::TH_BUTTON_LEFT,
+        1 => button::TH_BUTTON_UP | button::TH_BUTTON_LEFT,
+        2 => button::TH_BUTTON_UP,
+        3 => button::TH_BUTTON_UP | button::TH_BUTTON_RIGHT,
+        4 => button::TH_BUTTON_RIGHT,
+        5 => button::TH_BUTTON_DOWN | button::TH_BUTTON_RIGHT,
+        6 => button::TH_BUTTON_DOWN,
+        7 => button::TH_BUTTON_DOWN | button::TH_BUTTON_LEFT,
+        _ => 0,
+    }
+}
 
 fn debug_enabled() -> bool {
     static DEBUG: OnceLock<bool> = OnceLock::new();
@@ -445,27 +483,20 @@ impl DeviceState {
         let mapping = sanitize_mapping(mapping);
         let mut bits = 0u16;
 
-        let deadzone_x = if pad_x > 0 {
-            (i32::from(pad_x).clamp(200, 950) * 32_767) / 1100
-        } else {
-            DEFAULT_STICK_DEADZONE
-        };
-        let deadzone_y = if pad_y > 0 {
-            (i32::from(pad_y).clamp(200, 950) * 32_767) / 1100
-        } else {
-            DEFAULT_STICK_DEADZONE
-        };
+        // Radial deadzone + 8 equal 45-degree sectors for the circular analog
+        // stick, plus independent digital D-pad hat checks.
+        bits |= stick_direction_bits(self.stick_x, self.stick_y, pad_x, pad_y);
 
-        if self.stick_x < -deadzone_x || self.hat_x <= -HAT_THRESHOLD {
+        if self.hat_x <= -HAT_THRESHOLD {
             bits |= button::TH_BUTTON_LEFT;
         }
-        if self.stick_x > deadzone_x || self.hat_x >= HAT_THRESHOLD {
+        if self.hat_x >= HAT_THRESHOLD {
             bits |= button::TH_BUTTON_RIGHT;
         }
-        if self.stick_y < -deadzone_y || self.hat_y <= -HAT_THRESHOLD {
+        if self.hat_y <= -HAT_THRESHOLD {
             bits |= button::TH_BUTTON_UP;
         }
-        if self.stick_y > deadzone_y || self.hat_y >= HAT_THRESHOLD {
+        if self.hat_y >= HAT_THRESHOLD {
             bits |= button::TH_BUTTON_DOWN;
         }
 
@@ -941,5 +972,41 @@ mod tests {
 
         dev.apply_evdev_event(EvdevEvent { event_type: EV_KEY, code: BTN_B, value: 1 });
         assert_ne!(dev.to_input_bits(map, 600, 600) & button::TH_BUTTON_BOMB, 0);
+    }
+
+    #[test]
+    fn radial_8way_stick_detects_all_diagonals_without_deadzone_gap() {
+        assert_eq!(stick_direction_bits(0, 0, 600, 600), 0);
+        assert_eq!(stick_direction_bits(5_000, 5_000, 600, 600), 0);
+
+        let r = 0.40_f32 * 32_767.0;
+        let cases = [
+            (0.0_f32, button::TH_BUTTON_RIGHT),
+            (45.0, button::TH_BUTTON_DOWN | button::TH_BUTTON_RIGHT),
+            (90.0, button::TH_BUTTON_DOWN),
+            (135.0, button::TH_BUTTON_DOWN | button::TH_BUTTON_LEFT),
+            (180.0, button::TH_BUTTON_LEFT),
+            (-135.0, button::TH_BUTTON_UP | button::TH_BUTTON_LEFT),
+            (-90.0, button::TH_BUTTON_UP),
+            (-45.0, button::TH_BUTTON_UP | button::TH_BUTTON_RIGHT),
+            (30.0, button::TH_BUTTON_DOWN | button::TH_BUTTON_RIGHT),
+            (60.0, button::TH_BUTTON_DOWN | button::TH_BUTTON_RIGHT),
+            (-30.0, button::TH_BUTTON_UP | button::TH_BUTTON_RIGHT),
+            (-60.0, button::TH_BUTTON_UP | button::TH_BUTTON_RIGHT),
+            (120.0, button::TH_BUTTON_DOWN | button::TH_BUTTON_LEFT),
+            (150.0, button::TH_BUTTON_DOWN | button::TH_BUTTON_LEFT),
+            (-120.0, button::TH_BUTTON_UP | button::TH_BUTTON_LEFT),
+            (-150.0, button::TH_BUTTON_UP | button::TH_BUTTON_LEFT),
+        ];
+        for (deg, expected) in cases {
+            let rad = deg.to_radians();
+            let x = (rad.cos() * r).round() as i32;
+            let y = (rad.sin() * r).round() as i32;
+            assert_eq!(
+                stick_direction_bits(x, y, 600, 600),
+                expected,
+                "angle {deg} deg"
+            );
+        }
     }
 }

@@ -365,6 +365,7 @@ impl Supervisor {
                 );
             }
         }
+        self.game.last_replay_event_flags = self.game.replay_event_flags;
         self.game.replay_event_flags = 0;
     }
 
@@ -496,7 +497,7 @@ impl Supervisor {
         self.state = SupervisorState::InGame;
     }
 
-    fn start_replay_bytes(&mut self, bytes: &[u8]) -> Result<(), String> {
+    pub fn start_replay_bytes(&mut self, bytes: &[u8]) -> Result<(), String> {
         let (difficulty, shot_type, stage_num) = self.replay.load_for_playback(bytes)?;
         self.demo_mode = false;
         self.demo_frames = 0;
@@ -534,19 +535,23 @@ impl Supervisor {
         Self::apply_saved_high_score(&mut game, &self.scores, difficulty, shot_type, stage_num, false);
         self.game = game;
         self.player = Player::new(shot_type);
-        self.stage = Some(Stage::load(stage_num));
-        self.boss_name = CombatWorld::stage_midboss_name(stage_num);
-        Self::reset_stage_effects(stage_num);
         let mut combat = CombatWorld::new(stage_num);
+        // `GameManager::AddedCallback` (`gamemanager.cpp:676-682`):
+        // `ReplayManager::RegisterChain(1)` seeds `g_Rng` BEFORE
+        // `Stage::RegisterChain`, `BulletManager`, `EnemyManager`,
+        // `EffectManager`, and `Gui` run their `AddedCallback`s.
         if let Some(seed) = self
             .replay
             .apply_stage_playback_snapshot(stage_num, &mut self.game)
         {
-            combat.rng = Rng::new(seed);
             crate::core::global::init_rng(seed);
         } else {
             crate::core::global::init_rng(combat.rng.get_seed());
         }
+        self.stage = Some(Stage::load(stage_num));
+        self.boss_name = CombatWorld::stage_midboss_name(stage_num);
+        combat.init_drop_table_from_global_rng();
+        Self::reset_stage_effects(stage_num);
         self.combat = Some(combat);
         self.dialogue = Some(DialogueVm::load(stage_num, shot_type));
         self.popups.clear();
@@ -894,6 +899,11 @@ impl Supervisor {
                         .dialogue
                         .as_ref()
                         .is_some_and(|d| d.msg_wait());
+                    // `Stage::OnUpdate` (calc chain priority 7) runs before
+                    // `Player::OnUpdate` (priority 8).
+                    if let Some(st) = &mut self.stage {
+                        st.update();
+                    }
                     self.player.effective_framerate_multiplier = self
                         .combat
                         .as_ref()
@@ -918,33 +928,6 @@ impl Supervisor {
                         self.player.x - crate::gui::PLAYFIELD_X,
                         self.player.y - crate::gui::PLAYFIELD_Y,
                     );
-                    if let Some(st) = &mut self.stage {
-                        st.update();
-                    }
-                    // `EffectManager::OnUpdate` runs after the stage camera is
-                    // published and before combat, so this frame's spawns draw.
-                    let (cam_pos, cam_look) = crate::stage::global_camera();
-                    let fx_ctx = crate::effect::EffectCtx {
-                        cam_pos,
-                        cam_look,
-                        player_pos: [
-                            self.player.x - crate::gui::PLAYFIELD_X,
-                            self.player.y - crate::gui::PLAYFIELD_Y,
-                            0.0,
-                        ],
-                        cherry: self.game.cherry,
-                        cherry_max: self.game.cherry_max,
-                    };
-                    let mut fx_rng = crate::core::global::get_rng();
-                    if let Ok(anm) = crate::spriteengine::global_anm().lock()
-                        && let Ok(mut fx) = crate::effect::global_effects().lock() {
-                            fx.framerate_multiplier = self
-                                .combat
-                                .as_ref()
-                                .map_or(1.0, |c| c.effective_framerate_multiplier);
-                            fx.on_update(&anm, &fx_ctx, &mut fx_rng);
-                        }
-                    crate::core::global::set_rng(fx_rng);
                     let mut game_over = false;
                     let mut stage_done = false;
                     let mut popup_requests = Vec::new();

@@ -202,9 +202,9 @@ impl AnmVm {
 
     /// Advances the ANM script VM by one 60 FPS frame.
     pub fn tick(&mut self, mgr: &AnmManager) {
-        let mut rng = mgr.rng.get();
-        self.tick_with_rng(mgr, &mut rng);
-        mgr.rng.set(rng);
+        // `SpriteEngine` uses the shared global `g_Rng` for ANM random opcodes
+        // (`spriteengine.cpp:1739-1742`).
+        crate::core::global::with_rng(|rng| self.tick_with_rng(mgr, rng));
     }
 
     /// Advances the ANM script VM by one 60 FPS frame using `rng` for

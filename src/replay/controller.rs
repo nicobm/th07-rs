@@ -201,16 +201,16 @@ impl ReplayController {
             && slot < REPLAY_STAGE_COUNT
             && !stage.inputs.is_empty()
         {
-            // `ReplayStage::score` is the score the stage ended with; it is
-            // written when the next stage starts / on save rather than at
-            // stage creation (`ReplayManager::RecordAddedCallback`).
-            stage.score = current_score.min(u64::from(u32::MAX)) as u32;
+            // `ReplayStage::score` stores `stats->score` (1/10 of displayed
+            // score); it is written when the next stage starts / on save
+            // (`ReplayManager::RecordAddedCallback`).
+            stage.score = (current_score / 10).min(u64::from(u32::MAX)) as u32;
             // `ReplayManager::EndStage` (`replay.cpp:449-465`) closes every
             // finished stage with an empty input frame.
             stage.inputs.push(ReplayDataInput::default());
             self.bundle.stages[slot] = Some(Box::new(stage));
         }
-        self.bundle.data.score = current_score.min(i32::MAX as u64) as i32;
+        self.bundle.data.score = (current_score / 10).min(i32::MAX as u64) as i32;
     }
 
     /// `ReplayManager::SaveReplay` calls `EndStage` once more before packing
@@ -297,7 +297,7 @@ impl ReplayController {
         date_bytes[..dlen].copy_from_slice(&db[..dlen]);
         self.bundle.data.date = date_bytes;
 
-        self.bundle.data.score = current_score.min(i32::MAX as u64) as i32;
+        self.bundle.data.score = (current_score / 10).min(i32::MAX as u64) as i32;
         self.bundle.data.magic30 = 30;
         if self.bundle.data.slowdown_rate <= 0.0 && self.bundle.data.slowdown_rate2 <= 0.0 {
             self.bundle.data.slowdown_rate = 100.0;
@@ -367,8 +367,8 @@ impl ReplayController {
         } else {
             0
         };
-        state.score = previous_score;
-        state.gui_score = (previous_score / 10).min(999_999_999) as u32;
+        state.score = previous_score.saturating_mul(10);
+        state.gui_score = previous_score.min(999_999_999) as u32;
         state.gui_score_difference = 0;
         state.point_items = stage.point_items_collected_for_extend;
         state.cherry = stage.cherry;
@@ -562,22 +562,22 @@ mod tests {
         let mut rec = ReplayController::new();
         rec.begin_recording(Difficulty::Normal, ShotType::ReimuA, Th07Config::default());
         let mut stage1 = GameState::new(Difficulty::Normal, ShotType::ReimuA, 1, false);
-        stage1.score = 12_345;
+        stage1.score = 12_340;
         rec.begin_stage_recording(1, &stage1, 1);
         rec.record_frame(0, 0, 60.0);
-        rec.commit_active_recording(1_988_005);
+        rec.commit_active_recording(19_880_050);
 
         let stage2 = GameState::new(Difficulty::Normal, ShotType::ReimuA, 2, false);
         rec.begin_stage_recording(2, &stage2, 2);
         rec.record_frame(0, 0, 60.0);
-        let bytes = rec.export_recorded_bytes(7_332_785).expect("replay bytes");
+        let bytes = rec.export_recorded_bytes(73_327_850).expect("replay bytes");
 
         let mut play = ReplayController::new();
         play.load_for_playback(&bytes).expect("load replay");
         let mut state = GameState::default();
         play.apply_stage_playback_snapshot(2, &mut state)
             .expect("stage 2 snapshot");
-        assert_eq!(state.score, 1_988_005);
-        assert_eq!(state.gui_score, 198_800);
+        assert_eq!(state.score, 19_880_050);
+        assert_eq!(state.gui_score, 1_988_005);
     }
 }
