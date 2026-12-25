@@ -160,18 +160,37 @@ fn run_single_replay(plan: &ReplayPlan) -> Result<Vec<ObservedStage>, String> {
     let mut last_graze = sup.game.graze;
     let mut last_cherry = sup.game.cherry;
     let mut finished_naturally = false;
-    if let Ok(sub_str) = std::env::var("TH07_DUMP_ECL_SUB")
-        && let Ok(sub_id) = sub_str.parse::<usize>()
-        && let Some(combat) = sup.combat.as_ref()
-        && let Some(ecl) = combat.ecl.as_ref()
-        && let Some(sub) = ecl.subs.get(sub_id)
-    {
-        eprintln!("  [ecl-dump] sub {sub_id} ({} instrs)", sub.len());
-        for ins in sub {
-            let argc = ins.args.len() / 4;
-            let args: Vec<i32> = (0..argc).map(|k| ins.arg_i32(k)).collect();
-            eprintln!("    t={:3} op={:3} diff=0x{:02x} mask=0x{:02x} args={args:?}", ins.time, ins.id, ins.difficulty_mask, ins.param_mask);
+    let dump_ecl_spec: Option<(i32, usize)> = std::env::var("TH07_DUMP_ECL_SUB")
+        .ok()
+        .and_then(|s| {
+            if let Some((st, sub)) = s.split_once(':') {
+                Some((st.parse().ok()?, sub.parse().ok()?))
+            } else {
+                Some((1, s.parse().ok()?))
+            }
+        });
+    let mut dumped_ecl = false;
+    let dump_ecl_now = |sup: &Supervisor, target_stage: i32, sub_id: usize| {
+        if sup.game.stage == target_stage
+            && let Some(combat) = sup.combat.as_ref()
+            && let Some(ecl) = combat.ecl.as_ref()
+            && let Some(sub) = ecl.subs.get(sub_id)
+        {
+            eprintln!("  [ecl-dump S{target_stage}] sub {sub_id} ({} instrs)", sub.len());
+            for ins in sub {
+                let argc = ins.args.len() / 4;
+                let args: Vec<i32> = (0..argc).map(|k| ins.arg_i32(k)).collect();
+                eprintln!(
+                    "    t={:3} op={:3} diff=0x{:02x} mask=0x{:02x} args={args:?}",
+                    ins.time, ins.id, ins.difficulty_mask, ins.param_mask
+                );
+            }
+            return true;
         }
+        false
+    };
+    if let Some((st, sub_id)) = dump_ecl_spec {
+        dumped_ecl = dump_ecl_now(&sup, st, sub_id);
     }
     if let Ok(spec) = std::env::var("TH07_DUMP_ANM_SCRIPT")
         && let Some((anm_name, sid_str)) = spec.split_once(':')
@@ -213,7 +232,11 @@ fn run_single_replay(plan: &ReplayPlan) -> Result<Vec<ObservedStage>, String> {
                     rng_count,
                 });
                 active_stage = stage_now;
-                stage_frames = 1;
+                stage_frames = 0;
+                if !dumped_ecl && let Some((st, sub_id)) = dump_ecl_spec {
+                    dumped_ecl = dump_ecl_now(&sup, st, sub_id);
+                }
+                continue;
             } else {
                 stage_frames += 1;
             }
@@ -292,8 +315,36 @@ fn run_single_replay(plan: &ReplayPlan) -> Result<Vec<ObservedStage>, String> {
                             format!("{total}:[{top}]")
                         })
                         .unwrap_or_default();
+                    let ebullets_desc: String = sup
+                        .combat
+                        .as_ref()
+                        .map(|c| {
+                            let mut active: Vec<_> = c
+                                .bullets
+                                .iter()
+                                .filter(|b| b.active)
+                                .map(|b| {
+                                    let d = ((b.x - sup.player.x).powi(2)
+                                        + (b.y - sup.player.y).powi(2))
+                                    .sqrt();
+                                    (d, b.bullet_type, b.x, b.y, b.vx, b.vy, b.ex_flags, b.timer2)
+                                })
+                                .collect();
+                            active.sort_by(|a, b| a.0.total_cmp(&b.0));
+                            let total = active.len();
+                            let top: String = active
+                                .into_iter()
+                                .take(3)
+                                .map(|(d, bt, x, y, vx, vy, ex, t)| {
+                                    format!("(t{bt} d={d:.1} ({x:.1},{y:.1}) v=({vx:.2},{vy:.2}) ex=0x{ex:x} t={t})")
+                                })
+                                .collect::<Vec<_>>()
+                                .join(" ");
+                            format!("{total}:[{top}]")
+                        })
+                        .unwrap_or_default();
                     eprintln!(
-                        "  [f={f}] p=({:.2},{:.2}) ev=0x{:04x}/rec[f+1]=0x{:04x} tl={} fx={} rng=0x{rng_seed:04x}#{rng_count} items={items_desc} pb=[{pbullets_desc}] enemies=[{enemies_desc}]",
+                        "  [f={f}] p=({:.2},{:.2}) ev=0x{:04x}/rec[f+1]=0x{:04x} tl={} fx={} rng=0x{rng_seed:04x}#{rng_count} eb={ebullets_desc} items={items_desc} pb=[{pbullets_desc}] enemies=[{enemies_desc}]",
                         sup.player.x,
                         sup.player.y,
                         sup.game.last_replay_event_flags,
