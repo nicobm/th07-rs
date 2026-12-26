@@ -3,7 +3,7 @@ AnmManager	src/spriteengine.rs;src/spriteengine/parser.rs	verified	ANM VM execut
 AsciiManager	src/ascii.rs;src/ascii/pause_menu.rs;src/ascii/continue_menu.rs	verified	ASCII glyph/text queues, popups, pause and continue menus (PauseMenu/ContinueMenu live in ascii.cpp)
 BombData	src/bomb.rs	verified	Supernatural Border bomb calculations and draws for all six shot types
 BulletManager	src/bullet.rs;src/enemy.rs	verified	Bullet pools, enemy bullet commands/shooters, lasers, spawn/cancel/update/draw
-EclManager	src/enemyscript.rs;src/enemy.rs	verified	ECL VM: variables, interpolation, inline spellcard end/start, synchronous spawn cores and RunEcl instruction dispatch
+EclManager	src/enemyscript.rs;src/enemy.rs	verified	ECL VM: variables, interpolation, inline spellcard end/start, synchronous spawn cores and RunEcl instruction dispatch with full difficulty-mask bits (Extra/Phantasm included)
 EffectManager	src/effect.rs	verified	Effect pool, weather/particle init and update physics, effect drawing
 Ending	src/ending.rs	verified	Ending script parsing, epilogue/staff-roll screen and fade helpers
 EnemyEclInstr	src/enemy.rs	verified	24-entry EX instruction table (Alice, Youmu, Yuyuko, Prismriver and generic behaviors)

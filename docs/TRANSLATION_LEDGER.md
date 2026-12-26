@@ -108,7 +108,7 @@ size below `0x00461a90`, aggregated by module using the same rules), adjust
 
 | C++ module | Rust target(s) | Status | Functions | Bytes | Notes |
 | :--- | :--- | :--- | ---: | ---: | :--- |
-| `EclManager` | `src/enemyscript.rs`<br>`src/enemy.rs` | verified | 15 | 37,025 | ECL VM: variables, interpolation, inline spellcard end/start, synchronous spawn cores and RunEcl instruction dispatch |
+| `EclManager` | `src/enemyscript.rs`<br>`src/enemy.rs` | verified | 15 | 37,025 | ECL VM: variables, interpolation, inline spellcard end/start, synchronous spawn cores and RunEcl instruction dispatch with full difficulty-mask bits (Extra/Phantasm included) |
 | `AnmManager` | `src/spriteengine.rs`<br>`src/spriteengine/parser.rs` | verified | 55 | 32,851 | ANM VM execution, script opcodes, sprites/textures, 2D/3D transforms, rendering and VM group helpers |
 | `Player` | `src/player.rs`<br>`src/player/shots.rs`<br>`src/player/sht_parser.rs` | verified | 53 | 29,252 | Player movement, options, shooting/ShtData, collisions, death/respawn, bombs and Border state |
 | `MainMenu` | `src/mainmenu.rs` | verified | 23 | 29,237 | Title menu, difficulty/shot/practice/replay select, options and key config screens |

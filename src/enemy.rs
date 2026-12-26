@@ -4187,7 +4187,7 @@ impl CombatWorld {
         // `g_GameManager.difficultyMask` is `1 << difficulty` and an instruction
         // is *skipped* when the bit for the current difficulty is set
         // (`skipInstrOnDifficulty & difficultyMask != 0`).
-        let diff_mask = 1u8 << ((state.difficulty as u8).min(3));
+        let diff_mask = 1u8 << (state.difficulty as u8);
         // C++ `RunEcl` has no per-frame instruction budget: same-time loops
         // (`DEC_JUMP` resetting time to 0) and nested subroutines can execute
         // well over a hundred instructions in one frame (Stage 3 Alice's
@@ -8148,6 +8148,60 @@ mod tests {
         0.49,
         );
         assert_eq!(e.vars_i[0], 0);
+
+        // `difficultyMask = 1 << difficulty` (GameManager.cpp:493): Extra and
+        // Phantasm use bits 4 and 5, never the Lunatic bit.
+        for (difficulty, mask) in [
+            (Difficulty::Lunatic, 1u8 << 3),
+            (Difficulty::Extra, 1u8 << 4),
+            (Difficulty::Phantasm, 1u8 << 5),
+        ] {
+            let mut marked = ins(4, 0, 0, &[10000, 9]);
+            marked.difficulty_mask = mask;
+            let ecl = world_with_sub(vec![marked]);
+            let mut e = enemy_running(0);
+            let mut state = GameState::new(difficulty, ShotType::ReimuA, 1, false);
+            let mut out = EclStepOutputs::default();
+            CombatWorld::run_enemy_ecl(
+                &mut e,
+                ecl.ecl.as_ref().expect("synthetic ecl"),
+                "stg1enm.anm",
+                None,
+                0.0,
+                0.0,
+                &mut state,
+                &mut rng,
+                &mut out,
+                &[],
+                false,
+                1.0,
+                0.49,
+            );
+            assert_eq!(e.vars_i[0], 9, "{difficulty:?} must match its bit");
+        }
+
+        let mut extra_marked = ins(4, 0, 0, &[10000, 9]);
+        extra_marked.difficulty_mask = 1u8 << 3; // Lunatic bit
+        let ecl = world_with_sub(vec![extra_marked]);
+        let mut e = enemy_running(0);
+        let mut state = GameState::new(Difficulty::Extra, ShotType::ReimuA, 7, false);
+        let mut out = EclStepOutputs::default();
+        CombatWorld::run_enemy_ecl(
+            &mut e,
+            ecl.ecl.as_ref().expect("synthetic ecl"),
+            "stg7enm.anm",
+            None,
+            0.0,
+            0.0,
+            &mut state,
+            &mut rng,
+            &mut out,
+            &[],
+            false,
+            1.0,
+            0.49,
+        );
+        assert_eq!(e.vars_i[0], 0, "Extra must not use the Lunatic bit");
     }
 
     #[test]
