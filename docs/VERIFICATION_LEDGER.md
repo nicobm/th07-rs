@@ -175,10 +175,10 @@ them.
 | Live-asset scenarios | 20 | 20 | 100.00% |
 | All required scenarios | 36 | 36 | 100.00% |
 | World-record replay parity (1:1) | 0 | 36 | 0.00% |
-| World-record replay stages exact | 21 | 156 | 13.46% |
+| World-record replay stages exact | 22 | 156 | 14.10% |
 | Engineering guardrails | 3 | 3 | 100.00% |
 
-Detected Rust `#[test]` functions: 430.
+Detected Rust `#[test]` functions: 433.
 
 ### Engineering guardrails
 
@@ -268,7 +268,7 @@ Guardrails passing: 3 / 3 (100.00%).
 | `th7_udEaMA.rpy` | MarisaA | Easy | 6 | 0 | 1950541980 | desync | Reaches Stage 3; Stage 1/2 slight score drift, desyncs in Stage 3 (frames 14436/25409) |
 | `th7_udEaMB.rpy` | MarisaB | Easy | 6 | 1 | 1768291980 | desync | Stage 1 exact (1872239); clears Stage 2 (diff -1906), desyncs in Stage 3 (frames 16203/25098) |
 | `th7_udEaSA.rpy` | SakuyaA | Easy | 6 | 2 | 1777849120 | desync | Stage 1+2 exact (1847221, 6930229); desyncs in Stage 3 (frames 14552/24167) |
-| `th7_udEaSB.rpy` | SakuyaB | Easy | 6 | 1 | 1929606150 | desync | Stage 1 exact (1959911); clears Stage 2 (diff +234), desyncs in Stage 3 (frames 15083/26032) |
+| `th7_udEaSB.rpy` | SakuyaB | Easy | 6 | 2 | 1929606150 | desync | Stage 1 exact (1959911); Stage 2 exact (7261831); desyncs in Stage 3 (frames 15083/26032) |
 | `th7_udNoRA.rpy` | ReimuA | Normal | 6 | 2 | 2001369010 | desync | Stage 1+2 exact (2407695, 8475821); desyncs in Stage 3 (frames 13892/25630) |
 | `th7_udNoRB.rpy` | ReimuB | Normal | 6 | 1 | 2167768950 | desync | Stage 1 exact (2350643); clears Stage 2 (diff -3449), desyncs in Stage 3 (frames 14810/24661) |
 | `th7_udNoMA.rpy` | MarisaA | Normal | 6 | 1 | 2132017710 | desync | Stage 1 exact (2382734); desyncs in Stage 2 (frames 7163/19744) |

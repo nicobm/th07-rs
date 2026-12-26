@@ -4,7 +4,7 @@ th7_udEaRB.rpy	ReimuB	Easy	6	1	2042271460	desync	Stage 1 exact (2061852); desync
 th7_udEaMA.rpy	MarisaA	Easy	6	0	1950541980	desync	Reaches Stage 3; Stage 1/2 slight score drift, desyncs in Stage 3 (frames 14436/25409)
 th7_udEaMB.rpy	MarisaB	Easy	6	1	1768291980	desync	Stage 1 exact (1872239); clears Stage 2 (diff -1906), desyncs in Stage 3 (frames 16203/25098)
 th7_udEaSA.rpy	SakuyaA	Easy	6	2	1777849120	desync	Stage 1+2 exact (1847221, 6930229); desyncs in Stage 3 (frames 14552/24167)
-th7_udEaSB.rpy	SakuyaB	Easy	6	1	1929606150	desync	Stage 1 exact (1959911); clears Stage 2 (diff +234), desyncs in Stage 3 (frames 15083/26032)
+th7_udEaSB.rpy	SakuyaB	Easy	6	2	1929606150	desync	Stage 1 exact (1959911); Stage 2 exact (7261831); desyncs in Stage 3 (frames 15083/26032)
 th7_udNoRA.rpy	ReimuA	Normal	6	2	2001369010	desync	Stage 1+2 exact (2407695, 8475821); desyncs in Stage 3 (frames 13892/25630)
 th7_udNoRB.rpy	ReimuB	Normal	6	1	2167768950	desync	Stage 1 exact (2350643); clears Stage 2 (diff -3449), desyncs in Stage 3 (frames 14810/24661)
 th7_udNoMA.rpy	MarisaA	Normal	6	1	2132017710	desync	Stage 1 exact (2382734); desyncs in Stage 2 (frames 7163/19744)

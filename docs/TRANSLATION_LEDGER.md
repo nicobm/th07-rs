@@ -108,14 +108,14 @@ size below `0x00461a90`, aggregated by module using the same rules), adjust
 
 | C++ module | Rust target(s) | Status | Functions | Bytes | Notes |
 | :--- | :--- | :--- | ---: | ---: | :--- |
-| `EclManager` | `src/enemyscript.rs`<br>`src/enemy.rs` | verified | 15 | 37,025 | ECL VM: variables, interpolation, spellcard start/end, synchronous spawn cores and RunEcl instruction dispatch |
+| `EclManager` | `src/enemyscript.rs`<br>`src/enemy.rs` | verified | 15 | 37,025 | ECL VM: variables, interpolation, inline spellcard end/start, synchronous spawn cores and RunEcl instruction dispatch |
 | `AnmManager` | `src/spriteengine.rs`<br>`src/spriteengine/parser.rs` | verified | 55 | 32,851 | ANM VM execution, script opcodes, sprites/textures, 2D/3D transforms, rendering and VM group helpers |
 | `Player` | `src/player.rs`<br>`src/player/shots.rs`<br>`src/player/sht_parser.rs` | verified | 53 | 29,252 | Player movement, options, shooting/ShtData, collisions, death/respawn, bombs and Border state |
 | `MainMenu` | `src/mainmenu.rs` | verified | 23 | 29,237 | Title menu, difficulty/shot/practice/replay select, options and key config screens |
 | `BombData` | `src/bomb.rs` | verified | 27 | 24,373 | Supernatural Border bomb calculations and draws for all six shot types |
 | `Gui` | `src/gui.rs`<br>`src/gui/dialogue.rs`<br>`src/gui/msg_parser.rs` | verified | 31 | 23,044 | HUD, spellcard/boss gauges, dialogue VM (MSG) and dialogue rendering |
 | `ResultScreen` | `src/resultscreen.rs` | verified | 28 | 22,963 | Result screen input/drawing, score.dat encryption/checksum and high-score persistence |
-| `EnemyManager` | `src/enemy.rs` | verified | 25 | 18,430 | Enemy pool, synchronous SpawnEnemy/SpawnEnemyEx, despawn, ECL timeline, callbacks, collision and boss drawing |
+| `EnemyManager` | `src/enemy.rs` | verified | 25 | 18,430 | Enemy pool, synchronous SpawnEnemy/SpawnEnemyEx, despawn, ECL timeline, alive-gated callbacks, collision and boss drawing |
 | `BulletManager` | `src/bullet.rs`<br>`src/enemy.rs` | verified | 37 | 18,101 | Bullet pools, enemy bullet commands/shooters, lasers, spawn/cancel/update/draw |
 | `AsciiManager` | `src/ascii.rs`<br>`src/ascii/pause_menu.rs`<br>`src/ascii/continue_menu.rs` | verified | 24 | 14,695 | ASCII glyph/text queues, popups, pause and continue menus (PauseMenu/ContinueMenu live in ascii.cpp) |
 | `Stage` | `src/stage.rs`<br>`src/stage/std_parser.rs` | verified | 16 | 12,867 | Stage std/background script VM, camera/fog interpolation, object update and 3D stage drawing |
@@ -128,7 +128,7 @@ size below `0x00461a90`, aggregated by module using the same rules), adjust
 | `SoundPlayer` | `src/sound.rs`<br>`src/dsutil.rs`<br>`src/audio/output.rs` | verified | 17 | 7,712 | Sound effect queue, BGM track lookup/preload and playback control over oxisound-pulse |
 | `ReplayManager` | `src/replay/controller.rs`<br>`src/replay/file_format.rs` | verified | 13 | 7,617 | Replay recording/playback control, RNG sync and T7RP save/validation |
 | `DSound` | `src/audio/output.rs`<br>`src/dsutil.rs` | verified | 34 | 7,435 | DirectSound manager/buffer/streaming WAV classes replaced by pure-Rust oxisound-pulse mixer and WAV/PCM decoders; WAV parsing, streaming loop/restart, fade-out, SFX voice pool and millibel gain verified by Rust tests |
-| `ItemManager` | `src/item.rs`<br>`src/gamemanager.rs`<br>`src/enemy.rs` | verified | 8 | 6,115 | Item spawn, gravity, collection, cancel and draw |
+| `ItemManager` | `src/item.rs`<br>`src/gamemanager.rs`<br>`src/enemy.rs` | verified | 8 | 6,115 | Item spawn, gravity, timer-60 transition, collection, cancel and draw |
 | `Ending` | `src/ending.rs` | verified | 10 | 5,709 | Ending script parsing, epilogue/staff-roll screen and fade helpers |
 | `MidiOutput` | `src/midi.rs`<br>`src/audio/output.rs`<br>`src/sound.rs` | verified | 33 | 5,614 | SMF parsing, per-track sequencing, running status, tempo/loops, fade-out and channel state verified by tests; Windows MIDI device replaced by pure-Rust software synth backend |
 | `ScreenEffect` | `src/screeneffect.rs`<br>`src/effect.rs` | verified | 14 | 4,168 | Fade, pulse, fullscreen/playfield colors and screen-shake effects |

@@ -5058,10 +5058,11 @@ impl CombatWorld {
                         }
                 }
                 91 => {
-                    // ECL_END_SPELLCARD -> `EclManager::EndSpellcard`.
-                    // The actual bullet/enemy clearing and capture score are
-                    // deferred to the end of the enemy step (the VM cannot
-                    // mutably borrow the world from inside the enemy loop).
+                    // ECL_END_SPELLCARD -> `EclManager::EndSpellcard`. Pause
+                    // immediately so the caller can clear bullets/enemies,
+                    // award score and flush item spawns at the exact point in
+                    // the instruction stream, then resume the remaining
+                    // same-frame instructions (`EclManager.cpp:1719-1721`).
                     let name = e.spellcard.take().unwrap_or_default();
                     let mut end_info = None;
                     if let Ok(mut g) = e.ecl_globals.lock()
@@ -5080,6 +5081,7 @@ impl CombatWorld {
                             g.spellcard_capturing = false;
                             g.spellcard_failed = false;
                         }
+                    let have_end = end_info.is_some();
                     if let Some(info) = end_info {
                         out.spellcard_end = Some(info);
                         out.clear_special_effects = true;
@@ -5088,6 +5090,10 @@ impl CombatWorld {
                         }
                     }
                     crate::stage::end_spellcard();
+                    if have_end {
+                        e.pc += 1;
+                        return true;
+                    }
                 }
                 92 | 93 => {
                     // ECL_SPAWN_ENEMY_ABS / REL (`EclManager.cpp:1831-1859`).
@@ -5611,9 +5617,11 @@ impl CombatWorld {
             e.pc += 1;
         }
         // `currentContext.func` (`ECL_SET_EX_INS`) runs once per frame after
-        // the script step for as long as it is registered. The caller applies
-        // queued EX requests before `Enemy::Move` and collisions.
-        if let Some((index, args)) = e.persistent_ex {
+        // the script step for as long as it is registered, only while the
+        // enemy is still alive (`EclManager.cpp:2097,2172-2175`).
+        if e.hp > 0
+            && let Some((index, args)) = e.persistent_ex
+        {
             out.ex_requests.push((e.uid, index, args));
         }
 
@@ -5955,54 +5963,55 @@ impl CombatWorld {
                         }
                         enemies = std::mem::take(&mut self.enemies);
                     }
+                    if let Some(info) = out.spellcard_end.take() {
+                        if std::env::var_os("TH07_TRACE_SPELLS").is_some() && state.stage == 2 {
+                            eprintln!(
+                                "  [spell-end] sf={} idx={} failed={} capturing={} cap={} graze={}",
+                                state.stage_frame,
+                                info.spellcard_idx,
+                                info.failed,
+                                info.capturing,
+                                info.capture_score,
+                                info.graze_bonus_score
+                            );
+                        }
+                        // `EndSpellCard` (`enemyscript.cpp:760-775`): clear bullets
+                        // into the item pool FIRST, then clear non-boss enemies for
+                        // bonus so item pool order and same-frame minion `deathSub`
+                        // execution match C++.
+                        self.pending_end_spellcard_banner = true;
+                        if !info.failed {
+                            let mut bonus_score = self.despawn_bullets(8000, true);
+                            bonus_score += Self::clear_non_boss_enemies_for_bonus(
+                                &mut enemies,
+                                &mut out.new_items,
+                                &mut self.pending_popups,
+                                8000,
+                                0,
+                            );
+                            if !out.new_items.is_empty() {
+                                self.insert_items(std::mem::take(&mut out.new_items));
+                            }
+                            if bonus_score != 0 {
+                                state.add_score_tag(bonus_score as u64, "clear_bonus");
+                                self.pending_gui_bonus_score = Some(bonus_score);
+                            }
+                            if info.capturing {
+                                let capture_bonus =
+                                    info.capture_score + info.graze_bonus_score;
+                                self.pending_gui_spellcard_bonus = Some(capture_bonus);
+                                state.add_score_tag(capture_bonus.max(0) as u64, "spell");
+                                state.spell_cards_captured += 1;
+                                self.pending_spellcard_capture =
+                                    Some((info.spellcard_idx, capture_bonus.max(0)));
+                            }
+                        }
+                        let _ = info.name;
+                    }
                     if !paused {
                         break;
                     }
                     resume = true;
-                }
-                if let Some(info) = out.spellcard_end.take() {
-                    if std::env::var_os("TH07_TRACE_SPELLS").is_some() && state.stage == 2 {
-                        eprintln!(
-                            "  [spell-end] sf={} idx={} failed={} capturing={} cap={} graze={}",
-                            state.stage_frame,
-                            info.spellcard_idx,
-                            info.failed,
-                            info.capturing,
-                            info.capture_score,
-                            info.graze_bonus_score
-                        );
-                    }
-                    // `EndSpellCard` (`enemyscript.cpp:760-775`): clear bullets
-                    // into the item pool FIRST, then clear non-boss enemies for
-                    // bonus so item pool order and same-frame minion `deathSub`
-                    // execution match C++.
-                    self.pending_end_spellcard_banner = true;
-                    if !info.failed {
-                        let mut bonus_score = self.despawn_bullets(8000, true);
-                        bonus_score += Self::clear_non_boss_enemies_for_bonus(
-                            &mut enemies,
-                            &mut out.new_items,
-                            &mut self.pending_popups,
-                            8000,
-                            0,
-                        );
-                        if !out.new_items.is_empty() {
-                            self.insert_items(std::mem::take(&mut out.new_items));
-                        }
-                        if bonus_score != 0 {
-                            state.add_score_tag(bonus_score as u64, "clear_bonus");
-                            self.pending_gui_bonus_score = Some(bonus_score);
-                        }
-                        if info.capturing {
-                            let capture_bonus = info.capture_score + info.graze_bonus_score;
-                            self.pending_gui_spellcard_bonus = Some(capture_bonus);
-                            state.add_score_tag(capture_bonus.max(0) as u64, "spell");
-                            state.spell_cards_captured += 1;
-                            self.pending_spellcard_capture =
-                                Some((info.spellcard_idx, capture_bonus.max(0)));
-                        }
-                    }
-                    let _ = info.name;
                 }
                 if out.remove_non_boss_enemies {
                     out.remove_non_boss_enemies = false;
@@ -6822,6 +6831,7 @@ impl CombatWorld {
                 item.sprite_started = true;
             }
             let mut check_collision = false;
+            let mut move_random_finished = false;
 
             if item.state == ItemState::MoveRandom {
                 if item.timer < 60 {
@@ -6833,6 +6843,10 @@ impl CombatWorld {
                     item.vx = 0.0;
                     item.vy = 0.0;
                     item.state = ItemState::Default;
+                    // `ItemManager.cpp:144-149`: this frame falls straight
+                    // through to movement/gravity and does not enter the
+                    // auto-collect condition until the next frame.
+                    move_random_finished = true;
                 }
             }
             if !check_collision {
@@ -6840,26 +6854,28 @@ impl CombatWorld {
                 // live each iteration so a border activation or full-power
                 // pickup earlier in the pool immediately pulls later-slot items
                 // on the same frame.
-                let border_active = player.border_state == BorderState::Active;
-                let at_poc =
-                    (state.power >= 128 || is_extra_or_phantasm) && player_local_y < poc_local_y;
-                if item.state == ItemState::AutoCollect || at_poc || border_active {
-                    if !player_spawning {
-                        let angle = player.angle_from([item.x, item.y]);
-                        item.vx = angle.cos() * collect_speed;
-                        item.vy = angle.sin() * collect_speed;
-                        item.state = ItemState::AutoCollect;
-                        if border_active {
-                            item.auto_collect = true;
+                if !move_random_finished {
+                    let border_active = player.border_state == BorderState::Active;
+                    let at_poc =
+                        (state.power >= 128 || is_extra_or_phantasm) && player_local_y < poc_local_y;
+                    if item.state == ItemState::AutoCollect || at_poc || border_active {
+                        if !player_spawning {
+                            let angle = player.angle_from([item.x, item.y]);
+                            item.vx = angle.cos() * collect_speed;
+                            item.vy = angle.sin() * collect_speed;
+                            item.state = ItemState::AutoCollect;
+                            if border_active {
+                                item.auto_collect = true;
+                            }
+                        } else {
+                            item.vy = -0.5;
+                            item.state = ItemState::Default;
                         }
                     } else {
-                        item.vy = -0.5;
-                        item.state = ItemState::Default;
-                    }
-                } else {
-                    item.vx = 0.0;
-                    if item.vy < -2.2 {
-                        item.vy = -2.2;
+                        item.vx = 0.0;
+                        if item.vy < -2.2 {
+                            item.vy = -2.2;
+                        }
                     }
                 }
                 item.x += item.vx * item_framerate_mul;
@@ -13420,5 +13436,108 @@ mod tests {
         let before2 = world2.rng.generation_count;
         world2.update(&mut player, &mut state, false, false);
         assert_eq!(world2.rng.generation_count - before2, 4);
+    }
+
+    #[test]
+    fn persistent_ex_is_skipped_when_enemy_life_is_zero() {
+        // `EclManager.cpp:2097,2172-2175`: the per-frame EX callback lives
+        // inside `if (enemy->life > 0)`, so dead enemies (e.g. minions set to
+        // life 0 by `RemoveAllEnemies`) do not run EX movement that frame.
+        let mut world = world_with_subs(vec![
+            vec![ins(122, 0, 0, &[0, 0])], // persistent EX 0 (set pos to boss 0)
+            vec![],
+        ]);
+        let mut caster = enemy_running(0);
+        caster.x = PLAYFIELD_X + 10.0;
+        let mut boss = enemy_running(1);
+        boss.is_boss = true;
+        boss.boss_id = 0;
+        boss.x = PLAYFIELD_X + 250.0;
+        boss.y = PLAYFIELD_Y + 40.0;
+        world.enemies.push(caster);
+        world.enemies.push(boss);
+
+        let mut player = Player::new(ShotType::ReimuA);
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+        assert!((world.enemies[0].x - (PLAYFIELD_X + 250.0)).abs() < 1e-3);
+
+        world.enemies[0].hp = 0;
+        let frozen_x = world.enemies[0].x;
+        world.enemies[1].x = PLAYFIELD_X + 100.0;
+        world.update(&mut player, &mut state, false, false);
+        assert!(
+            (world.enemies[0].x - frozen_x).abs() < 1e-3,
+            "dead enemy must not copy boss position through persistent EX"
+        );
+    }
+
+    #[test]
+    fn end_spellcard_pauses_before_same_frame_item_spawns() {
+        // t=1: opcode 91 clears existing bullets/enemies inline first, then the
+        // following opcode 154 spawns point items after them in the item pool
+        // order (`EclManager.cpp:1719-1798`).
+        let mut world = world_with_subs(vec![vec![
+            ins(114, 0, 0, &[600]),
+            ins(90, 0, 12, &[0]),
+            ins(91, 1, 24, &[]),
+            ins(154, 1, 36, &[1]),
+        ]]);
+        let mut boss = enemy_running(0);
+        boss.is_boss = true;
+        boss.boss_id = 0;
+        boss.hp = 10_000;
+        boss.ecl_globals = world.ecl_globals.clone();
+        world.enemies.push(boss);
+
+        let mut player = Player::new(ShotType::ReimuA);
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+        world
+            .bullets
+            .push(make_test_bullet(0, 0, PLAYFIELD_X + 100.0, PLAYFIELD_Y + 100.0, 0.0, 0.0));
+
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(world.items.len(), 2);
+        assert_eq!(world.items[0].kind, ItemKind::PointBullet);
+        assert_eq!(world.items[1].kind, ItemKind::Point);
+        assert!(world.items[0].slot < world.items[1].slot);
+    }
+
+    #[test]
+    fn move_random_timer_60_frame_does_not_autocollect_early() {
+        // `ItemManager.cpp:144-149`: on the timer==60 frame the item switches
+        // to Default and only moves/falls; the POC/border auto-collect branch
+        // is not entered until the following frame.
+        let mut world = world_with_sub(vec![]);
+        let mut player = Player::new(ShotType::ReimuA);
+        player.player_state = PlayerState::Alive;
+        player.sht_header = None;
+        player.x = PLAYFIELD_X + 192.0;
+        player.y = PLAYFIELD_Y + 100.0;
+        let mut state = GameState {
+            power: 128,
+            ..GameState::default()
+        };
+        let mut item = Item::new(ItemKind::Point, PLAYFIELD_X + 20.0, PLAYFIELD_Y + 80.0);
+        item.state = ItemState::MoveRandom;
+        item.vx = PLAYFIELD_X + 20.0;
+        item.vy = PLAYFIELD_Y + 80.0;
+        item.target_x = PLAYFIELD_X + 60.0;
+        item.target_y = PLAYFIELD_Y + 80.0;
+        world.items.push(item);
+
+        for _ in 0..60 {
+            world.update(&mut player, &mut state, false, false);
+        }
+        assert_eq!(world.items[0].state, ItemState::MoveRandom);
+        assert_eq!(world.items[0].timer, 60);
+
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(world.items[0].state, ItemState::Default);
+        assert_eq!(world.items[0].vx, 0.0);
+
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(world.items[0].state, ItemState::AutoCollect);
     }
 }
