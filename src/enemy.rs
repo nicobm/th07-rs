@@ -1930,6 +1930,125 @@ impl CombatWorld {
     /// Applies queued `ECL_SET_BOSS_RUN_INTERRUPT` (145) writes to the live
     /// boss list immediately, as C++ writes `bosses[slot]->runInterrupt`
     /// during the instruction.
+    /// `Enemy::CheckLifeCallback` (`enemy.cpp:395-445`): fires the first life
+    /// marker whose threshold the enemy's HP dropped strictly below.
+    fn check_life_callback(e: &mut Enemy) -> bool {
+        for i in 0..4 {
+            let threshold = e.life_cb_thresholds[i];
+            if threshold >= 0 && e.hp < threshold {
+                e.hp = threshold;
+                e.life_cb_thresholds[i] = -1;
+                e.clear_minions = true;
+                e.timer_cb_threshold = -1;
+                e.periodic_sub = None;
+                e.periodic_counter = 0;
+                e.wait_timer = 0;
+                e.sub_id = Some(e.life_cb_subs[i].max(0) as usize);
+                e.pc = 0;
+                e.ecl_time = 0;
+                e.call_stack.clear();
+                e.bullet_rank_speed = [-0.5, 0.5];
+                e.bullet_rank_amount1 = [0, 0];
+                e.bullet_rank_amount2 = [0, 0];
+                e.shoot_interval = 0;
+                e.bullet_props = None;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// `Enemy::CheckTimerCallback` (`enemy.cpp:447-519`): updates boss 0's HUD
+    /// timer and fires `timerCallbackSub` once `callbackTimer >= timerCallbackTime`.
+    fn check_timer_callback(
+        e: &mut Enemy,
+        state: &mut GameState,
+        out: &mut EclStepOutputs,
+    ) -> bool {
+        if e.is_boss && e.boss_id == 0 {
+            out.spellcard_seconds_remaining =
+                Some((e.timer_cb_threshold - e.timer) / 60);
+        }
+        if e.timer < e.timer_cb_threshold {
+            return false;
+        }
+        let mut max = 0i32;
+        let mut max_idx = None;
+        for (i, &threshold) in e.life_cb_thresholds.iter().enumerate() {
+            if threshold >= 0 && max < threshold {
+                max = threshold;
+                max_idx = Some(i);
+            }
+        }
+        if max > 0 {
+            e.hp = max;
+            if let Some(idx) = max_idx {
+                e.life_cb_thresholds[idx] = -1;
+            }
+        }
+        let sub = e.timer_cb_sub.unwrap_or(0);
+        e.timer_cb_threshold = -1;
+        e.timer_cb_sub = e.death_cb_sub;
+        e.timer = 0;
+        if !e.keep_spell_card {
+            if out.clear_bullets.is_none() {
+                out.clear_bullets = Some(false);
+            }
+            out.clear_all_lasers = true;
+            let globals = e.ecl_globals.clone();
+            if let Ok(mut g) = globals.lock() {
+                g.spellcard_capture_score = 0;
+                g.spellcard_capturing = false;
+                if g.spellcard_active {
+                    g.spellcard_failed = true;
+                }
+            }
+            let mut penalty = ((state.cherry as f32) * 0.25) as i32;
+            penalty -= penalty % 10;
+            state.cherry = (state.cherry - penalty).max(0);
+        }
+        e.clear_minions = true;
+        e.periodic_sub = None;
+        e.periodic_counter = 0;
+        e.bullet_props = None;
+        e.shoot_interval = 0;
+        e.bullet_rank_speed = [-0.5, 0.5];
+        e.bullet_rank_amount1 = [0, 0];
+        e.bullet_rank_amount2 = [0, 0];
+        e.call_stack.clear();
+        e.wait_timer = 0;
+        e.sub_id = Some(sub);
+        e.pc = 0;
+        e.ecl_time = 0;
+        true
+    }
+
+    /// `Enemy::CheckLifeCallback` / `CheckTimerCallback` minion wipe
+    /// (`enemy.cpp:420-436, 493-509`).
+    fn wipe_non_boss_minions(enemies: &mut [Enemy]) {
+        for other in enemies.iter_mut() {
+            if other.is_boss || !other.active {
+                continue;
+            }
+            other.hp = 0;
+            if !other.shootable
+                && let Some(cb) = other.death_cb_sub.take()
+            {
+                other.life_cb_thresholds.fill(-1);
+                other.timer_cb_threshold = -1;
+                other.timer_cb_sub = None;
+                other.periodic_sub = None;
+                other.bullet_props = None;
+                other.shoot_interval = 0;
+                other.call_stack.clear();
+                other.wait_timer = 0;
+                other.sub_id = Some(cb);
+                other.pc = 0;
+                other.ecl_time = 0;
+            }
+        }
+    }
+
     fn apply_boss_run_interrupts(enemies: &mut [Enemy], out: &mut EclStepOutputs) {
         for (boss_id, value) in std::mem::take(&mut out.boss_run_interrupts) {
             for e in enemies.iter_mut() {
@@ -4063,96 +4182,6 @@ impl CombatWorld {
             }
         }
 
-        // `Enemy::HandleLifeCallback` (`EnemyManager.cpp:371-427`): the first
-        // marker whose threshold the HP dropped strictly below fires its sub,
-        // is consumed, resets periodic/timer/bullet parameters, and returns.
-        for i in 0..4 {
-            let threshold = e.life_cb_thresholds[i];
-            if threshold >= 0 && e.hp < threshold {
-                e.hp = threshold;
-                e.life_cb_thresholds[i] = -1;
-                e.clear_minions = true;
-                e.timer_cb_threshold = -1;
-                e.periodic_sub = None;
-                e.periodic_counter = 0;
-                e.wait_timer = 0;
-                e.sub_id = Some(e.life_cb_subs[i].max(0) as usize);
-                e.pc = 0;
-                e.ecl_time = 0;
-                e.call_stack.clear();
-                e.bullet_rank_speed = [-0.5, 0.5];
-                e.bullet_rank_amount1 = [0, 0];
-                e.bullet_rank_amount2 = [0, 0];
-                e.shoot_interval = 0;
-                e.bullet_props = None;
-                break;
-            }
-        }
-        // `EnemyManager.cpp:734-735` calls `HandleTimerCallback` whenever the
-        // threshold is set. Before checking expiry it updates the GUI boss
-        // timer for boss 0 (`EnemyManager.cpp:440-444`).
-        if e.timer_cb_threshold >= 0 && e.is_boss && e.boss_id == 0 {
-            out.spellcard_seconds_remaining =
-                Some((e.timer_cb_threshold - e.timer) / 60);
-        }
-        // `Enemy::HandleTimerCallback` (`EnemyManager.cpp:429-519`).
-        if e.timer_cb_threshold >= 0 && e.timer >= e.timer_cb_threshold {
-            let mut max = 0i32;
-            let mut max_idx = None;
-            for (i, &threshold) in e.life_cb_thresholds.iter().enumerate() {
-                if threshold >= 0 && max < threshold {
-                    max = threshold;
-                    max_idx = Some(i);
-                }
-            }
-            if max > 0 {
-                e.hp = max;
-                if let Some(idx) = max_idx {
-                    e.life_cb_thresholds[idx] = -1;
-                }
-            }
-            // `EnemyManager.cpp:465`: `CallEclSub(timerCallbackSub)`; the
-            // template zero-initialises the sub id, and opcode 133 copies
-            // `deathCallbackSub` here.
-            let sub = e.timer_cb_sub.unwrap_or(0);
-            e.timer_cb_threshold = -1;
-            e.timer_cb_sub = e.death_cb_sub;
-            e.timer = 0;
-            if !e.keep_spell_card {
-                if out.clear_bullets.is_none() {
-                    out.clear_bullets = Some(false);
-                }
-                out.clear_all_lasers = true;
-                let globals = e.ecl_globals.clone();
-                if let Ok(mut g) = globals.lock() {
-                    g.spellcard_capture_score = 0;
-                    g.spellcard_capturing = false;
-                    if g.spellcard_active {
-                        // `isActive++` in `HandleTimerCallback`.
-                        g.spellcard_failed = true;
-                    }
-                }
-                // `cherryPenalty = (cherry - cherryStart) * 0.25` rounded down
-                // to a multiple of 10.
-                let mut penalty = ((state.cherry as f32) * 0.25) as i32;
-                penalty -= penalty % 10;
-                state.cherry = (state.cherry - penalty).max(0);
-            }
-            e.clear_minions = true;
-            e.periodic_sub = None;
-            e.periodic_counter = 0;
-            e.bullet_props = None;
-            e.shoot_interval = 0;
-            e.bullet_rank_speed = [-0.5, 0.5];
-            e.bullet_rank_amount1 = [0, 0];
-            e.bullet_rank_amount2 = [0, 0];
-            e.call_stack.clear();
-            e.wait_timer = 0;
-            e.sub_id = Some(sub);
-            e.pc = 0;
-            e.ecl_time = 0;
-        }
-
         }
 
         // `g_GameManager.difficultyMask` is `1 << difficulty` and an instruction
@@ -5836,6 +5865,8 @@ impl CombatWorld {
                     enemy_idx += 1;
                     continue;
                 }
+                'enemy_body: {
+                for _again in 0..16 {
                 let mut resume = false;
                 loop {
                     let paused = if let Some(ecl_ref) = self.ecl.as_ref() {
@@ -5929,34 +5960,6 @@ impl CombatWorld {
                     }
                     resume = true;
                 }
-                // `Enemy::HandleLifeCallback` / `HandleTimerCallback`
-                // (`enemy.cpp:402-421, 484-504`): wipe non-boss minions
-                // immediately so subsequent slots in this frame's loop see
-                // `hp == 0` right away.
-                if enemies[enemy_idx].clear_minions {
-                    enemies[enemy_idx].clear_minions = false;
-                    for other in enemies.iter_mut() {
-                        if other.is_boss || !other.active {
-                            continue;
-                        }
-                        other.hp = 0;
-                        if !other.shootable
-                            && let Some(cb) = other.death_cb_sub.take()
-                        {
-                            other.life_cb_thresholds.fill(-1);
-                            other.timer_cb_threshold = -1;
-                            other.timer_cb_sub = None;
-                            other.periodic_sub = None;
-                            other.bullet_props = None;
-                            other.shoot_interval = 0;
-                            other.call_stack.clear();
-                            other.wait_timer = 0;
-                            other.sub_id = Some(cb);
-                            other.pc = 0;
-                            other.ecl_time = 0;
-                        }
-                    }
-                }
                 if let Some(info) = out.spellcard_end.take() {
                     if std::env::var_os("TH07_TRACE_SPELLS").is_some() && state.stage == 2 {
                         eprintln!(
@@ -6022,7 +6025,6 @@ impl CombatWorld {
                         self.remove_all_bullets_default(include_flags4, mgr);
                     }
                 }
-                'enemy_body: {
                 let e = &mut enemies[enemy_idx];
                 if !e.active {
                     state.replay_event_flags |= crate::replay::replay_event::ENEMY_KILLED;
@@ -6033,11 +6035,12 @@ impl CombatWorld {
                 let prev_x = e.x;
                 let prev_y = e.y;
                 let prev_z = e.z;
-                // `enemy.cpp:657-666`: `Enemy::Move`/ClampPos (and the
-                // attached specialEffect movement) are skipped entirely when
-                // `disableMovement` is set by EX 0, while trail history still
-                // records the stationary position below.
+                // `enemy.cpp:657-666`: `ClampPos(); Move(); ClampPos();` (and
+                // the attached specialEffect movement) are skipped entirely
+                // when `disableMovement` is set by EX 0, while trail history
+                // still records the stationary position below.
                 if !e.disable_movement {
+                    Self::clamp_pos(e);
                     // `Enemy::Move()` scales all enemy motion by
                     // `g_Supervisor.effectiveFramerateMultiplier`.
                     if e.mirror {
@@ -6122,8 +6125,8 @@ impl CombatWorld {
 
                 // `enemy.cpp:679-702`: sprite-size `IsInPlayArea` and OOB
                 // despawn. Enemies only despawn after they have entered the
-                // playfield at least once (`isInBounds`), and OOB despawn does
-                // NOT set `replay_event::ENEMY_KILLED`.
+                // playfield at least once (`isInBounds`), and `Enemy::Despawn`
+                // sets `replay_event::ENEMY_KILLED` (`enemy.cpp:550`).
                 let sprite = mgr.and_then(|m| {
                     let key = e
                         .vm
@@ -6175,6 +6178,33 @@ impl CombatWorld {
                     Self::reset_enemy_effects(e);
                     break 'enemy_body;
                 }
+
+                // `enemy.cpp:704-712`: CheckLifeCallback / CheckTimerCallback
+                // run AFTER `RunEnemy` + `Move` + OOB despawn, looping back to
+                // `again:` when a callback transitions to a new sub.
+                if Self::check_life_callback(&mut enemies[enemy_idx]) {
+                    enemies[enemy_idx].clear_minions = false;
+                    Self::wipe_non_boss_minions(&mut enemies);
+                    continue;
+                }
+                if enemies[enemy_idx].timer_cb_threshold >= 0
+                    && Self::check_timer_callback(&mut enemies[enemy_idx], state, &mut out)
+                {
+                    enemies[enemy_idx].clear_minions = false;
+                    Self::wipe_non_boss_minions(&mut enemies);
+                    if let Some(spawn_items) = out.clear_bullets.take() {
+                        let include_flags4 = std::mem::take(&mut out.clear_all_lasers);
+                        if spawn_items {
+                            self.cancel_all_bullets(state);
+                        } else {
+                            self.remove_all_bullets_default(include_flags4, mgr);
+                        }
+                    }
+                    continue;
+                }
+                break;
+                }
+                let e = &mut enemies[enemy_idx];
 
                 // `enemy.cpp:711-720`: step primary and sub-ANM VMs after OOB
                 // despawn check so despawned enemies do not consume `g_Rng`.
@@ -6594,7 +6624,6 @@ impl CombatWorld {
                 e.invuln_timer -= 1;
             }
         }
-        self.update_screen_effects(state.stage_frame);
 
         if let Some(begin) = out.spellcard_begin.take() {
             if std::env::var_os("TH07_TRACE_SPELLS").is_some() && state.stage == 2 {
@@ -7546,6 +7575,10 @@ impl CombatWorld {
             self.screen_clear_time -= 1;
         }
         self.apply_player_events(player, state, mgr);
+        // `ScreenEffect::OnUpdate*` runs at calc-chain priority `0x0f`,
+        // after `EnemyManager` (`10`), `EffectManager` (`11`), and
+        // `BulletManager` / `ItemManager` (`12`) (`screeneffect.cpp:344`).
+        self.update_screen_effects(state.stage_frame);
 
         if !self.stage_cleared && !msg_wait && self.pending_msg.is_none() {
             let timeline_done = self.ecl.as_ref().is_some_and(|ecl| {
@@ -7989,9 +8022,12 @@ mod tests {
             &mut out,
             &[],
             false,
-        1.0,
-        0.49,
+            1.0,
+            0.49,
         );
+        if !CombatWorld::check_life_callback(e) && e.timer_cb_threshold >= 0 {
+            CombatWorld::check_timer_callback(e, &mut state, &mut out);
+        }
     }
 
     #[test]
@@ -13300,5 +13336,89 @@ mod tests {
         assert_eq!(world.items[0].kind, ItemKind::PointBullet);
         assert_eq!(world.items[0].slot, 0);
         assert!(world.items[0].active);
+    }
+
+    #[test]
+    fn check_life_callback_runs_after_move_and_loops_goto_again() {
+        // `enemy.cpp:649-712`: an enemy whose HP is already below its life
+        // callback threshold still executes its current sub and `Move()` first,
+        // then `CheckLifeCallback()` switches to the callback sub and jumps
+        // back to `again:` to run the new sub + `Move()` in the same frame.
+        let mut world = world_with_subs(vec![
+            // Sub 0: move +3 px/frame on X (`ECL_SET_AXIS_SPEED` = 47).
+            vec![ins(
+                47,
+                0,
+                0,
+                &[3.0f32.to_bits() as i32, 0.0f32.to_bits() as i32, 0],
+            )],
+            // Sub 1 (life callback): move +5 px/frame on X.
+            vec![ins(
+                47,
+                0,
+                0,
+                &[5.0f32.to_bits() as i32, 0.0f32.to_bits() as i32, 0],
+            )],
+        ]);
+        let mut e = enemy_running(0);
+        e.x = PLAYFIELD_X + 100.0;
+        e.y = PLAYFIELD_Y + 100.0;
+        e.hp = 50;
+        e.life_cb_thresholds[0] = 100;
+        e.life_cb_subs[0] = 1;
+        world.enemies.push(e);
+
+        let mut player = Player::new(ShotType::ReimuA);
+        player.player_state = PlayerState::Alive;
+        player.x = PLAYFIELD_X + 192.0;
+        player.y = PLAYFIELD_Y + 350.0;
+        let mut state = GameState::default();
+
+        world.update(&mut player, &mut state, false, false);
+        let e = &world.enemies[0];
+        assert_eq!(e.sub_id, Some(1), "life callback must transition to sub 1");
+        assert!(
+            (e.x - (PLAYFIELD_X + 108.0)).abs() < 1e-4,
+            "both sub 0 (+3) and goto-again sub 1 (+5) must move in the same frame, got {}",
+            e.x - PLAYFIELD_X
+        );
+    }
+
+    #[test]
+    fn screen_effect_shake_consumes_rng_after_bullet_and_item_updates() {
+        // `screeneffect.cpp:344`: `ScreenEffect::OnUpdateShake` runs at calc
+        // priority `0x0f` (after `EnemyManager`, `EffectManager`, `ItemManager`,
+        // and `BulletManager`). Verify that a newly registered shake consumes
+        // RNG AFTER item-collection RNG (`Item::OnUpdate` priority 12).
+        let mut world = world_with_subs(vec![]);
+        world.rng = Rng::new(0x1234);
+        let mut player = Player::new(ShotType::ReimuA);
+        player.player_state = PlayerState::Alive;
+        player.x = PLAYFIELD_X + 192.0;
+        player.y = PLAYFIELD_Y + 350.0;
+        let mut state = GameState {
+            stage_frame: 100,
+            ..GameState::default()
+        };
+
+        // Register a 10-frame shake (consumes 2 `get_random_u32_in_range(3)`
+        // calls = 4 u16 draws per update).
+        world.register_shake(10, 8.0, 0.0);
+        let before = world.rng.generation_count;
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(
+            world.rng.generation_count - before,
+            4,
+            "shake must consume 2 u32 RNG calls (4 u16 draws) on its update frame"
+        );
+        // `apply_player_events` runs before `update_screen_effects`, so a shake
+        // registered by `player.pending_screen_shakes` runs at priority `0x0f`
+        // after `BulletManager`/`ItemManager` on the same frame.
+        let mut world2 = world_with_subs(vec![]);
+        world2.rng = Rng::new(0x5678);
+        player.pending_screen_shakes.push((10, 8.0, 0.0));
+        let before2 = world2.rng.generation_count;
+        world2.update(&mut player, &mut state, false, false);
+        assert_eq!(world2.rng.generation_count - before2, 4);
     }
 }
