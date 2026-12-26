@@ -354,6 +354,13 @@ impl GameState {
         self.score = self.score.saturating_add(quantized).min(MAX_SCORE);
     }
 
+    pub fn add_score_tag(&mut self, pts: u64, tag: &str) {
+        if std::env::var_os("TH07_TRACE_SCORE").is_some() {
+            eprintln!("SCORE\t{tag}\t{pts}");
+        }
+        self.add_score(pts);
+    }
+
     /// Consumes the exact 2 `g_Rng.GetRandomU32InRange(100000)` draws performed
     /// by `GameManager::RerollChecksumKeys()` (`ascii.cpp:52-59`).
     pub fn reroll_checksum_keys_rng(rng: &mut Rng) {
@@ -670,6 +677,8 @@ pub struct Item {
     pub sprite: AnmVm,
     /// Set once the spawn script has been executed immediately.
     pub sprite_started: bool,
+    /// Slot in the fixed `ItemManager::items[0..0x44c]` ring pool.
+    pub slot: u16,
 }
 
 impl Item {
@@ -696,6 +705,7 @@ impl Item {
             active: true,
             sprite,
             sprite_started: false,
+            slot: 0,
         }
     }
 }

@@ -477,7 +477,7 @@ impl Player {
         state.increase_cherry_max(10_000);
         state.increase_cherry(10_000);
         let cherry_diff = state.cherry.saturating_mul(10);
-        state.add_score(cherry_diff.max(0) as u64);
+        state.add_score_tag(cherry_diff.max(0) as u64, "border_break");
         state.pending_status_popup = Some((cherry_diff, 4));
         state.cherry_plus = 0;
         if let Ok(snd) = global_sound().lock() {

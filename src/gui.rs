@@ -707,7 +707,7 @@ impl GuiHud {
             self.stage_clear_bonus = score_bonus;
             // `Gui.cpp:1426-1435`: the original adds the bonus ten times.
             for _ in 0..10 {
-                state.add_score(score_bonus.max(0) as u64);
+                state.add_score_tag(score_bonus.max(0) as u64, "stage_clear_bonus");
             }
             self.finished_stage += 1;
         }

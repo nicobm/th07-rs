@@ -268,6 +268,8 @@ pub struct EnemyBullet {
     pub state2: i32,
     /// `Bullet::outOfBoundsTime`: frames spent outside `IsInBounds`.
     pub out_of_bounds_time: i32,
+    /// Slot index in the fixed `g_BulletManager.bullets[0..0x400]` pool.
+    pub slot: u16,
 }
 
 /// Evaluated `EnemyBulletShooter` (`bulletProps` in the original): the
@@ -1078,6 +1080,7 @@ pub(crate) fn emit_bullet_props_at(
                     despawn_vm,
                     state2: 0,
                     out_of_bounds_time: 0,
+                    slot: 0,
                 };
                 // `SpawnSingleBullet` runs the command list right after the
                 // bullet is initialised.

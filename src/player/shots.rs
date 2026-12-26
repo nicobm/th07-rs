@@ -1156,6 +1156,9 @@ impl Player {
         center: [f32; 2],
         size: [f32; 2],
     ) -> i32 {
+        if std::env::var_os("TH07_FORCE_INVULN").is_some() {
+            return 0;
+        }
         self.item_type = 6; // ITEM_POINT_BULLET
         if self.calc_bomb_collision(center, size) != 0 {
             return 2;
@@ -1254,6 +1257,9 @@ impl Player {
         rotation: f32,
         can_graze: bool,
     ) -> i32 {
+        if std::env::var_os("TH07_FORCE_INVULN").is_some() {
+            return 0;
+        }
         // `Rotate` rotates the player position around the laser origin.
         let rel_x = self.x - origin[0];
         let rel_y = self.y - origin[1];

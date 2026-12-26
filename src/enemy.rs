@@ -16,7 +16,36 @@ use crate::gui::{PLAYFIELD_H, PLAYFIELD_W, PLAYFIELD_X, PLAYFIELD_Y};
 /// `MAX_BULLETS` from `BulletManager.cpp`: the original stops spawning once
 /// its bullet array is full. The port keeps the same ceiling so a runaway
 /// script cannot grow the bullet vector without bound.
-const MAX_BULLETS: usize = 2048;
+const MAX_BULLETS: usize = 0x400;
+
+/// `MAX_ITEMS` (`ItemManager.hpp:64`): fixed ring-pool size.
+const MAX_ITEMS: usize = 0x44c;
+
+/// Inserts an item into the fixed `ItemManager::items` ring pool using
+/// `SpawnItem`'s next-fit `nextIndex` scan and keeps the vector ordered by
+/// pool slot so `ItemManager::OnUpdate` visits items in `items[0..0x44c]`
+/// order.
+fn alloc_item_slot(items: &mut Vec<Item>, cursor: &mut usize, mut item: Item) {
+    let mut occupied = [false; MAX_ITEMS];
+    for it in items.iter() {
+        if it.active && (it.slot as usize) < MAX_ITEMS {
+            occupied[it.slot as usize] = true;
+        }
+    }
+    let mut slot = *cursor % MAX_ITEMS;
+    let mut scanned = 0usize;
+    while occupied[slot] && scanned < MAX_ITEMS {
+        slot = (slot + 1) % MAX_ITEMS;
+        scanned += 1;
+    }
+    if scanned >= MAX_ITEMS {
+        return;
+    }
+    item.slot = slot as u16;
+    *cursor = (slot + 1) % MAX_ITEMS;
+    let pos = items.partition_point(|it| it.slot < item.slot);
+    items.insert(pos, item);
+}
 
 /// Official `g_SpellcardScore[141]` (`EnemyManager.cpp:15-37`).
 pub const SPELLCARD_SCORES: [u32; 141] = [
@@ -630,9 +659,15 @@ pub struct CombatWorld {
     pub timeline_times: Vec<i32>,
     pub pending_msg: Option<i32>,
     pub enemies: Vec<Enemy>,
+    /// Active bullets kept in ascending fixed-pool slot order.
     pub bullets: Vec<EnemyBullet>,
+    /// `BulletManager::bulletsStart` cursor for next-fit slot allocation.
+    pub bullet_cursor: usize,
     pub lasers: Vec<EnemyLaser>,
+    /// Active items kept in ascending fixed-pool slot order.
     pub items: Vec<Item>,
+    /// `ItemManager::nextIndex` cursor for next-fit slot allocation.
+    pub item_cursor: usize,
     pub rng: Rng,
     /// `EnemyManager::randomItemSpawnIdx` / `randomItemTableIdx`: sequence for
     /// `itemDrop == -1` (-1 = random) drops (`EnemyManager.cpp:1383-1384`).
@@ -965,8 +1000,10 @@ impl CombatWorld {
             pending_msg: None,
             enemies: Vec::with_capacity(64),
             bullets: Vec::with_capacity(1024),
+            bullet_cursor: 0,
             lasers: Vec::with_capacity(32),
             items: Vec::with_capacity(256),
+            item_cursor: 0,
             rng,
             random_item_spawn_idx,
             random_item_table_idx,
@@ -989,6 +1026,48 @@ impl CombatWorld {
             pending_spellcard_capture: None,
             pending_end_spellcard_banner: false,
             pending_boss_health_ops: Vec::new(),
+        }
+    }
+
+    /// Inserts freshly spawned bullets into the fixed 0x400-slot pool using
+    /// `BulletManager::SpawnSingleBullet`'s `bulletsStart` next-fit scan, then
+    /// keeps the vector ordered by pool slot so EX instructions and the bullet
+    /// update loop visit bullets in `bullets[0..0x400]` order.
+    fn insert_spawned_bullets(&mut self, spawned: Vec<EnemyBullet>) {
+        if spawned.is_empty() {
+            return;
+        }
+        let mut occupied = [false; MAX_BULLETS];
+        for b in &self.bullets {
+            if b.active && (b.slot as usize) < MAX_BULLETS {
+                occupied[b.slot as usize] = true;
+            }
+        }
+        for mut b in spawned {
+            let mut slot = self.bullet_cursor % MAX_BULLETS;
+            let mut scanned = 0usize;
+            while occupied[slot] && scanned < MAX_BULLETS {
+                slot = (slot + 1) % MAX_BULLETS;
+                scanned += 1;
+            }
+            if scanned >= MAX_BULLETS {
+                break;
+            }
+            occupied[slot] = true;
+            b.slot = slot as u16;
+            self.bullets.push(b);
+            self.bullet_cursor = (slot + 1) % MAX_BULLETS;
+        }
+        self.bullets.sort_by_key(|b| b.slot);
+    }
+
+    fn insert_item(&mut self, item: Item) {
+        alloc_item_slot(&mut self.items, &mut self.item_cursor, item);
+    }
+
+    fn insert_items(&mut self, items: Vec<Item>) {
+        for item in items {
+            alloc_item_slot(&mut self.items, &mut self.item_cursor, item);
         }
     }
 
@@ -1401,7 +1480,7 @@ impl CombatWorld {
             l.hitbox_end_time = 0;
         }
         self.lasers.retain(|l| l.active);
-        self.items.extend(spawned);
+        self.insert_items(spawned);
         self.screen_clear_time = 10;
     }
 
@@ -1493,7 +1572,7 @@ impl CombatWorld {
             }
             l.hitbox_end_time = 0;
         }
-        self.items.extend(spawned_items);
+        self.insert_items(spawned_items);
         for (x, y, value, color) in popups {
             self.push_popup1(x, y, value, color);
         }
@@ -1520,7 +1599,7 @@ impl CombatWorld {
                     state.power,
                     &mut self.rng,
                 );
-                self.items.push(item);
+                self.insert_item(item);
             }
         }
         if player.pending_activate_all_items {
@@ -2587,7 +2666,7 @@ impl CombatWorld {
         if let Ok(mut globals) = ecl_globals.lock() {
             globals.graze_bonus_score += 2500 + (state.cherry / 1500) * 20;
         }
-        state.add_score(2_000);
+        state.add_score_tag(2_000, "graze");
         if player.border_state == BorderState::Active {
             let bonus = if player.focused { 30 } else { 80 };
             state.increase_cherry_max(bonus);
@@ -2615,6 +2694,9 @@ impl CombatWorld {
         if grazeable && timer % 6 == 0 {
             let graze_size = [size[0] / 0.7, size[1] / 0.7];
             if player.check_graze(center, graze_size) == 1 {
+                if std::env::var_os("TH07_TRACE_GRAZE").is_some() {
+                    eprintln!("[graze-enemy S{} sf={}]", state.stage, state.stage_frame);
+                }
                 Self::score_graze(player, state, mgr, ecl_globals, center, rng);
             }
         }
@@ -2862,7 +2944,6 @@ impl CombatWorld {
             b.more_flags |= 0x20;
             b.cur_cmd = 0;
             b.cmd_states = [BulletCmdState::default(); 5];
-            b.ex_flags = 0;
             b.state2 = 1;
         }
     }
@@ -2937,7 +3018,7 @@ impl CombatWorld {
         if spawned.len() > budget {
             spawned.truncate(budget);
         }
-        self.bullets.extend(spawned);
+        self.insert_spawned_bullets(spawned);
     }
 
     /// `ExInsDespawnLargeBulletAndSavePos` (EX 4): consume the first bullet whose
@@ -3085,7 +3166,7 @@ impl CombatWorld {
         if spawned.len() > budget {
             spawned.truncate(budget);
         }
-        self.bullets.extend(spawned);
+        self.insert_spawned_bullets(spawned);
     }
 
     /// Copies bullet-type-5 (shard) sprite/collision template data after an
@@ -3360,7 +3441,7 @@ impl CombatWorld {
         if spawned.len() > budget {
             spawned.truncate(budget);
         }
-        self.bullets.extend(spawned);
+        self.insert_spawned_bullets(spawned);
     }
 
     /// `ExInsYoumuCurveBulletsBelow` (EX 13): curves `state2 == 0` bullets in a
@@ -3468,7 +3549,7 @@ impl CombatWorld {
         if spawned.len() > budget {
             spawned.truncate(budget);
         }
-        self.bullets.extend(spawned);
+        self.insert_spawned_bullets(spawned);
     }
 
     /// `ExInsYuyukoButterflySpawnEnemy` (EX 17): turns light-blue butterflies
@@ -3606,7 +3687,7 @@ impl CombatWorld {
         if spawned.len() > budget {
             spawned.truncate(budget);
         }
-        self.bullets.extend(spawned);
+        self.insert_spawned_bullets(spawned);
     }
 
     /// `ExInsSpawnBulletsWithDirChange` (EX 22): Ran / Yukari orb emitters
@@ -3678,7 +3759,7 @@ impl CombatWorld {
         if spawned.len() > budget {
             spawned.truncate(budget);
         }
-        self.bullets.extend(spawned);
+        self.insert_spawned_bullets(spawned);
     }
 
     /// `ExInsSpawnBulletsWithDirChange2` (EX 23): Phantasm Yukari variant of EX 22.
@@ -3748,7 +3829,7 @@ impl CombatWorld {
         if spawned.len() > budget {
             spawned.truncate(budget);
         }
-        self.bullets.extend(spawned);
+        self.insert_spawned_bullets(spawned);
     }
 
     /// `Enemy::UpdateEffects`: keeps the owned effects attached to the enemy.
@@ -3907,12 +3988,6 @@ impl CombatWorld {
         resume: bool,
     ) {
         if !resume {
-        // `currentContext.func` (`ECL_SET_EX_INS`) runs once per frame for as
-        // long as it is registered.
-        if let Some((index, args)) = e.persistent_ex {
-            out.ex_requests.push((e.uid, index, args));
-        }
-
         // Exact port of `EclManager.cpp:905-908` & `1682-1695`: dispatch any
         // pending interrupt armed by timeline opcode 10 or
         // `ECL_SET_BOSS_RUN_INTERRUPT` (145) before periodic/wait checks.
@@ -5470,6 +5545,13 @@ impl CombatWorld {
             }
             e.pc += 1;
         }
+        // `currentContext.func` (`ECL_SET_EX_INS`) runs once per frame after
+        // the script step for as long as it is registered. The caller applies
+        // queued EX requests before `Enemy::Move` and collisions.
+        if let Some((index, args)) = e.persistent_ex {
+            out.ex_requests.push((e.uid, index, args));
+        }
+
         // `EclManager::RunEnemy` `done:` block (`enemyscript.cpp:1914-2135`):
         // runs both during `EnemyManager::Spawn` and during `EnemyManager::OnUpdate`.
         match e.move_mode {
@@ -5686,17 +5768,7 @@ impl CombatWorld {
         // run per enemy slot in index order so `g_Rng` and `g_EffectManager`
         // interleaving across enemies matches the original.
         {
-            let Self {
-                enemies,
-                ecl,
-                enm_anm,
-                rng,
-                ecl_globals,
-                items,
-                random_item_spawn_idx,
-                random_item_table_idx,
-                ..
-            } = self;
+            let mut enemies = std::mem::take(&mut self.enemies);
             let mut enemy_idx = 0usize;
             while enemy_idx < enemies.len() {
                 if !enemies[enemy_idx].active {
@@ -5718,18 +5790,18 @@ impl CombatWorld {
                     enemy_idx += 1;
                     continue;
                 }
-                if let Some(ecl_ref) = ecl.as_ref() {
-                    let mut resume = false;
-                    loop {
+                let mut resume = false;
+                loop {
+                    let done = if let Some(ecl_ref) = self.ecl.as_ref() {
                         Self::run_enemy_ecl_from(
                             &mut enemies[enemy_idx],
                             ecl_ref,
-                            enm_anm.as_str(),
+                            self.enm_anm.as_str(),
                             mgr,
                             player.x,
                             player.y,
                             state,
-                            rng,
+                            &mut self.rng,
                             &mut out,
                             &boss_views,
                             player.is_bomb_in_use(),
@@ -5737,32 +5809,84 @@ impl CombatWorld {
                             player.z,
                             resume,
                         );
-                        Self::apply_boss_run_interrupts(enemies, &mut out);
+                        Self::apply_boss_run_interrupts(&mut enemies, &mut out);
                         if out.new_enemies.is_empty() {
-                            break;
+                            true
+                        } else {
+                            let pending = std::mem::take(&mut out.new_enemies);
+                            for child in pending {
+                                Self::spawn_enemy_now(
+                                    &mut enemies,
+                                    Some(ecl_ref),
+                                    self.enm_anm.as_str(),
+                                    mgr,
+                                    &mut self.rng,
+                                    &self.ecl_globals,
+                                    state,
+                                    player.x,
+                                    player.y,
+                                    player.z,
+                                    &mut out,
+                                    &mut boss_views,
+                                    player.is_bomb_in_use(),
+                                    enemy_framerate_mul,
+                                    child,
+                                );
+                            }
+                            false
                         }
-                        let pending = std::mem::take(&mut out.new_enemies);
-                        for child in pending {
-                            Self::spawn_enemy_now(
-                                enemies,
-                                Some(ecl_ref),
-                                enm_anm.as_str(),
-                                mgr,
-                                rng,
-                                ecl_globals,
-                                state,
-                                player.x,
-                                player.y,
-                                player.z,
-                                &mut out,
-                                &mut boss_views,
-                                player.is_bomb_in_use(),
-                                enemy_framerate_mul,
-                                child,
+                    } else {
+                        true
+                    };
+                    if done {
+                        break;
+                    }
+                    resume = true;
+                }
+                // `EnemyManager::OnUpdate` spawns bullets directly into
+                // `g_BulletManager.bullets`; flush pending bullets now so EX
+                // instructions and later enemy slots in this frame see them.
+                if !out.new_bullets.is_empty() {
+                    let budget = MAX_BULLETS.saturating_sub(self.bullets.len());
+                    if out.new_bullets.len() > budget {
+                        out.new_bullets.truncate(budget);
+                    }
+                    if self.screen_clear_time != 0 {
+                        for b in &mut out.new_bullets {
+                            if b.more_flags & 0x1000 == 0 {
+                                enter_bullet_despawn(b, mgr);
+                            }
+                        }
+                    }
+                    self.insert_spawned_bullets(std::mem::take(&mut out.new_bullets));
+                }
+                if !out.new_items.is_empty() {
+                    self.insert_items(std::mem::take(&mut out.new_items));
+                }
+                // `currentContext.func` (`ECL_SET_EX_INS`) and one-shot
+                // `ECL_RUN_EX_INS` execute inside RunEncl before Enemy::Move
+                // and collisions, not after the whole enemy loop.
+                if !out.ex_requests.is_empty() {
+                    let requests = std::mem::take(&mut out.ex_requests);
+                    self.enemies = std::mem::take(&mut enemies);
+                    for (uid, index, args) in requests {
+                        if std::env::var_os("TH07_TRACE_EX").is_some() && state.stage == 2 {
+                            eprintln!(
+                                "  [ex-f] sf={} idx={} args={:?}",
+                                state.stage_frame, index, args
                             );
                         }
-                        resume = true;
+                        self.apply_ex_ins(
+                            uid,
+                            index,
+                            &args,
+                            state.difficulty,
+                            player.x,
+                            player.y,
+                            mgr,
+                        );
                     }
+                    enemies = std::mem::take(&mut self.enemies);
                 }
                 // `Enemy::HandleLifeCallback` / `HandleTimerCallback`
                 // (`enemy.cpp:402-421, 484-504`): wipe non-boss minions
@@ -5800,7 +5924,7 @@ impl CombatWorld {
                     // `ClearEnemiesForBonus` immediately so subsequent enemy
                     // slots in this same frame run their `deathSub` right away.
                     info.enemy_bonus = Self::clear_non_boss_enemies_for_bonus(
-                        enemies,
+                        &mut enemies,
                         &mut out.new_items,
                         &mut self.pending_popups,
                         8000,
@@ -5811,12 +5935,15 @@ impl CombatWorld {
                 if out.remove_non_boss_enemies {
                     out.remove_non_boss_enemies = false;
                     Self::clear_non_boss_enemies_for_bonus(
-                        enemies,
+                        &mut enemies,
                         &mut out.new_items,
                         &mut self.pending_popups,
                         8000,
                         0,
                     );
+                }
+                if !out.new_items.is_empty() {
+                    self.insert_items(std::mem::take(&mut out.new_items));
                 }
                 'enemy_body: {
                 let e = &mut enemies[enemy_idx];
@@ -5907,9 +6034,9 @@ impl CombatWorld {
                             _ => e.turn_right,
                         };
                         if script_id >= 0 {
-                            e.vm.start_script(enm_anm, script_id as u32);
+                            e.vm.start_script(&self.enm_anm, script_id as u32);
                             if let Some(mgr) = mgr {
-                                e.vm.tick_with_rng(mgr, rng);
+                                e.vm.tick_with_rng(mgr, &mut self.rng);
                             }
                         }
                         e.sprite_direction = dir;
@@ -5975,11 +6102,11 @@ impl CombatWorld {
                 // `enemy.cpp:711-720`: step primary and sub-ANM VMs after OOB
                 // despawn check so despawned enemies do not consume `g_Rng`.
                 if let Some(mgr) = mgr {
-                    e.vm.tick_with_rng(mgr, rng);
+                    e.vm.tick_with_rng(mgr, &mut self.rng);
                     for slot in &mut e.sub_vms {
                         if let Some(vm) = slot {
                             vm.pos = [e.x, e.y, 0.3];
-                            vm.tick_with_rng(mgr, rng);
+                            vm.tick_with_rng(mgr, &mut self.rng);
                             if vm.finished {
                                 *slot = None;
                             }
@@ -5997,9 +6124,9 @@ impl CombatWorld {
                         let loss = Self::enemy_contact_collision(
                             player,
                             state,
-                            rng,
+                            &mut self.rng,
                             mgr,
-                            ecl_globals,
+                            &self.ecl_globals,
                             e.grazeable,
                             e.shootable,
                             e.is_boss,
@@ -6028,9 +6155,9 @@ impl CombatWorld {
                                 let loss = Self::enemy_contact_collision(
                                     player,
                                     state,
-                                    rng,
+                                    &mut self.rng,
                                     mgr,
-                                    ecl_globals,
+                                    &self.ecl_globals,
                                     e.grazeable,
                                     e.shootable,
                                     e.is_boss,
@@ -6055,7 +6182,7 @@ impl CombatWorld {
                             [e.x, e.y],
                             [e.hitbox[0], e.hitbox[1]],
                             bomb_in_use,
-                            rng,
+                            &mut self.rng,
                             Some(&shot_ctx),
                             mgr,
                             &mut collision_out,
@@ -6065,7 +6192,7 @@ impl CombatWorld {
                                 [e.x, e.y],
                                 [e.graze_box[0], e.graze_box[1]],
                                 bomb_in_use,
-                                rng,
+                                &mut self.rng,
                                 Some(&shot_ctx),
                                 mgr,
                                 &mut collision_out,
@@ -6108,7 +6235,7 @@ impl CombatWorld {
                             if damage >= 70 {
                                 damage = 70;
                             }
-                            state.add_score((damage / 5 * 10) as u64);
+                            state.add_score_tag((damage / 5 * 10) as u64, "damage");
                             if e.takes_damage {
                                 if spellcard_active {
                                     if collision_out == 0 {
@@ -6213,7 +6340,7 @@ impl CombatWorld {
                                         pos,
                                         1,
                                         0xffff_ffff,
-                                        rng,
+                                        &mut self.rng,
                                         &death_ctx,
                                         mgr,
                                     );
@@ -6221,14 +6348,14 @@ impl CombatWorld {
                             }
                         }
                         1 => {
-                            state.add_score(e.score_value);
+                            state.add_score_tag(e.score_value, "kill");
                             e.shootable = false;
                             if e.is_boss {
                                 Self::reset_enemy_effects(e);
                             }
                         }
                         0 => {
-                            state.add_score(e.score_value);
+                            state.add_score_tag(e.score_value, "kill");
                             e.active = false;
                             if e.is_boss {
                                 Self::reset_enemy_effects(e);
@@ -6250,7 +6377,7 @@ impl CombatWorld {
                                     pos,
                                     3,
                                     0xffff_ffff,
-                                    rng,
+                                    &mut self.rng,
                                     &death_ctx,
                                     mgr,
                                 );
@@ -6261,24 +6388,24 @@ impl CombatWorld {
                                 e.y,
                                 drop_state,
                                 state.power,
-                                rng,
+                                &mut self.rng,
                             );
-                            items.push(item);
+                            self.insert_item(item);
                         } else if e.item_drop == -1 {
-                            if i32::from(*random_item_spawn_idx) % 3 == 0 {
+                            if i32::from(self.random_item_spawn_idx) % 3 == 0 {
                                 if let Ok(mut fx) = crate::effect::global_effects().lock() {
                                     fx.spawn_effect(
                                         e.death_anm[1] + 4,
                                         pos,
                                         6,
                                         0xffff_ffff,
-                                        rng,
+                                        &mut self.rng,
                                         &death_ctx,
                                         mgr,
                                     );
                                 }
                                 let table_len = crate::item::ITEM_DROP_TABLE.len();
-                                let idx = usize::from(*random_item_table_idx) % table_len;
+                                let idx = usize::from(self.random_item_table_idx) % table_len;
                                 let kind = ItemKind::from_id(i32::from(
                                     crate::item::ITEM_DROP_TABLE[idx],
                                 ));
@@ -6288,12 +6415,12 @@ impl CombatWorld {
                                     e.y,
                                     drop_state,
                                     state.power,
-                                    rng,
+                                    &mut self.rng,
                                 );
-                                items.push(item);
-                                *random_item_table_idx = ((idx + 1) % table_len) as u16;
+                                self.insert_item(item);
+                                self.random_item_table_idx = ((idx + 1) % table_len) as u16;
                             }
-                            *random_item_spawn_idx = random_item_spawn_idx.wrapping_add(1);
+                            self.random_item_spawn_idx = self.random_item_spawn_idx.wrapping_add(1);
                         }
                         if e.is_boss && !spellcard_active {
                             boss_death_clear = true;
@@ -6308,7 +6435,7 @@ impl CombatWorld {
                             pos,
                             1,
                             0xffff_ffff,
-                            rng,
+                            &mut self.rng,
                             &death_ctx,
                             mgr,
                         );
@@ -6317,7 +6444,7 @@ impl CombatWorld {
                             pos,
                             4,
                             0xffff_ffff,
-                            rng,
+                            &mut self.rng,
                             &death_ctx,
                             mgr,
                         );
@@ -6356,6 +6483,7 @@ impl CombatWorld {
                 }
                 enemy_idx += 1;
             }
+            self.enemies = enemies;
         }
 
         if out.border_activate {
@@ -6368,6 +6496,12 @@ impl CombatWorld {
             let requests = std::mem::take(&mut out.ex_requests);
             let difficulty = state.difficulty;
             for (uid, index, args) in requests {
+                if std::env::var_os("TH07_TRACE_EX").is_some() && state.stage == 2 {
+                    eprintln!(
+                        "  [ex-f] sf={} idx={} args={:?}",
+                        state.stage_frame, index, args
+                    );
+                }
                 self.apply_ex_ins(uid, index, &args, difficulty, player.x, player.y, mgr);
             }
         }
@@ -6386,9 +6520,26 @@ impl CombatWorld {
         self.update_screen_effects(state.stage_frame);
 
         if let Some(begin) = out.spellcard_begin.take() {
+            if std::env::var_os("TH07_TRACE_SPELLS").is_some() && state.stage == 2 {
+                eprintln!(
+                    "  [spell-begin] sf={} idx={} name={:?}",
+                    state.stage_frame, begin.0, begin.2
+                );
+            }
             self.pending_spellcard_begin = Some(begin);
         }
         if let Some(info) = out.spellcard_end.take() {
+            if std::env::var_os("TH07_TRACE_SPELLS").is_some() && state.stage == 2 {
+                eprintln!(
+                    "  [spell-end] sf={} idx={} failed={} capturing={} cap={} graze={}",
+                    state.stage_frame,
+                    info.spellcard_idx,
+                    info.failed,
+                    info.capturing,
+                    info.capture_score,
+                    info.graze_bonus_score
+                );
+            }
             // `EclManager::EndSpellcard` (`EclManager.cpp:760-846`).
             self.pending_end_spellcard_banner = true;
             if !info.failed {
@@ -6399,13 +6550,13 @@ impl CombatWorld {
                     self.remove_all_enemies(8000, 0)
                 };
                 if bonus_score != 0 {
-                    state.add_score(bonus_score as u64);
+                    state.add_score_tag(bonus_score as u64, "clear_bonus");
                     self.pending_gui_bonus_score = Some(bonus_score);
                 }
                 if info.capturing {
                     let capture_bonus = info.capture_score + info.graze_bonus_score;
                     self.pending_gui_spellcard_bonus = Some(capture_bonus);
-                    state.add_score(capture_bonus.max(0) as u64);
+                    state.add_score_tag(capture_bonus.max(0) as u64, "spell");
                     state.spell_cards_captured += 1;
                     self.pending_spellcard_capture =
                         Some((info.spellcard_idx, capture_bonus.max(0)));
@@ -6438,7 +6589,7 @@ impl CombatWorld {
                 }
             });
             for (x, y) in cleared {
-                self.items.push(Self::make_auto_item(ItemKind::PointBullet, x, y));
+                self.insert_item(Self::make_auto_item(ItemKind::PointBullet, x, y));
             }
         }
         if let Some(present) = out.boss_present.take() {
@@ -6480,14 +6631,14 @@ impl CombatWorld {
                 }
             }
         }
-        self.bullets.extend(out.new_bullets);
+        self.insert_spawned_bullets(std::mem::take(&mut out.new_bullets));
         apply_laser_ops(
             &mut self.lasers,
             out.laser_ops,
             player,
             self.screen_clear_time,
         );
-        self.items.extend(out.new_items);
+        self.insert_items(std::mem::take(&mut out.new_items));
 
         if boss_removed {
             self.boss_spawned = false;
@@ -6498,7 +6649,7 @@ impl CombatWorld {
             let mut bonus_score = self.despawn_bullets(8000, true);
             bonus_score = self.remove_all_enemies(8000, bonus_score);
             if bonus_score != 0 {
-                state.add_score(bonus_score as u64);
+                state.add_score_tag(bonus_score as u64, "boss_clear");
                 self.pending_gui_bonus_score = Some(bonus_score);
             }
         }
@@ -6627,6 +6778,29 @@ impl CombatWorld {
                 [item.x, item.y],
                 [item_collect_radius, item_collect_radius],
             ) == 1;
+            if std::env::var_os("TH07_TRACE_ITEMS").is_some()
+                && state.stage == 2
+                && (8935..=8955).contains(&state.stage_frame)
+                && (item.x - player.x).abs() < 40.0
+                && (item.y - player.y).abs() < 40.0
+            {
+                eprintln!(
+                    "  [item] f={} t={} kind={:?} st={:?} pos=({:.4},{:.4}) v=({:.4},{:.4}) p=({:.4},{:.4}) col={} r={} collided={}",
+                    state.stage_frame,
+                    item.timer,
+                    item.kind,
+                    item.state,
+                    item.x,
+                    item.y,
+                    item.vx,
+                    item.vy,
+                    player.x,
+                    player.y,
+                    item_collect_radius,
+                    item_collect_radius,
+                    collided
+                );
+            }
             if collided {
                 state.replay_event_flags |= crate::replay::replay_event::ITEM_COLLECTED;
                 let item_below_poc = item.y < poc_y;
@@ -6642,7 +6816,7 @@ impl CombatWorld {
                             let score = crate::item::full_power_bonus(
                                 state.power_item_count_for_score as usize,
                             );
-                            state.add_score(score as u64);
+                            state.add_score_tag(score as u64, "power_full");
                             let color = if score >= 12_800 {
                                 0xffff_ff00
                             } else {
@@ -6666,7 +6840,7 @@ impl CombatWorld {
                                 let fx_ctx = Self::effect_ctx(player.x, player.y, state);
                                 despawn_pool_items(&mut pool, idx, &mut self.rng, &fx_ctx, mgr);
                             }
-                            state.add_score(10);
+                            state.add_score_tag(10, "power_small");
                             if crate::item::power_tier(state.power) != prev_tier {
                                 self.push_popup1(item.x, item.y, -1, 0xffff_c0a0);
                                 if let Ok(snd) = global_sound().lock() {
@@ -6694,6 +6868,9 @@ impl CombatWorld {
                             state.cherry,
                             0,
                         );
+                        if std::env::var_os("TH07_TRACE_SCORE").is_some() {
+                            eprintln!("SCORE\tpoint\t{}\tgraze={}\tcherry={}", pts, state.graze, state.cherry);
+                        }
                         let color = if item_below_poc || item.auto_collect {
                             0xffff_ff00
                         } else {
@@ -6730,7 +6907,7 @@ impl CombatWorld {
                                 let fx_ctx = Self::effect_ctx(player.x, player.y, state);
                                 despawn_pool_items(&mut pool, idx, &mut self.rng, &fx_ctx, mgr);
                             }
-                            state.add_score(10);
+                            state.add_score_tag(10, "power_big");
                             if crate::item::power_tier(state.power) != prev_tier {
                                 self.push_popup1(item.x, item.y, -1, 0xffff_c0a0);
                                 if let Ok(snd) = global_sound().lock() {
@@ -6772,7 +6949,7 @@ impl CombatWorld {
                         state.power = 128;
                         // `item.cpp:416`.
                         GameState::reroll_checksum_keys_rng(&mut self.rng);
-                        state.add_score(1_000);
+                        state.add_score_tag(1_000, "full_power");
                         self.push_popup1(item.x, item.y, 1_000, 0xffff_ffff);
                     }
                     ItemKind::PointBullet => {
@@ -6782,7 +6959,7 @@ impl CombatWorld {
                             ((state.graze / 40) * 10 + 300).max(10)
                         };
                         self.push_popup2(item.x, item.y, score, 0xffff_ffff);
-                        state.add_score(score as u64);
+                        state.add_score_tag(score as u64, "point_bullet");
                         if !bomb_in_use {
                             if state.add_cherry_plus(20) {
                                 border_activated = true;
@@ -6815,7 +6992,7 @@ impl CombatWorld {
                                 0xffff_ffff
                             };
                             self.push_popup1(item.x, item.y, pts, color);
-                            state.add_score(pts as u64);
+                            state.add_score_tag(pts as u64, "cherry");
                         }
                         let bonus = 1_000 + state.spell_cards_captured * 100;
                         if !at_max {
@@ -6831,7 +7008,7 @@ impl CombatWorld {
                         if at_max {
                             self.push_popup1(item.x, item.y, score, 0xffff_ffff);
                         }
-                        state.add_score(score as u64);
+                        state.add_score_tag(score as u64, "star");
                         if !at_max {
                             self.push_popup1(item.x, item.y, 100, 0xffff_4040);
                         }
@@ -6878,6 +7055,7 @@ impl CombatWorld {
             let Self {
                 bullets,
                 items,
+                item_cursor,
                 rng,
                 ecl_globals,
                 ..
@@ -7030,6 +7208,9 @@ impl CombatWorld {
                     let res = player.check_graze([b.x, b.y], bullet_size);
                     if res == 1 {
                         b.grazed = true;
+                        if std::env::var_os("TH07_TRACE_GRAZE").is_some() {
+                            eprintln!("[graze-bullet S{} sf={}]", state.stage, state.stage_frame);
+                        }
                         Self::score_graze(player, state, mgr, ecl_globals, [b.x, b.y], rng);
                     } else if res == 2 {
                         if b.more_flags & 0x1000 == 0 {
@@ -7077,7 +7258,11 @@ impl CombatWorld {
                 if remove {
                     if spawn_item {
                         let kind = ItemKind::from_id(player.item_type);
-                        items.push(Self::make_auto_item(kind, b.x, b.y));
+                        alloc_item_slot(
+                            items,
+                            item_cursor,
+                            Self::make_auto_item(kind, b.x, b.y),
+                        );
                     }
                     enter_bullet_despawn(b, mgr);
                 }
@@ -8296,12 +8481,11 @@ mod tests {
         let mut state = GameState::default();
         world.update(&mut player, &mut state, false, false);
 
-        let boss_x = world.enemies[1].x;
-        let boss_y = world.enemies[1].y;
-        let boss_z = world.enemies[1].z;
-        assert!((world.enemies[0].x - boss_x).abs() < 1e-3, "copies boss x");
-        assert!((world.enemies[0].y - boss_y).abs() < 1e-3, "copies boss y");
-        assert!((world.enemies[0].z - boss_z).abs() < 1e-3, "copies boss z");
+        // Enemy slots run in order: slot 0's EX 0 copies the boss position
+        // before slot 1 moves this frame, matching EnemyManager::OnUpdate.
+        assert!((world.enemies[0].x - (PLAYFIELD_X + 250.0)).abs() < 1e-3, "copies boss x");
+        assert!((world.enemies[0].y - (PLAYFIELD_Y + 40.0)).abs() < 1e-3, "copies boss y");
+        assert!((world.enemies[0].z - 123.5).abs() < 1e-3, "copies boss z");
         assert_eq!(world.enemies[0].vx, 1.5);
         assert_eq!(world.enemies[0].vy, -0.5);
         assert_eq!(world.enemies[0].vz, 0.25);
@@ -8482,8 +8666,8 @@ mod tests {
         let mut state = GameState::default();
         world.update(&mut player, &mut state, false, false);
         assert!(
-            (world.enemies[0].x - (PLAYFIELD_X + 10.0)).abs() < 1e-3,
-            "the persistent call starts the frame after registration"
+            (world.enemies[0].x - (PLAYFIELD_X + 250.0)).abs() < 1e-3,
+            "the persistent call runs on the registration frame"
         );
 
         world.enemies[1].x = PLAYFIELD_X + 120.0;
@@ -8543,6 +8727,7 @@ mod tests {
             despawn_vm: None,
             state2: 0,
             out_of_bounds_time: 0,
+            slot: 0,
         });
 
         let mut player = Player::new(ShotType::ReimuA);
@@ -11099,6 +11284,7 @@ mod tests {
             despawn_vm: None,
             state2: 0,
             out_of_bounds_time: 0,
+            slot: 0,
         }
     }
 

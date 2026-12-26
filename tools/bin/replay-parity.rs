@@ -100,6 +100,9 @@ fn run_single_replay(plan: &ReplayPlan) -> Result<Vec<ObservedStage>, String> {
     sup.config.frameskip_config = 0;
     sup.config.slow_mode = 0;
     sup.start_replay_bytes(&plan.raw_bytes)?;
+    if std::env::var_os("TH07_TRACE_ITEMS").is_some() {
+        eprintln!("  [sht] {:?}", sup.player.sht_header);
+    }
 
     let trace_stage: Option<i32> = env::var("TH07_TRACE_STAGE")
         .ok()
@@ -159,6 +162,10 @@ fn run_single_replay(plan: &ReplayPlan) -> Result<Vec<ObservedStage>, String> {
     let mut last_power = sup.game.power;
     let mut last_graze = sup.game.graze;
     let mut last_cherry = sup.game.cherry;
+    let mut last_spellcards = sup.game.spell_cards_captured;
+    let mut last_point_items = sup.game.point_items;
+    let mut last_extends = sup.game.extends_from_points;
+    let mut last_cherry_max = sup.game.cherry_max;
     let mut finished_naturally = false;
     let dump_ecl_spec: Option<(i32, usize)> = std::env::var("TH07_DUMP_ECL_SUB")
         .ok()
@@ -219,6 +226,20 @@ fn run_single_replay(plan: &ReplayPlan) -> Result<Vec<ObservedStage>, String> {
                 let (rng_seed, rng_count) = th07::core::global::with_rng(|r| {
                     (r.get_seed(), r.get_generated())
                 });
+                if trace_events {
+                    eprintln!(
+                        "  [stage-end S{active_stage}] spellcards={} point_items={} extends={} cherry_max={} bombs={} lives={} power={} graze={} score={}",
+                        last_spellcards,
+                        last_point_items,
+                        last_extends,
+                        last_cherry_max,
+                        last_bombs,
+                        last_lives,
+                        last_power,
+                        last_graze,
+                        last_score
+                    );
+                }
                 observed.push(ObservedStage {
                     stage_num: active_stage,
                     end_score: last_score,
@@ -354,7 +375,7 @@ fn run_single_replay(plan: &ReplayPlan) -> Result<Vec<ObservedStage>, String> {
                     );
                 }
             }
-            if trace_events && event_diffs_printed < 30 {
+            if trace_events && event_diffs_printed < 100000 {
                 let stage_idx = observed.len();
                 if let Some(exp_stage) = plan.stages.get(stage_idx) {
                     let f = (stage_frames as usize).saturating_sub(1);
@@ -403,6 +424,10 @@ fn run_single_replay(plan: &ReplayPlan) -> Result<Vec<ObservedStage>, String> {
             last_power = sup.game.power;
             last_graze = sup.game.graze;
             last_cherry = sup.game.cherry;
+            last_spellcards = sup.game.spell_cards_captured;
+            last_point_items = sup.game.point_items;
+            last_extends = sup.game.extends_from_points;
+            last_cherry_max = sup.game.cherry_max;
         } else {
             let (rng_seed, rng_count) =
                 th07::core::global::with_rng(|r| (r.get_seed(), r.get_generated()));
