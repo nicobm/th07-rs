@@ -1974,7 +1974,7 @@ impl CombatWorld {
         if let Some(ecl) = ecl {
             let mut resume = false;
             loop {
-                Self::run_enemy_ecl_from(
+                let paused = Self::run_enemy_ecl_from(
                     &mut enemies[idx],
                     ecl,
                     enm_anm,
@@ -1991,28 +1991,30 @@ impl CombatWorld {
                     resume,
                 );
                 Self::apply_boss_run_interrupts(enemies, out);
-                if out.new_enemies.is_empty() {
-                    break;
+                if !out.new_enemies.is_empty() {
+                    let pending = std::mem::take(&mut out.new_enemies);
+                    for child in pending {
+                        Self::spawn_enemy_now(
+                            enemies,
+                            Some(ecl),
+                            enm_anm,
+                            mgr,
+                            rng,
+                            ecl_globals,
+                            state,
+                            player_x,
+                            player_y,
+                            player_z,
+                            out,
+                            boss_views,
+                            bomb_in_use,
+                            framerate_mul,
+                            child,
+                        );
+                    }
                 }
-                let pending = std::mem::take(&mut out.new_enemies);
-                for child in pending {
-                    Self::spawn_enemy_now(
-                        enemies,
-                        Some(ecl),
-                        enm_anm,
-                        mgr,
-                        rng,
-                        ecl_globals,
-                        state,
-                        player_x,
-                        player_y,
-                        player_z,
-                        out,
-                        boss_views,
-                        bomb_in_use,
-                        framerate_mul,
-                        child,
-                    );
+                if !paused {
+                    break;
                 }
                 resume = true;
             }
@@ -3949,7 +3951,7 @@ impl CombatWorld {
         framerate_mul: f32,
         player_z: f32,
     ) {
-        Self::run_enemy_ecl_from(
+        let _ = Self::run_enemy_ecl_from(
             e,
             ecl,
             enm_anm,
@@ -3986,7 +3988,7 @@ impl CombatWorld {
         framerate_mul: f32,
         player_z: f32,
         resume: bool,
-    ) {
+    ) -> bool {
         if !resume {
         // Exact port of `EclManager.cpp:905-908` & `1682-1695`: dispatch any
         // pending interrupt armed by timeline opcode 10 or
@@ -4201,7 +4203,7 @@ impl CombatWorld {
             match ins.id {
                 1 => {
                     e.active = false;
-                    return;
+                    return false;
                 }
                 2 => {
                     // ECL_JUMP: arg0 = new_time, arg1 = relative byte offset
@@ -4778,8 +4780,8 @@ impl CombatWorld {
                     // `EclManager.cpp:1382-1388`: low/high i16 halves are
                     // resolved independently from paramMask bits 0 and 1.
                     if e.hp <= 0 {
-            return;
-        }
+                        return false;
+                    }
         let word0 = ins.arg_i32(0);
                     let sprite_raw = (word0 & 0xffff) as i16 as i32;
                     let offset_raw = (word0 >> 16) as u16 as i16 as i32;
@@ -5062,7 +5064,7 @@ impl CombatWorld {
                         // instruction. Pause here; the caller spawns the
                         // child and resumes this context at `pc`.
                         e.pc += 1;
-                        return;
+                        return true;
                     }
                 }
                 94 => out.remove_non_boss_enemies = true,
@@ -5142,9 +5144,12 @@ impl CombatWorld {
                     e.rotate_sprite = (ins.arg_i32(0) & 0xff) != 0;
                 }
                 121 => {
-                    // ECL_RUN_EX_INS: one-shot EX instruction.
+                    // ECL_RUN_EX_INS: one-shot EX instruction executes inline
+                    // before subsequent same-frame ECL instructions (`enemyscript.cpp`).
                     let index = resolve_i(e, 0, rng).clamp(0, 23) as u8;
                     out.ex_requests.push((e.uid, index, Self::ex_args(ins)));
+                    e.pc += 1;
+                    return true;
                 }
                 122 => {
                     // ECL_SET_EX_INS: register (or clear) the per-frame EX call.
@@ -5681,6 +5686,7 @@ impl CombatWorld {
                 e.invisible_on_bomb = false;
             }
         }
+        false
     }
 
     /// Advances enemies, bullets, lasers, items, collisions, and Supernatural Border.
@@ -5749,6 +5755,15 @@ impl CombatWorld {
             player.is_bomb_in_use(),
             enemy_framerate_mul,
         );
+        if let Some(msg_id) = self.pending_msg {
+            // `GuiImpl::MsgRead`: timeline opcode 8 runs inside
+            // `EnemyManager::OnUpdate` before `ItemManager::UpdateItems`, so
+            // bullets converted to auto-collecting items tick on this frame.
+            self.clear_for_msg(state);
+            if msg_id % 10 == 0 && state.stage >= 6 {
+                self.bullet_item_type = crate::gamemanager::ItemKind::Star;
+            }
+        }
 
         let spellcard_active = self.spellcard_active();
         let spellcard_used_bomb = self
@@ -5792,8 +5807,8 @@ impl CombatWorld {
                 }
                 let mut resume = false;
                 loop {
-                    let done = if let Some(ecl_ref) = self.ecl.as_ref() {
-                        Self::run_enemy_ecl_from(
+                    let paused = if let Some(ecl_ref) = self.ecl.as_ref() {
+                        let p = Self::run_enemy_ecl_from(
                             &mut enemies[enemy_idx],
                             ecl_ref,
                             self.enm_anm.as_str(),
@@ -5810,9 +5825,7 @@ impl CombatWorld {
                             resume,
                         );
                         Self::apply_boss_run_interrupts(&mut enemies, &mut out);
-                        if out.new_enemies.is_empty() {
-                            true
-                        } else {
+                        if !out.new_enemies.is_empty() {
                             let pending = std::mem::take(&mut out.new_enemies);
                             for child in pending {
                                 Self::spawn_enemy_now(
@@ -5833,60 +5846,57 @@ impl CombatWorld {
                                     child,
                                 );
                             }
-                            false
                         }
+                        p
                     } else {
-                        true
+                        false
                     };
-                    if done {
+                    // `EnemyManager::OnUpdate` spawns bullets/items directly
+                    // into the fixed pools; flush before applying any inline
+                    // one-shot EX (opcode 121) or persistent EX (opcode 122).
+                    if !out.new_bullets.is_empty() {
+                        let budget = MAX_BULLETS.saturating_sub(self.bullets.len());
+                        if out.new_bullets.len() > budget {
+                            out.new_bullets.truncate(budget);
+                        }
+                        if self.screen_clear_time != 0 {
+                            for b in &mut out.new_bullets {
+                                if b.more_flags & 0x1000 == 0 {
+                                    enter_bullet_despawn(b, mgr);
+                                }
+                            }
+                        }
+                        self.insert_spawned_bullets(std::mem::take(&mut out.new_bullets));
+                    }
+                    if !out.new_items.is_empty() {
+                        self.insert_items(std::mem::take(&mut out.new_items));
+                    }
+                    if !out.ex_requests.is_empty() {
+                        let requests = std::mem::take(&mut out.ex_requests);
+                        self.enemies = std::mem::take(&mut enemies);
+                        for (uid, index, args) in requests {
+                            if std::env::var_os("TH07_TRACE_EX").is_some() && state.stage == 2 {
+                                eprintln!(
+                                    "  [ex-f] sf={} idx={} args={:?}",
+                                    state.stage_frame, index, args
+                                );
+                            }
+                            self.apply_ex_ins(
+                                uid,
+                                index,
+                                &args,
+                                state.difficulty,
+                                player.x,
+                                player.y,
+                                mgr,
+                            );
+                        }
+                        enemies = std::mem::take(&mut self.enemies);
+                    }
+                    if !paused {
                         break;
                     }
                     resume = true;
-                }
-                // `EnemyManager::OnUpdate` spawns bullets directly into
-                // `g_BulletManager.bullets`; flush pending bullets now so EX
-                // instructions and later enemy slots in this frame see them.
-                if !out.new_bullets.is_empty() {
-                    let budget = MAX_BULLETS.saturating_sub(self.bullets.len());
-                    if out.new_bullets.len() > budget {
-                        out.new_bullets.truncate(budget);
-                    }
-                    if self.screen_clear_time != 0 {
-                        for b in &mut out.new_bullets {
-                            if b.more_flags & 0x1000 == 0 {
-                                enter_bullet_despawn(b, mgr);
-                            }
-                        }
-                    }
-                    self.insert_spawned_bullets(std::mem::take(&mut out.new_bullets));
-                }
-                if !out.new_items.is_empty() {
-                    self.insert_items(std::mem::take(&mut out.new_items));
-                }
-                // `currentContext.func` (`ECL_SET_EX_INS`) and one-shot
-                // `ECL_RUN_EX_INS` execute inside RunEncl before Enemy::Move
-                // and collisions, not after the whole enemy loop.
-                if !out.ex_requests.is_empty() {
-                    let requests = std::mem::take(&mut out.ex_requests);
-                    self.enemies = std::mem::take(&mut enemies);
-                    for (uid, index, args) in requests {
-                        if std::env::var_os("TH07_TRACE_EX").is_some() && state.stage == 2 {
-                            eprintln!(
-                                "  [ex-f] sf={} idx={} args={:?}",
-                                state.stage_frame, index, args
-                            );
-                        }
-                        self.apply_ex_ins(
-                            uid,
-                            index,
-                            &args,
-                            state.difficulty,
-                            player.x,
-                            player.y,
-                            mgr,
-                        );
-                    }
-                    enemies = std::mem::take(&mut self.enemies);
                 }
                 // `Enemy::HandleLifeCallback` / `HandleTimerCallback`
                 // (`enemy.cpp:402-421, 484-504`): wipe non-boss minions
@@ -5916,21 +5926,49 @@ impl CombatWorld {
                         }
                     }
                 }
-                if let Some(info) = out.spellcard_end.as_mut()
-                    && !info.failed
-                    && !info.enemies_cleared
-                {
-                    // `EndSpellCard` (`enemyscript.cpp:763`) calls
-                    // `ClearEnemiesForBonus` immediately so subsequent enemy
-                    // slots in this same frame run their `deathSub` right away.
-                    info.enemy_bonus = Self::clear_non_boss_enemies_for_bonus(
-                        &mut enemies,
-                        &mut out.new_items,
-                        &mut self.pending_popups,
-                        8000,
-                        0,
-                    );
-                    info.enemies_cleared = true;
+                if let Some(info) = out.spellcard_end.take() {
+                    if std::env::var_os("TH07_TRACE_SPELLS").is_some() && state.stage == 2 {
+                        eprintln!(
+                            "  [spell-end] sf={} idx={} failed={} capturing={} cap={} graze={}",
+                            state.stage_frame,
+                            info.spellcard_idx,
+                            info.failed,
+                            info.capturing,
+                            info.capture_score,
+                            info.graze_bonus_score
+                        );
+                    }
+                    // `EndSpellCard` (`enemyscript.cpp:760-775`): clear bullets
+                    // into the item pool FIRST, then clear non-boss enemies for
+                    // bonus so item pool order and same-frame minion `deathSub`
+                    // execution match C++.
+                    self.pending_end_spellcard_banner = true;
+                    if !info.failed {
+                        let mut bonus_score = self.despawn_bullets(8000, true);
+                        bonus_score += Self::clear_non_boss_enemies_for_bonus(
+                            &mut enemies,
+                            &mut out.new_items,
+                            &mut self.pending_popups,
+                            8000,
+                            0,
+                        );
+                        if !out.new_items.is_empty() {
+                            self.insert_items(std::mem::take(&mut out.new_items));
+                        }
+                        if bonus_score != 0 {
+                            state.add_score_tag(bonus_score as u64, "clear_bonus");
+                            self.pending_gui_bonus_score = Some(bonus_score);
+                        }
+                        if info.capturing {
+                            let capture_bonus = info.capture_score + info.graze_bonus_score;
+                            self.pending_gui_spellcard_bonus = Some(capture_bonus);
+                            state.add_score_tag(capture_bonus.max(0) as u64, "spell");
+                            state.spell_cards_captured += 1;
+                            self.pending_spellcard_capture =
+                                Some((info.spellcard_idx, capture_bonus.max(0)));
+                        }
+                    }
+                    let _ = info.name;
                 }
                 if out.remove_non_boss_enemies {
                     out.remove_non_boss_enemies = false;
@@ -6488,7 +6526,7 @@ impl CombatWorld {
 
         if out.border_activate {
             out.border_activate = false;
-            player.try_activate_border_with_mgr(state, msg_wait, mgr);
+            player.try_activate_border_with_rng(state, msg_wait, mgr, &mut self.rng);
         }
         self.spellcard_seconds_remaining = out.spellcard_seconds_remaining;
 
@@ -6654,7 +6692,7 @@ impl CombatWorld {
             }
         }
         if border_activation_requested {
-            player.try_activate_border_with_mgr(state, msg_wait, mgr);
+            player.try_activate_border_with_rng(state, msg_wait, mgr, &mut self.rng);
         }
 
         self.apply_player_events(player, state, mgr);
@@ -6964,7 +7002,7 @@ impl CombatWorld {
                             if state.add_cherry_plus(20) {
                                 border_activated = true;
                             }
-                        } else if idx.is_multiple_of(2) {
+                        } else if item.slot.is_multiple_of(2) {
                             if state.add_cherry_plus(10) {
                                 border_activated = true;
                             }
@@ -7042,7 +7080,7 @@ impl CombatWorld {
                 snd.play_sfx(sfx::ITEM_GET);
             }
         if border_activated {
-            player.try_activate_border_with_mgr(state, msg_wait, mgr);
+            player.try_activate_border_with_rng(state, msg_wait, mgr, &mut self.rng);
         }
         if remove_all_bullets_now {
             self.cancel_all_bullets(state);
@@ -13015,6 +13053,96 @@ mod tests {
         assert!(
             !world.enemies[1].active,
             "minion must execute its deathSub on the same frame as EndSpellCard"
+        );
+    }
+
+    #[test]
+    fn timeline_msg_clears_bullets_before_item_update_same_frame() {
+        // `GuiImpl::MsgRead` runs inside `EnemyManager::OnUpdate` when timeline
+        // opcode 8 fires, so converted bullets become auto-collecting items and
+        // advance/collect during `ItemManager::UpdateItems` on the same frame.
+        let mut world = CombatWorld::new(1);
+        world.ecl = Some(crate::enemyscript::EclFile {
+            sub_count: 1,
+            timeline_count: 1,
+            subs: vec![vec![]],
+            timelines: vec![vec![crate::enemyscript::EclTimelineInstr {
+                time: 0,
+                arg0: 0,
+                opcode: 8,
+                size: 8,
+                args: Vec::new(),
+            }]],
+        });
+        world.timeline_indices = vec![0];
+        world.timeline_times = vec![0];
+
+        let mut player = Player::new(ShotType::SakuyaB);
+        player.player_state = PlayerState::Alive;
+        player.x = PLAYFIELD_X + 192.0;
+        player.y = PLAYFIELD_Y + 300.0;
+        let mut state = GameState {
+            shot_type: ShotType::SakuyaB,
+            ..GameState::default()
+        };
+
+        // Spawn a bullet right on top of the player so same-frame auto-collect
+        // collects it immediately on the MSG frame.
+        world.insert_spawned_bullets(vec![make_test_bullet(
+            0, 0, player.x, player.y, 0.0, 0.0,
+        )]);
+
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(world.pending_msg, Some(20));
+        assert!(world.bullets.is_empty());
+        assert!(
+            world.items.is_empty(),
+            "bullet cleared by MSG must be collected by ItemManager on the same frame"
+        );
+        assert_ne!(
+            state.replay_event_flags & crate::replay::replay_event::ITEM_COLLECTED,
+            0
+        );
+    }
+
+    #[test]
+    fn bomb_point_bullet_cherry_plus_uses_fixed_pool_slot_parity() {
+        // `item.cpp:440`: during a bomb, `PointBullet` adds +10 `cherry_plus`
+        // only when its fixed pool index `i` (`item.slot`) is even, not its
+        // compacted vector index.
+        let mut world = world_with_subs(vec![]);
+        let mut player = Player::new(ShotType::SakuyaA);
+        player.player_state = PlayerState::Alive;
+        player.bomb_timer = 60; // `is_bomb_in_use() == true`
+        player.x = PLAYFIELD_X + 192.0;
+        player.y = PLAYFIELD_Y + 300.0;
+        let mut state = GameState {
+            cherry_max: 50_000,
+            ..GameState::default()
+        };
+
+        // Place a single PointBullet at odd pool slot 1 (compacted Vec idx 0).
+        let mut odd_item = CombatWorld::make_auto_item(ItemKind::PointBullet, player.x, player.y);
+        odd_item.slot = 1;
+        world.items.push(odd_item);
+
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(state.cherry, 10);
+        assert_eq!(
+            state.cherry_plus, 0,
+            "odd pool slot 1 must not add to cherry_plus during a bomb"
+        );
+
+        // Now place a PointBullet at even pool slot 2 (compacted Vec idx 0).
+        let mut even_item = CombatWorld::make_auto_item(ItemKind::PointBullet, player.x, player.y);
+        even_item.slot = 2;
+        world.items.push(even_item);
+
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(state.cherry, 20);
+        assert_eq!(
+            state.cherry_plus, 10,
+            "even pool slot 2 must add +10 to cherry_plus during a bomb"
         );
     }
 }

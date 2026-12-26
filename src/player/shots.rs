@@ -1190,7 +1190,7 @@ impl Player {
             );
         }
         reroll_rng(rng);
-        self.die();
+        self.die_with_rng(rng);
         1
     }
 
@@ -1290,7 +1290,7 @@ impl Player {
                 return 0;
             }
             reroll_rng(rng);
-            self.die();
+            self.die_with_rng(rng);
             return 1;
         }
         if !can_graze {

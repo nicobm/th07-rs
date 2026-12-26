@@ -368,7 +368,14 @@ impl Player {
     /// `Player::Die` (`player.cpp:1070-1079`): rerolls checksum keys, sets the
     /// DEAD state and leaves the respawn/death animation countdown to `update_death`.
     pub fn die(&mut self) {
-        crate::core::global::with_rng(GameState::reroll_checksum_keys_rng);
+        crate::core::global::with_rng(|rng| self.die_with_rng(rng));
+    }
+
+    /// `Player::Die` using the caller's live `Rng` (e.g. `CombatWorld::rng`) so
+    /// checksum-key draws are not clobbered when `CombatWorld` syncs back to
+    /// the global `Rng`.
+    pub fn die_with_rng(&mut self, rng: &mut crate::unsorted::Rng) {
+        GameState::reroll_checksum_keys_rng(rng);
         self.player_state = PlayerState::Dead;
         self.invuln_timer = 0;
         self.player_vm.color = 0xffff_ffff;
@@ -402,7 +409,12 @@ impl Player {
     ///
     /// `mgr` lets callers already holding the global `AnmManager` lock (the
     /// combat update) spawn the border effect without re-entering the mutex.
-    fn activate_border(&mut self, state: &mut GameState, mgr: Option<&AnmManager>) {
+    fn activate_border_with_rng(
+        &mut self,
+        state: &mut GameState,
+        mgr: Option<&AnmManager>,
+        rng: &mut crate::unsorted::Rng,
+    ) {
         if let Some(slot) = self.border_effect.take()
             && let Ok(mut fx) = crate::effect::global_effects().lock() {
                 fx.clear_effect(slot);
@@ -436,18 +448,16 @@ impl Player {
         };
         let mgr_ref = mgr.or(guard.as_deref());
         let slot = if let Ok(mut fx) = crate::effect::global_effects().lock() {
-            let slot = crate::core::global::with_rng(|rng| {
-                fx.spawn_reserved_effect(
-                    28,
-                    [pos[0], pos[1], 0.0],
-                    4,
-                    0,
-                    0xffff_ffff,
-                    rng,
-                    &ctx,
-                    mgr_ref,
-                )
-            });
+            let slot = fx.spawn_reserved_effect(
+                28,
+                [pos[0], pos[1], 0.0],
+                4,
+                0,
+                0xffff_ffff,
+                rng,
+                &ctx,
+                mgr_ref,
+            );
             if let Some(slot) = slot
                 && let Some(effect) = fx.effect_mut(slot) {
                     let vm = &mut effect.vm;
@@ -520,6 +530,18 @@ impl Player {
         msg_active: bool,
         mgr: Option<&AnmManager>,
     ) {
+        crate::core::global::with_rng(|rng| {
+            self.try_activate_border_with_rng(state, msg_active, mgr, rng);
+        });
+    }
+
+    pub(crate) fn try_activate_border_with_rng(
+        &mut self,
+        state: &mut GameState,
+        msg_active: bool,
+        mgr: Option<&AnmManager>,
+        rng: &mut crate::unsorted::Rng,
+    ) {
         if self.is_bomb_in_use() || msg_active {
             self.border_state = BorderState::Ready;
             return;
@@ -535,7 +557,7 @@ impl Player {
                     self.border_state = BorderState::Ready;
                 }
             }
-            _ => self.activate_border(state, mgr),
+            _ => self.activate_border_with_rng(state, mgr, rng),
         }
     }
 
@@ -1997,8 +2019,9 @@ mod tests {
             st.replay_event_flags & crate::replay::replay_event::PLAYER_HIT,
             crate::replay::replay_event::PLAYER_HIT
         );
-        // RerollRng consumes 5 u32 + 3 f32 draws = 16 u16 generations.
-        assert_eq!(rng.generation_count, before_gen + 16);
+        // `RerollRng` (5 u32 + 3 f32 = 16 u16 draws) + `Player::Die` death
+        // effect (4 u16 draws) = 20 u16 generations on the caller's RNG.
+        assert_eq!(rng.generation_count, before_gen + 20);
 
         // Graze box is grazeHalf(12) + bulletHalf(2) + 20 = 34 from center.
         let mut p = player_with_sht();
@@ -2249,5 +2272,28 @@ mod tests {
         p.y = PLAYFIELD_Y + 431.0;
         p.update(button::TH_BUTTON_DOWN, 0, &mut st);
         assert!((p.y - (PLAYFIELD_Y + 432.0)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn die_with_rng_and_border_with_rng_advance_passed_rng() {
+        let mut p = Player::new(ShotType::ReimuA);
+        p.player_state = PlayerState::Alive;
+        let mut rng = crate::unsorted::Rng::new(0x1234);
+        let before_die = rng.generation_count;
+        p.die_with_rng(&mut rng);
+        assert_eq!(p.player_state, PlayerState::Dead);
+        assert!(
+            rng.generation_count > before_die,
+            "die_with_rng must draw death effect RNG from the caller's Rng"
+        );
+
+        let mut p2 = Player::new(ShotType::ReimuA);
+        p2.player_state = PlayerState::Alive;
+        let mut st = GameState::default();
+        let before_border = rng.generation_count;
+        p2.try_activate_border_with_rng(&mut st, false, None, &mut rng);
+        assert_eq!(p2.border_state, BorderState::Active);
+        assert_eq!(p2.player_state, PlayerState::Border);
+        assert!(rng.generation_count >= before_border);
     }
 }

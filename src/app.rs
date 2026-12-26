@@ -919,18 +919,15 @@ impl Supervisor {
                             }
                         }
                         if let Some(msg_id) = combat.pending_msg.take() {
-                            // `GuiImpl::MsgRead`: clear bullets, non-boss
-                            // enemies and collect items when a dialogue starts.
+                            // `GuiImpl::MsgRead`: `clear_for_msg` already ran
+                            // inline in `CombatWorld::update` when timeline
+                            // opcode 8 fired; here we start the dialogue VM.
                             self.boss_name = Self::boss_name_for_msg(
                                 self.game.stage,
                                 msg_id,
                                 self.boss_name,
                             );
-                            combat.clear_for_msg(&mut self.game);
                             popup_requests.extend(std::mem::take(&mut combat.pending_popups));
-                            if msg_id % 10 == 0 && self.game.stage >= 6 {
-                                combat.bullet_item_type = crate::gamemanager::ItemKind::Star;
-                            }
                             crate::stage::ack_msg_read(msg_id);
                             if let Some(dlg) = &mut self.dialogue {
                                 dlg.start(msg_id);
