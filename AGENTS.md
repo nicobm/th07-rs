@@ -106,6 +106,8 @@ headless/live-asset scenarios and engineering guardrails:
   test functions.
 - `tools/verify-ledger/scenarios.tsv`: required headless and live-asset scenarios mapped
   to Rust tests or `verify_gameplay` cases (`-` marks uncovered gaps).
+- `tools/verify-ledger/replays.tsv`: 36 bundled TH07 v1.00b WR `.rpy` recordings (156
+  stages) tracked by `replay-parity` for 1:1 behavioral parity.
 - `tools/bin/verify-ledger.rs`: Rust generator and validator; all tooling must stay Rust
   with no Python, shell scripts or other programming languages.
 - `docs/VERIFICATION_LEDGER.md`: methodology, limitations and generated verification tables.

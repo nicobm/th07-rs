@@ -36,6 +36,18 @@ scenario coverage separately so missing live-asset coverage does not hide
 behind unit tests, and headless tests are not confused with asset-backed
 checks.
 
+### World-record replay parity (1:1 behavioral oracle)
+
+Rows in `tools/verify-ledger/replays.tsv` track full-run and per-stage
+behavioral parity against the 36 TH07 v1.00b World Record `.rpy` recordings
+bundled in `tools/replays/` (with provenance in `tools/replays/manifest.json`;
+all 6 shot types across Easy, Normal, Hard, Lunatic, Extra and Phantasm — 156
+stages total). `verify-ledger` validates that every listed `.rpy` file is
+present in `tools/replays/` with a valid `T7RP` header, and
+`tools/bin/replay-parity.rs` executes them headlessly through the real
+`th07-rs` engine, verifying natural completion, exact stage order, and exact
+end-of-stage and final scores down to the last point.
+
 ### Engineering guardrails
 
 The tool checks repository-level constraints directly from the checkout:
@@ -80,6 +92,7 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 cargo build --release
 cargo run --example verify_gameplay -- /path/to/touhou7_assets
+cargo run --release --bin replay-parity -- --assets /path/to/touhou7_assets
 ```
 
 Live-asset scenarios require the user's copyrighted TH07 game assets
@@ -161,9 +174,11 @@ them.
 | Headless scenarios | 16 | 16 | 100.00% |
 | Live-asset scenarios | 20 | 20 | 100.00% |
 | All required scenarios | 36 | 36 | 100.00% |
+| World-record replay parity (1:1) | 0 | 36 | 0.00% |
+| World-record replay stages exact | 8 | 156 | 5.13% |
 | Engineering guardrails | 3 | 3 | 100.00% |
 
-Detected Rust `#[test]` functions: 424.
+Detected Rust `#[test]` functions: 425.
 
 ### Engineering guardrails
 
@@ -243,4 +258,45 @@ Guardrails passing: 3 / 3 (100.00%).
 | ending_playback | live-assets | `example:tools/verify_gameplay.rs::ending_playback` | covered | Real .end epilogue and staff-roll screens render distinct non-blank frames from official assets with harness start state |
 | all_shot_types_and_difficulties | live-assets | `example:tools/verify_gameplay.rs::all_shot_types_and_difficulties` | covered | All 6 shot types x 6 difficulties start Stage 1/Extra/Phantasm with an unlocked score sandbox and render non-blank frames |
 | live_audio_bgm_sfx | live-assets | `example:tools/verify_gameplay.rs::live_audio_bgm_sfx` | covered | Live Pulse/PipeWire monitor captures non-silent synthetic BGM tone and real Th07.dat SFX output |
+
+### World-record replay parity (`replay-parity`)
+
+| Replay | Shot | Difficulty | Stages | Exact | Expected score | Status | Notes |
+| :--- | :--- | :--- | ---: | ---: | ---: | :--- | :--- |
+| `th7_udEaRA.rpy` | ReimuA | Easy | 6 | 1 | 1799871950 | desync | Stage 1 exact (1988005); desyncs in Stage 2 (frames 16005/17824) |
+| `th7_udEaRB.rpy` | ReimuB | Easy | 6 | 1 | 2042271460 | desync | Stage 1 exact (2061852); desyncs in Stage 2 (frames 10452/19429) |
+| `th7_udEaMA.rpy` | MarisaA | Easy | 6 | 0 | 1950541980 | desync | Reaches Stage 3; Stage 1/2 slight score drift, desyncs in Stage 3 (frames 14436/25409) |
+| `th7_udEaMB.rpy` | MarisaB | Easy | 6 | 0 | 1768291980 | desync | Stage 1 near-exact (diff -69); desyncs in Stage 2 (frames 15851/17890) |
+| `th7_udEaSA.rpy` | SakuyaA | Easy | 6 | 0 | 1777849120 | desync | Stage 1 near-exact (diff -23); desyncs in Stage 2 (frames 16412/19232) |
+| `th7_udEaSB.rpy` | SakuyaB | Easy | 6 | 1 | 1929606150 | desync | Stage 1 exact (1959911); clears Stage 2 (diff +296), desyncs in Stage 3 (frames 15083/26032) |
+| `th7_udNoRA.rpy` | ReimuA | Normal | 6 | 0 | 2001369010 | desync | Reaches Stage 3; Stage 1 diff -75, Stage 2 diff +62, desyncs in Stage 3 (frames 15129/25630) |
+| `th7_udNoRB.rpy` | ReimuB | Normal | 6 | 1 | 2167768950 | desync | Stage 1 exact (2350643); desyncs in Stage 2 (frames 11291/17772) |
+| `th7_udNoMA.rpy` | MarisaA | Normal | 6 | 0 | 2132017710 | desync | Clears Stage 1 (diff +3322); desyncs in Stage 2 (frames 7163/19744) |
+| `th7_udNoMB.rpy` | MarisaB | Normal | 6 | 1 | 2011470500 | desync | Stage 1 exact (2266095); desyncs in Stage 2 (frames 16450/18709) |
+| `th7_udNoSA.rpy` | SakuyaA | Normal | 6 | 1 | 2014928480 | desync | Stage 1 exact (2300605); clears Stage 2 (diff +17073), desyncs in Stage 3 (frames 13800/28022) |
+| `th7_udNoSB.rpy` | SakuyaB | Normal | 6 | 0 | 2104019460 | desync | Desyncs in Stage 1 (frames 7155/12225) |
+| `th7_udHaRA.rpy` | ReimuA | Hard | 6 | 0 | 2548721870 | desync | Desyncs in Stage 1 (frames 9113/15480) |
+| `th7_udHaRB.rpy` | ReimuB | Hard | 6 | 0 | 2854468430 | desync | Stage 1 near-exact (diff -128); desyncs in Stage 2 (frames 11682/20044) |
+| `th7_udHaMA.rpy` | MarisaA | Hard | 6 | 1 | 2576184230 | desync | Stage 1 exact (4016407); clears Stage 2, desyncs in Stage 3 (frames 5629/27773) |
+| `th7_udHaMB.rpy` | MarisaB | Hard | 6 | 0 | 2387521220 | desync | Clears Stage 1 with score drift; desyncs in Stage 2 (frames 13588/20311) |
+| `th7_udHaSA.rpy` | SakuyaA | Hard | 6 | 1 | 2379101080 | desync | Stage 1 exact (3424488); desyncs in Stage 2 (frames 9019/21036) |
+| `th7_udHaSB.rpy` | SakuyaB | Hard | 6 | 0 | 2795249510 | desync | Desyncs in Stage 1 (frames 11915/16424) |
+| `th7_udLuRA.rpy` | ReimuA | Lunatic | 6 | 0 | 3207256600 | desync | Desyncs in Stage 1 (frames 16641/17176) |
+| `th7_udLuRB.rpy` | ReimuB | Lunatic | 6 | 0 | 3643993290 | desync | Desyncs in Stage 1 (frames 15237/17727) |
+| `th7_udLuMA.rpy` | MarisaA | Lunatic | 6 | 0 | 3233977750 | desync | Desyncs in Stage 1 (frames 6147/20837) |
+| `th7_udLuMB.rpy` | MarisaB | Lunatic | 6 | 0 | 3095257470 | desync | Desyncs in Stage 1 (frames 16575/18837) |
+| `th7_udLuSA.rpy` | SakuyaA | Lunatic | 6 | 0 | 3257721510 | desync | Desyncs in Stage 1 (frames 5723/19083) |
+| `th7_udLuSB.rpy` | SakuyaB | Lunatic | 6 | 0 | 4026942260 | desync | Desyncs in Stage 1 (frames 15456/18795) |
+| `th7_udExRA.rpy` | ReimuA | Extra | 1 | 0 | 1400641310 | desync | Desyncs in Extra stage (frames 6586/80847) |
+| `th7_udExRB.rpy` | ReimuB | Extra | 1 | 0 | 1509003300 | desync | Desyncs in Extra stage (frames 5007/90947) |
+| `th7_udExMA.rpy` | MarisaA | Extra | 1 | 0 | 1306020210 | desync | Desyncs in Extra stage (frames 7294/73762) |
+| `th7_udExMB.rpy` | MarisaB | Extra | 1 | 0 | 1244834970 | desync | Desyncs in Extra stage (frames 6302/87846) |
+| `th7_udExSA.rpy` | SakuyaA | Extra | 1 | 0 | 1277681830 | desync | Desyncs in Extra stage (frames 7597/78887) |
+| `th7_udExSB.rpy` | SakuyaB | Extra | 1 | 0 | 1430550290 | desync | Desyncs in Extra stage (frames 5012/74714) |
+| `th7_udPhRA.rpy` | ReimuA | Phantasm | 1 | 0 | 1580640510 | desync | Desyncs in Phantasm stage (frames 6124/87492) |
+| `th7_udPhRB.rpy` | ReimuB | Phantasm | 1 | 0 | 1727261160 | desync | Desyncs in Phantasm stage (frames 2461/95644) |
+| `th7_udPhMA.rpy` | MarisaA | Phantasm | 1 | 0 | 1515839630 | desync | Desyncs in Phantasm stage (frames 6593/92264) |
+| `th7_udPhMB.rpy` | MarisaB | Phantasm | 1 | 0 | 1507090340 | desync | Desyncs in Phantasm stage (frames 6926/95264) |
+| `th7_udPhSA.rpy` | SakuyaA | Phantasm | 1 | 0 | 1524310930 | desync | Desyncs in Phantasm stage (frames 6981/96126) |
+| `th7_udPhSB.rpy` | SakuyaB | Phantasm | 1 | 0 | 1671913330 | desync | Desyncs in Phantasm stage (frames 5967/92924) |
 <!-- VERIFICATION-LEDGER:END -->
