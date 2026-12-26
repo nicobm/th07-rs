@@ -25,7 +25,7 @@ const MAX_ITEMS: usize = 0x44c;
 /// `SpawnItem`'s next-fit `nextIndex` scan and keeps the vector ordered by
 /// pool slot so `ItemManager::OnUpdate` visits items in `items[0..0x44c]`
 /// order.
-fn alloc_item_slot(items: &mut Vec<Item>, cursor: &mut usize, mut item: Item) {
+fn alloc_item_slot(items: &mut Vec<Item>, cursor: &mut usize, mut item: Item) -> Option<usize> {
     let mut occupied = [false; MAX_ITEMS];
     for it in items.iter() {
         if it.active && (it.slot as usize) < MAX_ITEMS {
@@ -39,12 +39,13 @@ fn alloc_item_slot(items: &mut Vec<Item>, cursor: &mut usize, mut item: Item) {
         scanned += 1;
     }
     if scanned >= MAX_ITEMS {
-        return;
+        return None;
     }
     item.slot = slot as u16;
     *cursor = (slot + 1) % MAX_ITEMS;
     let pos = items.partition_point(|it| it.slot < item.slot);
     items.insert(pos, item);
+    Some(pos)
 }
 
 /// Official `g_SpellcardScore[141]` (`EnemyManager.cpp:15-37`).
@@ -1441,6 +1442,24 @@ impl CombatWorld {
     /// bullet becomes an auto-collecting item, and lasers spawn items every
     /// 32 px along the beam.
     pub fn cancel_all_bullets_as(&mut self, kind: ItemKind, _state: &mut GameState) {
+        let mut pool = std::mem::take(&mut self.items);
+        self.cancel_all_bullets_as_into_pool(kind, &mut pool, None);
+        self.items = pool;
+    }
+
+    /// `BulletManager::ClearAll(1)` spawning directly into an active item pool
+    /// (used both by `cancel_all_bullets_as` and inline inside
+    /// `ItemManager::UpdateItems` when reaching full power so newly spawned
+    /// `PointBullet` items update on the same frame as in `item.cpp:224,372`).
+    /// When `cur_idx` is supplied, any wrapped-around insertion at `pos <= idx`
+    /// advances `*cur_idx` so the caller's active-pool index still points at
+    /// the current item slot.
+    fn cancel_all_bullets_as_into_pool(
+        &mut self,
+        kind: ItemKind,
+        pool: &mut Vec<Item>,
+        mut cur_idx: Option<&mut usize>,
+    ) {
         let mut spawned = Vec::new();
         for b in &mut self.bullets {
             if !b.active || b.spawn_state == BulletSpawnState::Despawn {
@@ -1480,7 +1499,14 @@ impl CombatWorld {
             l.hitbox_end_time = 0;
         }
         self.lasers.retain(|l| l.active);
-        self.insert_items(spawned);
+        for item in spawned {
+            if let Some(pos) = alloc_item_slot(pool, &mut self.item_cursor, item)
+                && let Some(ci) = cur_idx.as_deref_mut()
+                && pos <= *ci
+            {
+                *ci += 1;
+            }
+        }
         self.screen_clear_time = 10;
     }
 
@@ -6749,7 +6775,6 @@ impl CombatWorld {
 
         let mut pool = std::mem::take(&mut self.items);
         let mut item_acquired = false;
-        let mut remove_all_bullets_now = false;
         let mut idx = 0usize;
         while idx < pool.len() {
             if !pool[idx].active {
@@ -6886,7 +6911,12 @@ impl CombatWorld {
                                 // `item.cpp:246`: clamp to 128 rerolls again.
                                 GameState::reroll_checksum_keys_rng(&mut self.rng);
                                 if !spellcard_active_items {
-                                    remove_all_bullets_now = true;
+                                    let kind = self.bullet_item_type;
+                                    self.cancel_all_bullets_as_into_pool(
+                                        kind,
+                                        &mut pool,
+                                        Some(&mut idx),
+                                    );
                                 }
                                 state.pending_status_popup = Some((0, 1));
                                 let fx_ctx = Self::effect_ctx(player.x, player.y, state);
@@ -6953,7 +6983,12 @@ impl CombatWorld {
                                 // `item.cpp:370`: clamp to 128 rerolls again.
                                 GameState::reroll_checksum_keys_rng(&mut self.rng);
                                 if !spellcard_active_items {
-                                    remove_all_bullets_now = true;
+                                    let kind = self.bullet_item_type;
+                                    self.cancel_all_bullets_as_into_pool(
+                                        kind,
+                                        &mut pool,
+                                        Some(&mut idx),
+                                    );
                                 }
                                 state.pending_status_popup = Some((0, 1));
                                 let fx_ctx = Self::effect_ctx(player.x, player.y, state);
@@ -6989,7 +7024,14 @@ impl CombatWorld {
                     }
                     ItemKind::FullPower => {
                         if state.power < 128 {
-                            remove_all_bullets_now = true;
+                            if !spellcard_active_items {
+                                let kind = self.bullet_item_type;
+                                self.cancel_all_bullets_as_into_pool(
+                                    kind,
+                                    &mut pool,
+                                    Some(&mut idx),
+                                );
+                            }
                             state.pending_status_popup = Some((0, 1));
                             if let Ok(snd) = global_sound().lock() {
                                 snd.play_sfx(sfx::POWERUP);
@@ -7118,9 +7160,6 @@ impl CombatWorld {
             && let Ok(snd) = global_sound().lock() {
                 snd.play_sfx(sfx::ITEM_GET);
             }
-        if remove_all_bullets_now {
-            self.cancel_all_bullets(state);
-        }
 
 
         // Update bullets, lasers, graze, and player hit detection
@@ -13220,5 +13259,46 @@ mod tests {
             world.items[0].auto_collect,
             "Border-pulled item must also mark countsFullValue (`auto_collect = true`) immediately"
         );
+    }
+
+    #[test]
+    fn full_power_pickup_cancels_bullets_inline_and_handles_cursor_wrap() {
+        // `item.cpp:224,372`: reaching power 128 inside `ItemManager::UpdateItems`
+        // calls `g_BulletManager.ClearAll(1)` inline. When `item_cursor` wraps
+        // to a lower slot (`pos <= idx`), the active-pool index must shift so
+        // the picked-up Power item is deactivated rather than the newly spawned
+        // `PointBullet`, and any higher-slot `PointBullet` updates on the same frame.
+        let mut world = world_with_subs(vec![]);
+        let mut player = Player::new(ShotType::ReimuA);
+        player.player_state = PlayerState::Alive;
+        player.x = PLAYFIELD_X + 192.0;
+        player.y = PLAYFIELD_Y + 350.0;
+        let mut state = GameState {
+            power: 127,
+            ..GameState::default()
+        };
+
+        // Power item sits at slot 5; cursor is at 0 so the first cancelled bullet
+        // inserts at slot 0 (pos = 0 <= idx = 0), shifting the Power item to idx 1.
+        let mut power_item = Item::new(ItemKind::Power, player.x, player.y);
+        power_item.slot = 5;
+        world.items.push(power_item);
+        world.item_cursor = 0;
+
+        // Place one active enemy bullet far above the player.
+        let b = make_test_bullet(0, 0, PLAYFIELD_X + 192.0, PLAYFIELD_Y + 100.0, 0.0, 1.0);
+        world.bullets.push(b);
+
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(state.power, 128);
+        assert!(world.bullets.is_empty(), "bullet must be cancelled inline");
+        assert_eq!(
+            world.items.len(),
+            1,
+            "picked-up Power item must be removed and wrapped PointBullet retained"
+        );
+        assert_eq!(world.items[0].kind, ItemKind::PointBullet);
+        assert_eq!(world.items[0].slot, 0);
+        assert!(world.items[0].active);
     }
 }

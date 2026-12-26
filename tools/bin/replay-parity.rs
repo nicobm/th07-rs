@@ -131,8 +131,12 @@ fn run_single_replay(plan: &ReplayPlan) -> Result<Vec<ObservedStage>, String> {
         }
     }
     let trace_events = env::var_os("TH07_TRACE_EVENTS").is_some();
-    if trace_events
-        && let Ok(bundle) = parse_replay(&plan.raw_bytes)
+    let parsed_bundle = if trace_events {
+        parse_replay(&plan.raw_bytes).ok()
+    } else {
+        None
+    };
+    if let Some(bundle) = parsed_bundle.as_ref()
         && let Some(st0) = bundle.stages.iter().flatten().next()
     {
         let first_in: Vec<u16> = st0.inputs.iter().take(4).map(|i| i.frame_num).collect();
@@ -162,6 +166,7 @@ fn run_single_replay(plan: &ReplayPlan) -> Result<Vec<ObservedStage>, String> {
     let mut last_power = sup.game.power;
     let mut last_graze = sup.game.graze;
     let mut last_cherry = sup.game.cherry;
+    let mut last_cherry_plus = sup.game.cherry_plus;
     let mut last_spellcards = sup.game.spell_cards_captured;
     let mut last_point_items = sup.game.point_items;
     let mut last_extends = sup.game.extends_from_points;
@@ -228,17 +233,42 @@ fn run_single_replay(plan: &ReplayPlan) -> Result<Vec<ObservedStage>, String> {
                 });
                 if trace_events {
                     eprintln!(
-                        "  [stage-end S{active_stage}] spellcards={} point_items={} extends={} cherry_max={} bombs={} lives={} power={} graze={} score={}",
+                        "  [stage-end S{active_stage}] spellcards={} point_items={} extends={} cherry={} cherry_max={} cherry_plus={} bombs={} lives={} power={} graze={} score={}",
                         last_spellcards,
                         last_point_items,
                         last_extends,
+                        last_cherry,
                         last_cherry_max,
+                        last_cherry_plus,
                         last_bombs,
                         last_lives,
                         last_power,
                         last_graze,
                         last_score
                     );
+                    if let Some(next_rec) = parsed_bundle
+                        .as_ref()
+                        .and_then(|b| b.stages.get(active_stage as usize))
+                        .and_then(|s| s.as_ref())
+                    {
+                        eprintln!(
+                            "  [rec-hdr   S{}] spellcards={} point_items={} extends={} cherry={} cherry_max={} cherry_plus={} bombs={} lives={} power={} graze={} rank={} pcombo={} score={}",
+                            active_stage + 1,
+                            next_rec.spell_cards_captured,
+                            next_rec.point_items_collected_for_extend,
+                            next_rec.extends_from_point_items,
+                            next_rec.cherry,
+                            next_rec.cherry_max,
+                            next_rec.cherry_plus,
+                            next_rec.bombs_remaining,
+                            next_rec.lives_remaining,
+                            next_rec.current_power,
+                            next_rec.graze_in_total,
+                            next_rec.rank,
+                            next_rec.power_item_count_for_score,
+                            next_rec.score * 10
+                        );
+                    }
                 }
                 observed.push(ObservedStage {
                     stage_num: active_stage,
@@ -424,6 +454,7 @@ fn run_single_replay(plan: &ReplayPlan) -> Result<Vec<ObservedStage>, String> {
             last_power = sup.game.power;
             last_graze = sup.game.graze;
             last_cherry = sup.game.cherry;
+            last_cherry_plus = sup.game.cherry_plus;
             last_spellcards = sup.game.spell_cards_captured;
             last_point_items = sup.game.point_items;
             last_extends = sup.game.extends_from_points;

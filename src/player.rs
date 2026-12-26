@@ -1004,10 +1004,11 @@ impl Player {
         let bomb_just_activated =
             self.update_border_and_bomb_state(input, prev_input, state, msg_active);
 
-        if self.player_state == PlayerState::Dead && self.update_death(state) {
-            self.respawn();
-        }
-        if self.player_state == PlayerState::Spawning {
+        if self.player_state == PlayerState::Dead {
+            if self.update_death(state) {
+                self.respawn();
+            }
+        } else if self.player_state == PlayerState::Spawning {
             self.respawn();
         }
         self.update_state(state);
@@ -2379,5 +2380,43 @@ mod tests {
             );
             let _ = kind;
         }
+    }
+
+    #[test]
+    fn death_to_spawning_transition_runs_respawn_once_and_lasts_30_frames() {
+        // `player.cpp:2000-2009`: `if (playerState == 2) { if (UpdateDyingState) goto respawn; }
+        // else if (playerState == 1) { respawn: UpdateRespawningState; }` — the
+        // `Dead -> Spawning` transition must invoke `respawn()` only once on
+        // the transition frame, not twice.
+        let mut p = Player::new(ShotType::SakuyaA);
+        p.player_state = PlayerState::Dead;
+        p.respawn_timer = 0;
+        p.invuln_timer = 29;
+        let mut st = GameState {
+            lives: 2,
+            ..GameState::default()
+        };
+
+        // Transition frame: `update_death` sees `invuln_timer == 29` (still < 30),
+        // then `update_state` increments `invuln_timer` to 30.
+        p.update(0, 0, &mut st);
+        assert_eq!(p.player_state, PlayerState::Dead);
+        assert_eq!(p.invuln_timer, 30);
+
+        // Next frame: `update_death` transitions `Dead -> Spawning` (`invuln_timer = 0`),
+        // `respawn()` runs ONCE (setting `y` for `invuln_timer == 0`), and `update_state`
+        // increments `invuln_timer` to 1.
+        p.update(0, 0, &mut st);
+        assert_eq!(p.player_state, PlayerState::Spawning);
+        assert_eq!(p.invuln_timer, 1);
+
+        // 29 more frames keep `Spawning` (`invuln_timer` 1..=29 -> 2..=30);
+        // the next frame sees `invuln_timer >= 30` and transitions to `Invulnerable`.
+        for _ in 0..29 {
+            p.update(0, 0, &mut st);
+            assert_eq!(p.player_state, PlayerState::Spawning);
+        }
+        p.update(0, 0, &mut st);
+        assert_eq!(p.player_state, PlayerState::Invulnerable);
     }
 }
