@@ -79,7 +79,9 @@ pub struct Player {
     /// `Player::effect`: attached special effect (e.g. bomb invulnerability).
     pub effect: Option<usize>,
     /// Deferred side effects consumed by `CombatWorld::update`.
-    pub pending_spawn_items: Vec<ItemKind>,
+    /// Each `MoveRandom` death drop pre-rolls `(target_x, target_y)` during
+    /// `UpdateDeath` so its RNG draws precede `Player::UpdateBullets` like C++.
+    pub pending_spawn_items: Vec<(ItemKind, f32, f32)>,
     pub pending_activate_all_items: bool,
     pub pending_remove_all_items: bool,
     pub pending_clear_bullets: bool,
@@ -807,10 +809,17 @@ impl Player {
                     } else {
                         state.power -= 16;
                     }
-                    self.pending_spawn_items.push(ItemKind::BigPower);
-                    for _ in 0..5 {
-                        self.pending_spawn_items.push(ItemKind::Power);
-                    }
+                    crate::core::global::with_rng(|rng| {
+                        let mut push_drop = |kind: ItemKind| {
+                            let tx = PLAYFIELD_X + rng.get_random_f32_in_range(288.0) + 48.0;
+                            let ty = PLAYFIELD_Y + rng.get_random_f32_in_range(192.0) - 64.0;
+                            self.pending_spawn_items.push((kind, tx, ty));
+                        };
+                        push_drop(ItemKind::BigPower);
+                        for _ in 0..5 {
+                            push_drop(ItemKind::Power);
+                        }
+                    });
                     let cherry_mult = self
                         .sht_header
                         .as_ref()
@@ -825,9 +834,13 @@ impl Player {
                     self.pending_activate_all_items = true;
                 } else {
                     state.power = 0;
-                    for _ in 0..5 {
-                        self.pending_spawn_items.push(ItemKind::FullPower);
-                    }
+                    crate::core::global::with_rng(|rng| {
+                        for _ in 0..5 {
+                            let tx = PLAYFIELD_X + rng.get_random_f32_in_range(288.0) + 48.0;
+                            let ty = PLAYFIELD_Y + rng.get_random_f32_in_range(192.0) - 64.0;
+                            self.pending_spawn_items.push((ItemKind::FullPower, tx, ty));
+                        }
+                    });
                 }
                 state.sub_sub_rank(1600);
             }
@@ -1659,7 +1672,7 @@ mod tests {
             crate::replay::replay_event::PLAYER_DEATH
         );
         assert_eq!(p.pending_spawn_items.len(), 6);
-        assert_eq!(p.pending_spawn_items[0], ItemKind::BigPower);
+        assert_eq!(p.pending_spawn_items[0].0, ItemKind::BigPower);
         assert!(p.pending_activate_all_items);
         assert_eq!(p.respawn_timer, 0);
 
@@ -2295,5 +2308,76 @@ mod tests {
         assert_eq!(p2.border_state, BorderState::Active);
         assert_eq!(p2.player_state, PlayerState::Border);
         assert!(rng.generation_count >= before_border);
+    }
+
+    #[test]
+    fn player_bullets_reuse_lowest_free_slot_in_fixed_pool_order() {
+        let mut p = player_with_sht();
+        p.player_state = PlayerState::Alive;
+        p.invuln_timer = 0;
+        p.respawn_timer = 15;
+        p.x = PLAYFIELD_X + 192.0;
+        p.y = PLAYFIELD_Y + 300.0;
+
+        // Seed slots 0, 2, 3 (leaving slot 1 free).
+        for slot in [0u8, 2, 3] {
+            p.bullets.push(PlayerBullet {
+                active: true,
+                bullet_state: 1,
+                slot,
+                x: p.x,
+                y: p.y - 20.0,
+                ..PlayerBullet::default()
+            });
+        }
+
+        // Fire one wave: the first spawned bullet must claim slot 1, and
+        // `p.bullets` must remain sorted in ascending `0..0x60` slot order.
+        p.spawn_bullets(0, 0, None);
+        assert!(
+            p.bullets.iter().any(|b| b.slot == 1),
+            "first freed slot 1 must be reused"
+        );
+        let slots: Vec<u8> = p.bullets.iter().map(|b| b.slot).collect();
+        let mut sorted = slots.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(
+            slots, sorted,
+            "player bullets must remain strictly sorted by unique fixed-pool slot"
+        );
+    }
+
+    #[test]
+    fn update_death_prerolls_move_random_drop_targets() {
+        let mut p = Player::new(ShotType::MarisaA);
+        p.player_state = PlayerState::Dead;
+        p.respawn_timer = 1;
+        p.x = PLAYFIELD_X + 192.0;
+        p.y = PLAYFIELD_Y + 300.0;
+        let mut st = GameState {
+            lives: 2,
+            power: 64,
+            ..GameState::default()
+        };
+
+        p.update(0, 0, &mut st);
+        assert_eq!(
+            p.pending_spawn_items.len(),
+            6,
+            "normal death with lives > 0 must pre-roll 1 BigPower + 5 Power drops"
+        );
+        assert_eq!(p.pending_spawn_items[0].0, ItemKind::BigPower);
+        for &(kind, tx, ty) in &p.pending_spawn_items {
+            assert!(
+                (PLAYFIELD_X + 48.0..=PLAYFIELD_X + 336.0).contains(&tx),
+                "pre-rolled MoveRandom target_x out of C++ [48, 336) playfield range: {tx}"
+            );
+            assert!(
+                (PLAYFIELD_Y - 64.0..=PLAYFIELD_Y + 128.0).contains(&ty),
+                "pre-rolled MoveRandom target_y out of C++ [-64, 128) playfield range: {ty}"
+            );
+            let _ = kind;
+        }
     }
 }

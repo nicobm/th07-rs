@@ -104,6 +104,8 @@ pub struct PlayerBullet {
     /// Original `vm.anmFileIdx` (player ANM offset `0x400` included).
     pub anm_file_idx: i32,
     pub uid: u64,
+    /// Fixed pool index in `Player::bullets[0..0x60]` (`player.cpp:532`).
+    pub slot: u8,
 }
 
 impl Default for PlayerBullet {
@@ -135,6 +137,7 @@ impl Default for PlayerBullet {
             hit_callback: ShtHitFunc::None,
             anm_file_idx: 0,
             uid: 0,
+            slot: 0,
         }
     }
 }
@@ -432,21 +435,32 @@ impl Player {
         }
         let entries = file.levels[level_idx].entries.clone();
         let focused = self.focused;
+        let mut occupied = [false; MAX_PLAYER_BULLETS];
+        for b in &self.bullets {
+            if b.bullet_state != 0 && (b.slot as usize) < MAX_PLAYER_BULLETS {
+                occupied[b.slot as usize] = true;
+            }
+        }
         let mut entry_idx = 0usize;
-        while self.bullets.len() < MAX_PLAYER_BULLETS {
+        let mut spawned_any = false;
+        for (slot, is_used) in occupied.iter_mut().enumerate() {
+            if *is_used {
+                continue;
+            }
             if entry_idx >= entries.len() {
-                return;
+                break;
             }
             self.next_bullet_uid = self.next_bullet_uid.wrapping_add(1);
             let uid = self.next_bullet_uid;
             let mut candidate = PlayerBullet {
                 uid,
+                slot: slot as u8,
                 ..PlayerBullet::default()
             };
             let mut fired;
             loop {
                 if entry_idx >= entries.len() {
-                    return;
+                    break;
                 }
                 let entry = &entries[entry_idx];
                 let key = ShtEntryKey {
@@ -457,25 +471,26 @@ impl Player {
                 fired = self.fire_entry(entry, key, fire_time, &mut candidate, mgr);
                 let used = entry_idx;
                 entry_idx += 1;
-                if entry_idx >= entries.len() {
-                    if fired {
-                        Self::finish_spawned_bullet(
-                            &mut candidate,
-                            &entries[used],
-                            &mut self.bullets,
-                        );
-                    }
-                    return;
-                }
                 if fired {
                     Self::finish_spawned_bullet(
                         &mut candidate,
                         &entries[used],
                         &mut self.bullets,
                     );
+                    *is_used = true;
+                    spawned_any = true;
+                    break;
+                }
+                if entry_idx >= entries.len() {
                     break;
                 }
             }
+            if entry_idx >= entries.len() {
+                break;
+            }
+        }
+        if spawned_any {
+            self.bullets.sort_by_key(|b| b.slot);
         }
     }
 

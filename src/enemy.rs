@@ -1590,15 +1590,20 @@ impl CombatWorld {
     ) {
         let pending_items = std::mem::take(&mut player.pending_spawn_items);
         if !pending_items.is_empty() {
-            for kind in pending_items {
-                let item = Self::make_item(
-                    kind,
-                    player.x,
-                    player.y,
-                    ItemState::MoveRandom,
-                    state.power,
-                    &mut self.rng,
-                );
+            for (kind, target_x, target_y) in pending_items {
+                let kind = if state.power >= 128
+                    && matches!(kind, ItemKind::Power | ItemKind::BigPower)
+                {
+                    ItemKind::Cherry
+                } else {
+                    kind
+                };
+                let mut item = Item::new(kind, player.x, player.y);
+                item.state = ItemState::MoveRandom;
+                item.target_x = target_x;
+                item.target_y = target_y;
+                item.vx = player.x;
+                item.vy = player.y;
                 self.insert_item(item);
             }
         }
@@ -5983,6 +5988,14 @@ impl CombatWorld {
                 if !out.new_items.is_empty() {
                     self.insert_items(std::mem::take(&mut out.new_items));
                 }
+                if let Some(spawn_items) = out.clear_bullets.take() {
+                    let include_flags4 = std::mem::take(&mut out.clear_all_lasers);
+                    if spawn_items {
+                        self.cancel_all_bullets(state);
+                    } else {
+                        self.remove_all_bullets_default(include_flags4, mgr);
+                    }
+                }
                 'enemy_body: {
                 let e = &mut enemies[enemy_idx];
                 if !e.active {
@@ -6724,16 +6737,11 @@ impl CombatWorld {
         let poc_y = PLAYFIELD_Y + poc_local_y;
         let collect_speed = header.map_or(8.0, |h| h.item_collect_speed);
         let item_collect_radius = header.map_or(20.0, |h| h.item_collect_radius);
-        // `ItemManager.cpp:152,159`: border auto-collect is keyed off
-        // `g_Player.borderState == BORDER_ACTIVE`, not the raw border timer.
-        let border_active = player.border_state == BorderState::Active;
         let player_local_y = player.y - PLAYFIELD_Y;
-        let at_poc = (state.power >= 128
-            || matches!(
-                state.difficulty,
-                crate::gamemanager::Difficulty::Extra | crate::gamemanager::Difficulty::Phantasm
-            ))
-            && player_local_y < poc_local_y;
+        let is_extra_or_phantasm = matches!(
+            state.difficulty,
+            crate::gamemanager::Difficulty::Extra | crate::gamemanager::Difficulty::Phantasm
+        );
         let player_spawning =
             player.player_state == crate::player::PlayerState::Spawning;
         let item_framerate_mul = self.effective_framerate_multiplier;
@@ -6742,7 +6750,6 @@ impl CombatWorld {
         let mut pool = std::mem::take(&mut self.items);
         let mut item_acquired = false;
         let mut remove_all_bullets_now = false;
-        let mut border_activated = false;
         let mut idx = 0usize;
         while idx < pool.len() {
             if !pool[idx].active {
@@ -6775,6 +6782,13 @@ impl CombatWorld {
                 }
             }
             if !check_collision {
+                // `item.cpp:162-166`: read `power >= 128` and `bombState == 1`
+                // live each iteration so a border activation or full-power
+                // pickup earlier in the pool immediately pulls later-slot items
+                // on the same frame.
+                let border_active = player.border_state == BorderState::Active;
+                let at_poc =
+                    (state.power >= 128 || is_extra_or_phantasm) && player_local_y < poc_local_y;
                 if item.state == ItemState::AutoCollect || at_poc || border_active {
                     if !player_spawning {
                         let angle = player.angle_from([item.x, item.y]);
@@ -7000,11 +7014,21 @@ impl CombatWorld {
                         state.add_score_tag(score as u64, "point_bullet");
                         if !bomb_in_use {
                             if state.add_cherry_plus(20) {
-                                border_activated = true;
+                                player.try_activate_border_with_rng(
+                                    state,
+                                    msg_wait,
+                                    mgr,
+                                    &mut self.rng,
+                                );
                             }
                         } else if item.slot.is_multiple_of(2) {
                             if state.add_cherry_plus(10) {
-                                border_activated = true;
+                                player.try_activate_border_with_rng(
+                                    state,
+                                    msg_wait,
+                                    mgr,
+                                    &mut self.rng,
+                                );
                             }
                         } else {
                             state.add_cherry(10);
@@ -7012,7 +7036,12 @@ impl CombatWorld {
                     }
                     ItemKind::CherrySmall => {
                         if state.add_cherry_plus(30) {
-                            border_activated = true;
+                            player.try_activate_border_with_rng(
+                                state,
+                                msg_wait,
+                                mgr,
+                                &mut self.rng,
+                            );
                         }
                         state.add_cherry(70);
                     }
@@ -7037,7 +7066,12 @@ impl CombatWorld {
                             self.push_popup1(item.x, item.y, bonus, 0xffff_4040);
                         }
                         if state.add_cherry_plus(bonus) {
-                            border_activated = true;
+                            player.try_activate_border_with_rng(
+                                state,
+                                msg_wait,
+                                mgr,
+                                &mut self.rng,
+                            );
                         }
                     }
                     ItemKind::Star => {
@@ -7051,7 +7085,12 @@ impl CombatWorld {
                             self.push_popup1(item.x, item.y, 100, 0xffff_4040);
                         }
                         if state.add_cherry_plus(100) {
-                            border_activated = true;
+                            player.try_activate_border_with_rng(
+                                state,
+                                msg_wait,
+                                mgr,
+                                &mut self.rng,
+                            );
                         }
                     }
                 }
@@ -7079,9 +7118,6 @@ impl CombatWorld {
             && let Ok(snd) = global_sound().lock() {
                 snd.play_sfx(sfx::ITEM_GET);
             }
-        if border_activated {
-            player.try_activate_border_with_rng(state, msg_wait, mgr, &mut self.rng);
-        }
         if remove_all_bullets_now {
             self.cancel_all_bullets(state);
         }
@@ -13143,6 +13179,46 @@ mod tests {
         assert_eq!(
             state.cherry_plus, 10,
             "even pool slot 2 must add +10 to cherry_plus during a bomb"
+        );
+    }
+
+    #[test]
+    fn border_activation_inside_item_loop_pulls_later_slot_items_same_frame() {
+        // `item.cpp:162-166`: activating the Supernatural Border while
+        // collecting an earlier-slot item immediately switches later-slot
+        // `Default` items to `AutoCollect` on that same frame.
+        let mut world = world_with_subs(vec![]);
+        let mut player = Player::new(ShotType::ReimuA);
+        player.player_state = PlayerState::Alive;
+        player.x = PLAYFIELD_X + 192.0;
+        player.y = PLAYFIELD_Y + 350.0;
+        let mut state = GameState {
+            cherry_max: 50_000,
+            cherry_plus: 49_500,
+            ..GameState::default()
+        };
+
+        // Slot 0: Cherry item right on the player -> crosses 50,000 cherry_plus.
+        let mut trigger = Item::new(ItemKind::Cherry, player.x, player.y);
+        trigger.slot = 0;
+        world.items.push(trigger);
+
+        // Slot 1: Default Point item far above the player.
+        let mut later = Item::new(ItemKind::Point, player.x, PLAYFIELD_Y + 100.0);
+        later.slot = 1;
+        world.items.push(later);
+
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(player.border_state, BorderState::Active);
+        assert_eq!(world.items.len(), 1);
+        assert_eq!(
+            world.items[0].state,
+            ItemState::AutoCollect,
+            "later-slot Default item must switch to AutoCollect on the same frame Border activates"
+        );
+        assert!(
+            world.items[0].auto_collect,
+            "Border-pulled item must also mark countsFullValue (`auto_collect = true`) immediately"
         );
     }
 }
