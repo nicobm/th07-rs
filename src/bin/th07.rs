@@ -8,7 +8,7 @@ use std::process::ExitCode;
 
 fn print_usage() {
     println!(
-        "th07-rs — Pure-Rust Wayland/Vulkan port of {}\n\
+        "th07-rs — Pure-Rust Wayland/Vulkan/OpenGL port of {}\n\
          \n\
          USAGE:\n\
            th07 [--assets <DIR>]              Launch the game\n\

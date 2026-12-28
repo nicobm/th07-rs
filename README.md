@@ -6,15 +6,22 @@ Rust translation of the th07 (東方妖々夢　～ Perfect Cherry Blossom.) dec
 
 ## Install
 
-Dependencies: Rust + `gcc`/`cc`, a Wayland session, Vulkan (or OpenGL/Mesa Zink fallback), PipeWire/PulseAudio, optional Japanese fonts; `libxkbcommon` is needed for keyboard input.
+Dependencies: Rust + `gcc`/`cc`, a Wayland session with `libxkbcommon`, Vulkan or OpenGL/EGL (Mesa Zink), PipeWire/PulseAudio, and optional Japanese fonts. The build is either pure Vulkan or pure OpenGL/EGL, never both:
 
 ```bash
+# Pure Vulkan (default):
 cargo build --release
+
+# Pure OpenGL/EGL without Vulkan:
+cargo build --release --no-default-features --features gl
+
 cargo run --release -- install "/path/to/touhou7_archive.zip"
 th07
 ```
 
-`--release` is recommended for playable performance.
+The two Cargo features `vulkan` and `gl` are mutually exclusive; enabling both fails at compile time, so `cargo build --release --features gl` (which would keep `vulkan` active through the default features) is rejected. The default `vulkan` build does not compile `glow` or `khronos-egl`, and the `gl` build does not compile the `wgpu` Vulkan backend (`ash`).
+
+At build time `build.rs` checks for a Vulkan loader and ICD JSON on the host and warns with the exact pure-GL command when the default Vulkan-only build is requested on a machine without Vulkan. Cargo resolves features before `build.rs` runs, so `build.rs` cannot switch automatically from `vulkan` to `gl`; it only detects and warns. That is why the two build commands above are explicit. `--release` is recommended for playable performance.
 
 ## Usage
 
@@ -24,7 +31,7 @@ th07 --assets "/path/to/touhou7_folder"
 th07 --version    # th07 v1.0.0 (commit <short-hash>)
 ```
 
-Use `TH07_BACKEND=gl` to force OpenGL/Zink and `TH07_NO_AUDIO=1` to disable audio. Controls: `WASD` move, `J` shoot/confirm, `K` bomb/cancel, `L` focus, `I` skip dialogue, `Enter` accept, `Esc` pause/back, `F11`/`Alt+Enter` fullscreen; classic arrows/`Z`/`X`/`Shift` also work. USB/Bluetooth gamepads use the Xbox layout with plug-and-play hotplug (`A` shoot/confirm, `B` bomb/cancel, `RB` focus, `X` skip, `Start` pause/menu).
+Use `TH07_NO_AUDIO=1` to disable audio. The graphics backend is fixed at build time (pure Vulkan or pure OpenGL/EGL). Controls: `WASD` move, `J` shoot/confirm, `K` bomb/cancel, `L` focus, `I` skip dialogue, `Enter` accept, `Esc` pause/back, `F11`/`Alt+Enter` fullscreen; classic arrows/`Z`/`X`/`Shift` also work. USB/Bluetooth gamepads use the Xbox layout with plug-and-play hotplug (`A` shoot/confirm, `B` bomb/cancel, `RB` focus, `X` skip, `Start` pause/menu).
 
 ## Required Game Files
 
@@ -41,7 +48,7 @@ No game data is included. Supply your own Japanese v1.00b copy:
 
 - 100% Rust: application code, tests, tools, generators and validators are all written in Rust; no Python, shell-script or other-language tooling.
 - Rust 2024, `#![forbid(unsafe_code)]`, no `unwrap`/`panic` lint violations.
-- `winit` (Wayland-only) with CJK Adwaita CSD titles; `wgpu` (Vulkan, OpenGL fallback).
+- `winit` (Wayland-only) with CJK Adwaita CSD titles; `wgpu` (pure Vulkan default via `wgpu/vulkan`, or pure OpenGL/EGL via `--no-default-features --features gl` with `wgpu/gles`; the two features are mutually exclusive).
 - Pure-Rust `oxisound-pulse` audio streaming 20 PCM tracks from `Thbgm.dat`.
 - `ab_glyph`, `flate2` pure-Rust backend, `png`, `jpeg-decoder`; no SDL or X11.
 

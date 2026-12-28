@@ -111,7 +111,7 @@ For automated `verify_gameplay` runs only, the harness sets
   without fullscreen mapping, so captures do not cover the desktop.
 - `TH07_FAST_FRAMES=1` advances game logic at 60 Hz ticks without wall-clock
   frame sleeping; non-capture frames skip swapchain acquisition/presentation,
-  and the capture frame renders offscreen with the selected Vulkan or GL
+  and the capture frame renders offscreen with the compiled Vulkan or GL
   backend before dumping the PNG.
 - `TH07_FAST_BOOT=1` is reserved for harness fast startup; `TH07_NO_AUDIO=1`
   disables live audio for deterministic captures.
@@ -178,7 +178,7 @@ them.
 | World-record replay stages exact | 22 | 156 | 14.10% |
 | Engineering guardrails | 3 | 3 | 100.00% |
 
-Detected Rust `#[test]` functions: 433.
+Detected Rust `#[test]` functions: 434.
 
 ### Engineering guardrails
 
@@ -240,7 +240,7 @@ Guardrails passing: 3 / 3 (100.00%).
 | service_loop_replay | headless | `test:src/app.rs::supervisor_records_and_replays_player_movement_deterministically` | covered | Supervisor frame loop deterministic replay of player movement |
 | title_vulkan | live-assets | `example:tools/verify_gameplay.rs::title_vulkan` | covered | Boot title frame on Vulkan with real assets |
 | stage1_vulkan | live-assets | `example:tools/verify_gameplay.rs::stage1_vulkan` | covered | Stage 1 gameplay frame differs from title and is non-blank |
-| gl_zink_fallback | live-assets | `example:tools/verify_gameplay.rs::gl_zink_fallback` | covered | Title renders through OpenGL/Mesa Zink fallback |
+| gl_zink_fallback | live-assets | `example:tools/verify_gameplay.rs::gl_zink_fallback` | covered | Title renders through OpenGL/EGL (Mesa Zink) in the pure gl-feature build |
 | menu_open | live-assets | `example:tools/verify_gameplay.rs::menu_open` | covered | Difficulty Select menu opened with scripted confirm input renders non-blank |
 | stage1_boss_and_spellcard | live-assets | `example:tools/verify_gameplay.rs::stage1_boss_and_spellcard` | covered | 4-life sandbox Stage 1 run captures the Cirno boss spellcard frame with active countdown |
 | pause_menu | live-assets | `example:tools/verify_gameplay.rs::pause_menu` | covered | Pause menu overlay renders over Stage 1 after scripted Escape and differs from unpaused control |

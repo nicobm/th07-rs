@@ -1,4 +1,6 @@
-//! End-to-end headless Wayland + Vulkan/GL verifier for `th07`.
+//! End-to-end headless Wayland + Vulkan/GL verifier for `th07` (tests the
+//! single backend compiled into the binary: `vulkan` by default, or `gl` when
+//! built with `--no-default-features --features gl`).
 //!
 //! Launches the compiled `th07` binary against real Touhou 07 assets, drives
 //! scripted inputs from the Title Screen into Stage 1 gameplay, dumps PNG
@@ -41,6 +43,7 @@ const CASE_RESULT_NAME_ENTRY: &str = "result_name_entry_live";
 const CASE_REPLAY_RECORD: &str = "replay_record_and_playback";
 const CASE_ENDING: &str = "ending_playback";
 const CASE_LIVE_AUDIO: &str = "live_audio_bgm_sfx";
+#[cfg(feature = "gl")]
 const CASE_GL_ZINK_FALLBACK: &str = "gl_zink_fallback";
 
 fn link_asset(src: &Path, dst: &Path) -> Result<(), String> {
@@ -250,7 +253,6 @@ fn run_capture_env(
     dump_frame: u32,
     exit_frame: u32,
     script: &str,
-    backend: Option<&str>,
     extra_env: &[(&str, Option<&str>)],
 ) -> Result<(u32, u32, usize), String> {
     let _ = std::fs::remove_file(out_png);
@@ -264,13 +266,9 @@ fn run_capture_env(
         .env("TH07_DUMP_FRAME", out_png)
         .env("TH07_DUMP_AT_FRAME", dump_frame.to_string())
         .env("TH07_EXIT_AFTER_FRAMES", exit_frame.to_string())
-        .env_remove("TH07_SCRIPT_KEYS")
-        .env_remove("TH07_BACKEND");
+        .env_remove("TH07_SCRIPT_KEYS");
     if !script.is_empty() {
         cmd.env("TH07_SCRIPT_KEYS", script);
-    }
-    if let Some(b) = backend {
-        cmd.env("TH07_BACKEND", b);
     }
     for (key, value) in extra_env {
         match value {
@@ -298,18 +296,8 @@ fn run_capture(
     dump_frame: u32,
     exit_frame: u32,
     script: &str,
-    backend: Option<&str>,
 ) -> Result<(u32, u32, usize), String> {
-    run_capture_env(
-        bin,
-        assets_dir,
-        out_png,
-        dump_frame,
-        exit_frame,
-        script,
-        backend,
-        &[],
-    )
+    run_capture_env(bin, assets_dir, out_png, dump_frame, exit_frame, script, &[])
 }
 
 type PulseMonitorHandle = (Arc<AtomicBool>, std::thread::JoinHandle<(f32, usize)>);
@@ -371,7 +359,6 @@ fn run_capture_with_audio_monitor(
         dump_frame,
         exit_frame,
         script,
-        None,
         extra_env,
     );
     stop.store(true, Ordering::Relaxed);
@@ -422,14 +409,14 @@ fn main() {
     let gl_png = tmp.join("th07_verify_gl.png");
 
     println!("[1/20] {CASE_TITLE_VULKAN}: Capturing Title Screen (Vulkan)...");
-    let (tw, th, t_colors) = run_capture(&bin, &assets_dir, &title_png, 25, 35, "", None)
+    let (tw, th, t_colors) = run_capture(&bin, &assets_dir, &title_png, 25, 35, "")
         .expect("title screen capture failed");
     println!("  OK: {tw}x{th}, {t_colors} quantized colors ({})", title_png.display());
     assert!(t_colors > 40, "title screen looks blank ({t_colors} colors)");
 
     println!("[2/20] {CASE_MENU_OPEN}: Capturing Difficulty Select menu after scripted confirm...");
     let (mw, mh, m_colors) =
-        run_capture(&bin, &assets_dir, &menu_png, 45, 55, "20-23:z", None)
+        run_capture(&bin, &assets_dir, &menu_png, 45, 55, "20-23:z")
             .expect("menu open capture failed");
     println!("  OK: {mw}x{mh}, {m_colors} quantized colors ({})", menu_png.display());
     assert!(m_colors > 40, "menu screen looks blank ({m_colors} colors)");
@@ -437,7 +424,7 @@ fn main() {
     println!("[3/20] {CASE_OPTIONS_KEY_CONFIG}: Capturing Options and Key Config screens...");
     let options_script = "20-23:s,30-33:s,40-43:s,50-53:s,60-63:s,70-73:z";
     let (ow, oh, o_colors) =
-        run_capture(&bin, &assets_dir, &options_png, 90, 100, options_script, None)
+        run_capture(&bin, &assets_dir, &options_png, 90, 100, options_script)
             .expect("options menu capture failed");
     println!("  OK options: {ow}x{oh}, {o_colors} quantized colors");
     assert!(o_colors > 40, "options screen looks blank ({o_colors} colors)");
@@ -445,7 +432,7 @@ fn main() {
         "{options_script},90-93:s,100-103:s,110-113:s,120-123:s,130-133:s,140-143:s,150-153:s,160-163:z"
     );
     let (kw, kh, k_colors) =
-        run_capture(&bin, &assets_dir, &keyconfig_png, 185, 195, &keyconfig_script, None)
+        run_capture(&bin, &assets_dir, &keyconfig_png, 185, 195, &keyconfig_script)
             .expect("key config capture failed");
     println!("  OK key config: {kw}x{kh}, {k_colors} quantized colors");
     assert!(k_colors > 40, "key config screen looks blank ({k_colors} colors)");
@@ -470,7 +457,6 @@ fn main() {
         130,
         140,
         options_save_script,
-        None,
     )
     .expect("options save capture failed");
     println!("  OK options save: {osw}x{osh}, {os_colors} quantized colors");
@@ -490,14 +476,14 @@ fn main() {
     println!("[5/20] {CASE_MUSIC_ROOM}: Capturing Music Room list and selected-track comment...");
     let music_script = "20-23:s,30-33:s,40-43:s,50-53:s,60-63:z";
     let (mlw, mlh, ml_colors) =
-        run_capture(&bin, &assets_dir, &music_list_png, 150, 160, music_script, None)
+        run_capture(&bin, &assets_dir, &music_list_png, 150, 160, music_script)
             .expect("music room list capture failed");
     println!("  OK music list: {mlw}x{mlh}, {ml_colors} quantized colors");
     assert!(ml_colors > 40, "music room list looks blank ({ml_colors} colors)");
     let music_select_script =
         "20-23:s,30-33:s,40-43:s,50-53:s,60-63:z,90-93:s,110-113:z";
     let (mcw, mch, mc_colors) =
-        run_capture(&bin, &assets_dir, &music_comment_png, 150, 160, music_select_script, None)
+        run_capture(&bin, &assets_dir, &music_comment_png, 150, 160, music_select_script)
             .expect("music comment capture failed");
     println!("  OK music comment: {mcw}x{mch}, {mc_colors} quantized colors");
     assert!(mc_colors > 40, "music comment screen looks blank ({mc_colors} colors)");
@@ -516,14 +502,13 @@ fn main() {
         165,
         175,
         stage_enter_script,
-        None,
     )
     .expect("stage1 pause control capture failed");
     println!("  OK control: {pcw}x{pch}, {pc_colors} quantized colors");
     assert!(pc_colors > 40, "stage1 control frame looks blank");
     let pause_script = "20-23:z,40-43:z,60-63:z,130-133:esc";
     let (pw, ph, p_colors) =
-        run_capture(&bin, &assets_dir, &pause_png, 165, 175, pause_script, None)
+        run_capture(&bin, &assets_dir, &pause_png, 165, 175, pause_script)
             .expect("pause menu capture failed");
     println!("  OK pause: {pw}x{ph}, {p_colors} quantized colors");
     assert!(p_colors > 40, "pause screen looks blank ({p_colors} colors)");
@@ -536,13 +521,13 @@ fn main() {
     println!("[7/20] {CASE_RESULT_MENU}: Capturing Result menu difficulty select and score page...");
     let result_script = "20-23:s,30-33:s,40-43:s,50-53:z";
     let (rdw, rdh, rd_colors) =
-        run_capture(&bin, &assets_dir, &result_difficulty_png, 150, 160, result_script, None)
+        run_capture(&bin, &assets_dir, &result_difficulty_png, 150, 160, result_script)
             .expect("result difficulty capture failed");
     println!("  OK result difficulty: {rdw}x{rdh}, {rd_colors} quantized colors");
     assert!(rd_colors > 40, "result difficulty screen looks blank");
     let result_scores_script = "20-23:s,30-33:s,40-43:s,50-53:z,140-143:z";
     let (rsw, rsh, rs_colors) =
-        run_capture(&bin, &assets_dir, &result_scores_png, 210, 220, result_scores_script, None)
+        run_capture(&bin, &assets_dir, &result_scores_png, 210, 220, result_scores_script)
             .expect("result score capture failed");
     println!("  OK result scores: {rsw}x{rsh}, {rs_colors} quantized colors");
     assert!(rs_colors > 40, "result score screen looks blank");
@@ -554,7 +539,7 @@ fn main() {
 
     println!("[8/20] {CASE_DEMO_REPLAY}: Letting the title idle into built-in demo replay playback...");
     let (dw, dh, d_colors) =
-        run_capture(&bin, &assets_dir, &demo_png, 920, 940, "", None)
+        run_capture(&bin, &assets_dir, &demo_png, 920, 940, "")
             .expect("demo replay capture failed");
     println!("  OK demo: {dw}x{dh}, {d_colors} quantized colors");
     assert!(d_colors > 40, "demo replay frame looks blank ({d_colors} colors)");
@@ -567,7 +552,7 @@ fn main() {
     println!("[9/20] {CASE_STAGE1_VULKAN}: Capturing Stage 1 Gameplay (3D STD + ECL + ANM sprites)...");
     let script = "20-23:z,40-43:z,60-63:z,90-240:z,150-240:shift";
     let (sw, sh, s_colors) =
-        run_capture(&bin, &assets_dir, &stage1_png, 220, 235, script, None)
+        run_capture(&bin, &assets_dir, &stage1_png, 220, 235, script)
             .expect("stage 1 capture failed");
     println!("  OK: {sw}x{sh}, {s_colors} quantized colors ({})", stage1_png.display());
     assert!(s_colors > 40, "stage 1 frame looks blank ({s_colors} colors)");
@@ -580,7 +565,6 @@ fn main() {
         2800,
         2820,
         stage_enter_script,
-        None,
     )
     .expect("retry flow capture failed");
     println!("  OK retry: {rw}x{rh}, {r_colors} quantized colors");
@@ -610,7 +594,6 @@ fn main() {
             290,
             305,
             &stage_script,
-            None,
         )
         .expect("practice stage capture failed");
         println!("  OK practice stage {stage}: {w}x{h}, {colors} quantized colors");
@@ -633,7 +616,6 @@ fn main() {
             290,
             305,
             &extra_script,
-            None,
         )
         .expect("extra difficulty capture failed");
         println!("  OK {label} stage {stage_num}: {w}x{h}, {colors} quantized colors");
@@ -701,7 +683,6 @@ fn main() {
                 capture_frame,
                 exit_frame,
                 &script,
-                None,
             )
             .expect("shot/difficulty matrix capture failed");
             assert!(
@@ -733,7 +714,7 @@ fn main() {
     let replay_png = tmp.join("th07_verify_replay.png");
     let replay_script = "20-23:s,30-33:s,40-43:z,70-73:z";
     let (rpw, rph, rp_colors) =
-        run_capture(&bin, replay_sandbox.path(), &replay_png, 180, 195, replay_script, None)
+        run_capture(&bin, replay_sandbox.path(), &replay_png, 180, 195, replay_script)
             .expect("replay browser playback capture failed");
     println!("  OK replay playback: {rpw}x{rph}, {rp_colors} quantized colors");
     assert!(rp_colors > 40, "replay playback frame looks blank");
@@ -755,7 +736,6 @@ fn main() {
         3500,
         3520,
         stage_enter_script,
-        None,
     )
     .expect("stage1 boss capture failed");
     println!("  OK boss: {bw}x{bh}, {b_colors} quantized colors");
@@ -772,7 +752,7 @@ fn main() {
     let remap_png = tmp.join("th07_verify_key_remap.png");
     let remap_script = "20-23:s,30-33:s,40-43:s,50-53:s,60-63:s,70-73:z,90-93:s,100-103:s,110-113:s,120-123:s,130-133:s,140-143:s,150-153:s,160-163:z,180-183:z,200-203:q,230-233:esc";
     let (rmw, rmh, rm_colors) =
-        run_capture(&bin, remap_sandbox.path(), &remap_png, 222, 260, remap_script, None)
+        run_capture(&bin, remap_sandbox.path(), &remap_png, 222, 260, remap_script)
             .expect("key remap capture failed");
     println!("  OK key remap: {rmw}x{rmh}, {rm_colors} quantized colors");
     assert!(rm_colors > 40, "key remap frame looks blank");
@@ -795,7 +775,7 @@ fn main() {
     let name_png = tmp.join("th07_verify_result_name_entry.png");
     let name_script = "20-23:z,40-43:z,60-63:z,2800-2803:z";
     let (nw, nh, n_colors) =
-        run_capture(&bin, name_sandbox.path(), &name_png, 2900, 2920, name_script, None)
+        run_capture(&bin, name_sandbox.path(), &name_png, 2900, 2920, name_script)
             .expect("result name-entry capture failed");
     println!("  OK name entry: {nw}x{nh}, {n_colors} quantized colors");
     assert!(n_colors > 40, "result name-entry frame looks blank");
@@ -820,7 +800,6 @@ fn main() {
         3120,
         3320,
         record_script,
-        None,
     )
     .expect("replay record/save capture failed");
     println!("  OK replay save prompt: {rcw}x{rch}, {rc_colors} quantized colors");
@@ -845,7 +824,6 @@ fn main() {
         180,
         195,
         replay_script,
-        None,
     )
     .expect("recorded replay playback capture failed");
     println!("  OK recorded replay playback: {rpw}x{rph}, {rp_colors} quantized colors");
@@ -866,7 +844,6 @@ fn main() {
         420,
         440,
         "",
-        None,
         &[("TH07_VERIFY_START", Some("ending"))],
     )
     .expect("ending epilogue capture failed");
@@ -885,7 +862,6 @@ fn main() {
         180,
         200,
         "",
-        None,
         &[("TH07_VERIFY_START", Some("staff_roll"))],
     )
     .expect("staff roll capture failed");
@@ -943,12 +919,16 @@ fn main() {
     );
     drop(sfx_sandbox);
 
-    println!("[20/20] {CASE_GL_ZINK_FALLBACK}: Capturing Title Screen via OpenGL / Mesa Zink fallback...");
-    let (gw, gh, g_colors) =
-        run_capture(&bin, &assets_dir, &gl_png, 25, 35, "", Some("gl"))
+    #[cfg(feature = "gl")]
+    {
+        println!("[20/20] {CASE_GL_ZINK_FALLBACK}: Capturing Title Screen with the pure OpenGL/EGL backend...");
+        let (gw, gh, g_colors) = run_capture(&bin, &assets_dir, &gl_png, 25, 35, "")
             .expect("OpenGL fallback capture failed");
-    println!("  OK: {gw}x{gh}, {g_colors} quantized colors ({})", gl_png.display());
-    assert!(g_colors > 40, "GL fallback frame looks blank ({g_colors} colors)");
+        println!("  OK: {gw}x{gh}, {g_colors} quantized colors ({})", gl_png.display());
+        assert!(g_colors > 40, "GL fallback frame looks blank ({g_colors} colors)");
+    }
+    #[cfg(not(feature = "gl"))]
+    let _ = &gl_png;
 
     println!("All live Wayland gameplay verifications passed!");
 }

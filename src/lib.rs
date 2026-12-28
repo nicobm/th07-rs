@@ -34,7 +34,7 @@ pub mod lzss;
 pub mod mainmenu;
 pub mod midi;
 pub mod musicscreen;
-#[cfg(feature = "vulkan")]
+#[cfg(feature = "platform")]
 pub mod platform;
 pub mod player;
 pub mod replay;
@@ -46,3 +46,14 @@ pub mod stage;
 pub mod timer;
 pub mod unsorted;
 pub mod version;
+
+#[cfg(all(
+    feature = "platform",
+    not(any(feature = "vulkan", feature = "gl"))
+))]
+compile_error!("the `platform` feature requires either `vulkan` or `gl`");
+#[cfg(all(feature = "vulkan", feature = "gl"))]
+compile_error!(
+    "the `vulkan` and `gl` features are mutually exclusive; use \
+     `--no-default-features --features gl` for the pure OpenGL/EGL build"
+);

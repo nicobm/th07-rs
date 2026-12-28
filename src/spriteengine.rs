@@ -1106,7 +1106,7 @@ impl AnmManager {
     fn upload_gpu_texture(&mut self, tex_id: i32, td: &AnmTextureData) {
         let generation = self.texture_generations.entry(tex_id).or_insert(0);
         *generation += 1;
-        #[cfg(feature = "vulkan")]
+        #[cfg(feature = "platform")]
         crate::platform::sync_texture(
             crate::platform::TextureKey::Anm(tex_id),
             *generation,
@@ -1114,7 +1114,7 @@ impl AnmManager {
             td.height,
             &td.rgba,
         );
-        #[cfg(not(feature = "vulkan"))]
+        #[cfg(not(feature = "platform"))]
         let _ = (tex_id, td);
     }
 
@@ -1458,7 +1458,7 @@ impl AnmManager {
 }
 
 /// Converts logical 640x480 screen coordinates to Vulkan/wgpu NDC clip coordinates.
-#[cfg(feature = "vulkan")]
+#[cfg(feature = "platform")]
 #[inline]
 fn to_ndc(x: f32, y: f32) -> [f32; 4] {
     [(x / 320.0) - 1.0, 1.0 - (y / 240.0), 0.0, 1.0]
@@ -1473,7 +1473,7 @@ pub fn draw_textured_quad_corners(
     color: u32,
     additive: bool,
 ) {
-    #[cfg(feature = "vulkan")]
+    #[cfg(feature = "platform")]
     {
         use crate::platform::{decode_argb, DrawQuad, GpuVertex, PipelineKey, TextureKey};
         let col = decode_argb(color);
@@ -1500,7 +1500,7 @@ pub fn draw_textured_quad_corners(
             viewport: [0.0, 0.0, 640.0, 480.0, 0.0, 1.0],
         });
     }
-    #[cfg(not(feature = "vulkan"))]
+    #[cfg(not(feature = "platform"))]
     {
         let _ = (texture_id, corners, uvs, color, additive);
     }
@@ -1519,7 +1519,7 @@ pub fn draw_textured_quad(
     color: u32,
     additive: bool,
 ) {
-    #[cfg(feature = "vulkan")]
+    #[cfg(feature = "platform")]
     {
         use crate::platform::{decode_argb, DrawQuad, GpuVertex, PipelineKey, TextureKey};
         let hw = w * 0.5;
@@ -1558,7 +1558,7 @@ pub fn draw_textured_quad(
             viewport: [0.0, 0.0, 640.0, 480.0, 0.0, 1.0],
         });
     }
-    #[cfg(not(feature = "vulkan"))]
+    #[cfg(not(feature = "platform"))]
     let _ = (texture_id, cx, cy, w, h, rot_z, uv, color, additive);
 }
 
@@ -1574,7 +1574,7 @@ pub fn draw_quad_3d(
     fog_factors: [f32; 4],
     additive: bool,
 ) {
-    #[cfg(feature = "vulkan")]
+    #[cfg(feature = "platform")]
     {
         use crate::platform::{decode_argb, DrawQuad, GpuVertex, PipelineKey, TextureKey};
         let col = decode_argb(color);
@@ -1601,13 +1601,13 @@ pub fn draw_quad_3d(
             viewport: [32.0, 16.0, 384.0, 448.0, 0.0, 1.0],
         });
     }
-    #[cfg(not(feature = "vulkan"))]
+    #[cfg(not(feature = "platform"))]
     let _ = (texture_id, clip_corners, uvs, color, fog_rgb, fog_factors, additive);
 }
 
 /// Submits a solid colored rectangle in 640x480 logical coordinates.
 pub fn draw_solid_rect(x: f32, y: f32, w: f32, h: f32, color: u32, additive: bool) {
-    #[cfg(feature = "vulkan")]
+    #[cfg(feature = "platform")]
     {
         use crate::platform::{decode_argb, DrawQuad, GpuVertex, PipelineKey, TextureKey};
         let col = decode_argb(color);
@@ -1635,7 +1635,7 @@ pub fn draw_solid_rect(x: f32, y: f32, w: f32, h: f32, color: u32, additive: boo
             viewport: [0.0, 0.0, 640.0, 480.0, 0.0, 1.0],
         });
     }
-    #[cfg(not(feature = "vulkan"))]
+    #[cfg(not(feature = "platform"))]
     let _ = (x, y, w, h, color, additive);
 }
 
@@ -1652,7 +1652,7 @@ pub fn draw_colored_quad(
     bottom_left: u32,
     bottom_right: u32,
 ) {
-    #[cfg(feature = "vulkan")]
+    #[cfg(feature = "platform")]
     {
         use crate::platform::{decode_argb, DrawQuad, GpuVertex, PipelineKey, TextureKey};
         let pts = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)];
@@ -1680,7 +1680,7 @@ pub fn draw_colored_quad(
             viewport: [0.0, 0.0, 640.0, 480.0, 0.0, 1.0],
         });
     }
-    #[cfg(not(feature = "vulkan"))]
+    #[cfg(not(feature = "platform"))]
     let _ = (x0, y0, x1, y1, top_left, top_right, bottom_left, bottom_right);
 }
 

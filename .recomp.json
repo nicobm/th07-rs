@@ -7,7 +7,7 @@
   "project": "th07-rs",
   "status": "in-progress",
   "targets": ["Linux"],
-  "approach": "Faithful Rust translation of Cirno-Labs/th07's matching C++ decompilation (GPL-3.0-only). Native 64-bit Linux, Wayland + Vulkan (OpenGL/Zink fallback), pure-Rust oxisound-pulse audio, no SDL/X11/C.",
+  "approach": "Faithful Rust translation of Cirno-Labs/th07's matching C++ decompilation (GPL-3.0-only). Native 64-bit Linux, Wayland + pure Vulkan or pure OpenGL/EGL (compile-time feature), pure-Rust oxisound-pulse audio, no SDL/X11/C.",
   "original": {
     "region": "Japan",
     "revision": "1.00b"
@@ -19,5 +19,5 @@
     { "label": "GitHub", "url": "https://github.com/nicobm/th07-rs" }
   ],
   "tags": ["rust", "touhou", "linux", "wayland", "vulkan", "source-port"],
-  "notes": "100% safe pure-Rust (`#![forbid(unsafe_code)]`) translation of the Touhou 07 v1.00b decompilation (original Japanese edition). Runs natively on Linux x86_64 with Wayland, Vulkan (GL/Zink fallback), pure-Rust oxisound-pulse audio, plug-and-play Linux gamepads, full 24-entry EX instruction table, and wired T7RP replay recording/playback. Users must supply their own game files; the repo includes no assets."
+  "notes": "100% safe pure-Rust (`#![forbid(unsafe_code)]`) translation of the Touhou 07 v1.00b decompilation (original Japanese edition). Runs natively on Linux x86_64 with Wayland, pure Vulkan or pure OpenGL/EGL (compile-time feature), pure-Rust oxisound-pulse audio, plug-and-play Linux gamepads, full 24-entry EX instruction table, and wired T7RP replay recording/playback. Users must supply their own game files; the repo includes no assets."
 }

@@ -1,8 +1,9 @@
-//! Native platform backend: Wayland window/input via `winit`, Vulkan rendering
-//! via `wgpu` with an OpenGL (Mesa Zink) fallback. No SDL, no X11, no native
-//! build toolchain.
+//! Native platform backend: Wayland window/input via `winit`, with either pure
+//! Vulkan rendering via `wgpu` (default `vulkan` feature) or pure OpenGL/EGL
+//! (Mesa Zink) rendering (`--no-default-features --features gl`). No SDL, no
+//! X11, no native build toolchain.
 //!
-//! Everything here is feature-gated (`vulkan`). With `--no-default-features`
+//! Everything here is feature-gated (`platform`). With `--no-default-features`
 //! the crate stays headless and its tests need no display or GPU.
 
 use std::collections::HashMap;
@@ -443,18 +444,22 @@ fn scripted_capture_code(bits: u16) -> Option<KeyCode> {
     }
 }
 
-/// `GameWindow::InitD3dRendering` backend selection replacement: prefer
-/// Vulkan, but honour `TH07_BACKEND=gl` / `zink` for the OpenGL fallback.
-fn forces_gl_backend(value: Option<&str>) -> bool {
-    value.is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "gl" | "zink"))
+/// `GameWindow::InitD3dRendering` backend selection replacement: each binary
+/// compiles exactly one graphics backend selected at build time by the
+/// mutually exclusive `vulkan` / `gl` Cargo features.
+#[cfg(all(feature = "vulkan", not(feature = "gl")))]
+fn backend_order() -> [wgpu::Backends; 1] {
+    [wgpu::Backends::VULKAN]
 }
 
-fn backend_order(force_gl: bool) -> [wgpu::Backends; 2] {
-    if force_gl {
-        [wgpu::Backends::GL, wgpu::Backends::VULKAN]
-    } else {
-        [wgpu::Backends::VULKAN, wgpu::Backends::GL]
-    }
+#[cfg(all(feature = "gl", not(feature = "vulkan")))]
+fn backend_order() -> [wgpu::Backends; 1] {
+    [wgpu::Backends::GL]
+}
+
+#[cfg(all(feature = "vulkan", feature = "gl"))]
+fn backend_order() -> [wgpu::Backends; 0] {
+    []
 }
 
 fn has_xkbcommon_lib() -> bool {
@@ -1000,8 +1005,7 @@ fn fs_textured(input: VertexOutput) -> @location(0) vec4f {
                                 .map_err(|e| format!("Wayland window: {e}"))?,
                         );
 
-                        let backend_env = std::env::var("TH07_BACKEND").ok();
-                        let order = backend_order(forces_gl_backend(backend_env.as_deref()));
+                        let order = backend_order();
 
                         let mut chosen = None;
                         let mut errors = Vec::new();
@@ -2478,20 +2482,16 @@ mod tests {
         assert_eq!(last, 0.5);
     }
 
+    #[cfg(all(feature = "vulkan", not(feature = "gl")))]
     #[test]
-    fn backend_order_prefers_vulkan_unless_gl_or_zink_requested() {
-        assert!(!forces_gl_backend(None));
-        assert!(!forces_gl_backend(Some("vulkan")));
-        assert!(forces_gl_backend(Some("GL")));
-        assert!(forces_gl_backend(Some("zink")));
-        assert_eq!(
-            backend_order(false),
-            [wgpu::Backends::VULKAN, wgpu::Backends::GL]
-        );
-        assert_eq!(
-            backend_order(true),
-            [wgpu::Backends::GL, wgpu::Backends::VULKAN]
-        );
+    fn backend_order_is_vulkan_only() {
+        assert_eq!(backend_order(), [wgpu::Backends::VULKAN]);
+    }
+
+    #[cfg(all(feature = "gl", not(feature = "vulkan")))]
+    #[test]
+    fn backend_order_is_gl_only() {
+        assert_eq!(backend_order(), [wgpu::Backends::GL]);
     }
 
     #[test]

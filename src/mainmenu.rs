@@ -100,11 +100,11 @@ const KEY_CONFIG_LABELS: [&str; 12] = [
 ];
 
 fn primary_key_label(action: usize) -> String {
-    #[cfg(feature = "vulkan")]
+    #[cfg(feature = "platform")]
     {
         crate::platform::primary_key_label(action)
     }
-    #[cfg(not(feature = "vulkan"))]
+    #[cfg(not(feature = "platform"))]
     {
         let _ = action;
         "N/A".to_owned()
@@ -792,7 +792,7 @@ impl MainMenu {
                 let mut changed = false;
                 let capturing = self.key_capture_active();
                 if capturing {
-                    #[cfg(feature = "vulkan")]
+                    #[cfg(feature = "platform")]
                     if let Some(code) = crate::platform::poll_captured_key()
                         && let Some(action) = self.key_capture_action.take()
                     {
@@ -815,19 +815,19 @@ impl MainMenu {
                 } else if confirm {
                     match self.cursor {
                         0..=8 => {
-                            #[cfg(feature = "vulkan")]
+                            #[cfg(feature = "platform")]
                             {
                                 let action = KEY_CONFIG_ACTION_ROWS[self.cursor];
                                 self.key_capture_action = Some(action);
                                 crate::platform::begin_key_capture();
                             }
-                            #[cfg(not(feature = "vulkan"))]
+                            #[cfg(not(feature = "platform"))]
                             {
                                 let _ = self.cursor;
                             }
                         }
                         10 => {
-                            #[cfg(feature = "vulkan")]
+                            #[cfg(feature = "platform")]
                             crate::platform::reset_default_keys();
                             config.shot_slow = 1;
                             self.play_sfx(sfx::SELECT);
@@ -883,13 +883,13 @@ impl MainMenu {
     /// Toggles the Linux window between fullscreen and windowed mode and keeps
     /// `cfg.windowed` in sync (`Options` Window Mode row).
     fn toggle_windowed(config: &mut Th07Config) {
-        #[cfg(feature = "vulkan")]
+        #[cfg(feature = "platform")]
         {
             let next_fullscreen = !crate::platform::is_fullscreen();
             crate::platform::set_fullscreen(next_fullscreen);
             config.windowed = u8::from(!crate::platform::is_fullscreen());
         }
-        #[cfg(not(feature = "vulkan"))]
+        #[cfg(not(feature = "platform"))]
         {
             config.windowed = 1 - config.windowed.min(1);
         }
@@ -898,7 +898,7 @@ impl MainMenu {
     /// Returns from Options -> Key Config to the Options menu, canceling any
     /// in-progress key capture (`MainMenu::OnUpdateKeyConfig` Exit row).
     fn exit_key_config(&mut self) {
-        #[cfg(feature = "vulkan")]
+        #[cfg(feature = "platform")]
         crate::platform::cancel_key_capture();
         self.key_capture_action = None;
         self.play_sfx(sfx::BACK);
@@ -1431,9 +1431,9 @@ impl MainMenu {
             }
             MenuPage::Options => {
                 draw_text_centered("OPTIONS", 320.0, 52.0, 2.3, 0xffff_ccff);
-                #[cfg(feature = "vulkan")]
+                #[cfg(feature = "platform")]
                 let fs = crate::platform::is_fullscreen();
-                #[cfg(not(feature = "vulkan"))]
+                #[cfg(not(feature = "platform"))]
                 let fs = config.windowed == 0;
                 let bgm = match config.music_mode.min(2) {
                     0 => "OFF",

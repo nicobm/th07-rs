@@ -1,11 +1,11 @@
 //! `Cirno-Labs/th07/src/app.h` / `unsorted437903.cpp`: Touhou 07 `App` /
 //! `Supervisor` state machine, timing/config/audio orchestration and the
-//! 60 FPS Wayland/Vulkan/GL main loop.
+//! 60 FPS Wayland + pure Vulkan or OpenGL/EGL main loop.
 
 pub mod controller;
 
 use std::time::Instant;
-#[cfg(feature = "vulkan")]
+#[cfg(feature = "platform")]
 use std::time::Duration;
 
 use crate::spriteengine::draw_solid_rect;
@@ -378,7 +378,7 @@ impl Supervisor {
             }
             self.config.play_sounds = u8::from(snd.sfx_enabled);
         }
-        #[cfg(feature = "vulkan")]
+        #[cfg(feature = "platform")]
         {
             self.config.windowed = u8::from(!crate::platform::is_fullscreen());
         }
@@ -1410,8 +1410,8 @@ impl Supervisor {
     }
 }
 
-/// Runs the native Wayland + Vulkan/GL 60 FPS game loop.
-#[cfg(feature = "vulkan")]
+/// Runs the native Wayland + pure Vulkan or OpenGL/EGL 60 FPS game loop.
+#[cfg(feature = "platform")]
 pub fn run_game_loop() -> Result<(), String> {
     if let Some(status) = crate::platform::reexec_with_csd_fontconfig(WINDOW_TITLE) {
         return if status.success() {
@@ -1595,9 +1595,9 @@ pub fn run_game_loop() -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(not(feature = "vulkan"))]
+#[cfg(not(feature = "platform"))]
 pub fn run_game_loop() -> Result<(), String> {
-    Err("th07 was built without the `vulkan` feature".to_owned())
+    Err("th07 was built without the `platform` feature".to_owned())
 }
 
 #[cfg(test)]

@@ -63,7 +63,7 @@ drives a pure-Rust software synthesizer fed by the frame-pumped timer, and
 its DIB buffers before the original alpha-inversion and surface-copy passes.
 The Win32 `WinMain`/`GameWindow`/D3D8 layer is replaced by the Wayland/winit +
 wgpu facade with tests covering input mapping, window defaults, render-state
-defaults, vertex layout and backend selection.
+defaults, vertex layout and feature-gated pure Vulkan/OpenGL backend selection.
 
 ## How to run it
 
@@ -123,7 +123,7 @@ size below `0x00461a90`, aggregated by module using the same rules), adjust
 | `Supervisor` | `src/app.rs` | verified | 32 | 11,711 | Supervisor state machine, timing/config/audio orchestration, FPS counter and main loop |
 | `GameManager` | `src/gamemanager.rs`<br>`src/app.rs`<br>`src/resultscreen.rs` | verified | 36 | 10,530 | Stage/game session state, score/cherry/rank rules, integrity checks and run progression |
 | `EnemyEclInstr` | `src/enemy.rs` | verified | 25 | 9,680 | 24-entry EX instruction table (Alice, Youmu, Yuyuko, Prismriver and generic behaviors) |
-| `Main` | `src/bin/th07.rs`<br>`src/version.rs`<br>`build.rs`<br>`src/platform/mod.rs` | verified | 14 | 8,312 | Win32 entry point, game window procedure and D3D8 presentation replaced by Wayland/winit + wgpu Vulkan/GL facade; CLI (including --version/-V/version with SemVer label and embedded git commit plus --help), input/key binding, window defaults, render-state defaults, vertex layout, ARGB decode, backend order and CSD font handling verified by Rust tests |
+| `Main` | `src/bin/th07.rs`<br>`src/version.rs`<br>`build.rs`<br>`src/platform/mod.rs` | verified | 14 | 8,312 | Win32 entry point, game window procedure and D3D8 presentation replaced by Wayland/winit + wgpu facade with mutually exclusive compile-time pure Vulkan (`vulkan`) or pure OpenGL/EGL (`gl`) features, plus build.rs Vulkan runtime detection; CLI (including --version/-V/version with SemVer label and embedded git commit plus --help), input/key binding, window defaults, render-state defaults, vertex layout, ARGB decode, compile-time backend selection and CSD font handling verified by Rust tests |
 | `Global` | `src/core/global.rs`<br>`src/chain.rs`<br>`src/timer.rs`<br>`src/unsorted.rs`<br>`src/core/zun_math.rs`<br>`src/debugprint.rs`<br>`src/core/memory.rs`<br>`src/app/controller.rs`<br>`src/assets/mod.rs` | verified | 33 | 8,265 | Chain, timer, controller/file-system globals, error log, RNG, math helpers and no-op debug print |
 | `SoundPlayer` | `src/sound.rs`<br>`src/dsutil.rs`<br>`src/audio/output.rs` | verified | 17 | 7,712 | Sound effect queue, BGM track lookup/preload and playback control over oxisound-pulse |
 | `ReplayManager` | `src/replay/controller.rs`<br>`src/replay/file_format.rs` | verified | 13 | 7,617 | Replay recording/playback control, RNG sync and T7RP save/validation |
