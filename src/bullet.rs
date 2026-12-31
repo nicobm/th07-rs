@@ -767,7 +767,7 @@ pub(crate) fn bullet_graze_radius(
     ) -> f32 {
         let height = mgr
             .and_then(|m| m.get_entry_sprite("etama.anm", anm_entry, sprite_id))
-            .map_or_else(|| bullet_type_layout(type_idx).2, |sp| sp.height.max(sp.width));
+            .map_or_else(|| bullet_type_layout(type_idx).2, |sp| sp.height);
         let bullet_type = crate::bullet::BulletTypeId::from_u8(type_idx.clamp(0, 10) as u8);
         crate::bullet::bullet_hitbox_and_collision(bullet_type, height).0
     }

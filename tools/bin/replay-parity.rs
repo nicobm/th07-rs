@@ -33,6 +33,7 @@ struct ExpectedStage {
     expected_frames: usize,
     initial_seed: u16,
     recorded_events: Vec<u16>,
+    recorded_inputs: Vec<u16>,
 }
 
 #[derive(Clone, Debug)]
@@ -78,6 +79,7 @@ fn parse_replay_plan(path: &Path) -> Result<ReplayPlan, String> {
             expected_frames: stage.inputs.len(),
             initial_seed: stage.stage_rng_seed as u16,
             recorded_events: stage.inputs.iter().map(|i| i.input_key).collect(),
+            recorded_inputs: stage.inputs.iter().map(|i| i.frame_num).collect(),
         });
     }
     if stages.is_empty() {
@@ -103,10 +105,49 @@ fn run_single_replay(plan: &ReplayPlan) -> Result<Vec<ObservedStage>, String> {
     if std::env::var_os("TH07_TRACE_ITEMS").is_some() {
         eprintln!("  [sht] {:?}", sup.player.sht_header);
     }
+    if std::env::var_os("TH07_DUMP_SHT").is_some() {
+        for (label, file) in [("unfocused", &sup.player.sht), ("focused", &sup.player.sht_focus)] {
+            if let Some(file) = file {
+                eprintln!("=== SHT {label} levels={} ===", file.levels.len());
+                for (li, level) in file.levels.iter().enumerate() {
+                    eprintln!("  level[{li}] maxPower={} entries={}", level.required_power, level.entries.len());
+                    for (ei, e) in level.entries.iter().enumerate() {
+                        eprintln!("    [{ei}] {:?}", e);
+                    }
+                }
+            }
+        }
+    }
 
     let trace_stage: Option<i32> = env::var("TH07_TRACE_STAGE")
         .ok()
         .and_then(|v| v.parse().ok());
+    if let Ok(tl_str) = env::var("TH07_DUMP_TIMELINE")
+        && let Some(ecl) = sup.combat.as_ref().and_then(|c| c.ecl.as_ref())
+    {
+        for tok in tl_str.split(',') {
+            if let Ok(ti) = tok.trim().parse::<usize>()
+                && let Some(tl) = ecl.timelines.get(ti)
+            {
+                eprintln!("=== ECL timeline {ti} ({} instrs) ===", tl.len());
+                for (ii, ins) in tl.iter().enumerate() {
+                    eprintln!(
+                        "  [{ii:03}] t={:4} op={:2} arg0={:3} size={:3} args_f={:?} args_i={:?}",
+                        ins.time,
+                        ins.opcode,
+                        ins.arg0,
+                        ins.size,
+                        (0..ins.args.len() / 4)
+                            .map(|k| ins.arg_f32(k))
+                            .collect::<Vec<_>>(),
+                        (0..ins.args.len() / 4)
+                            .map(|k| ins.arg_i32(k))
+                            .collect::<Vec<_>>()
+                    );
+                }
+            }
+        }
+    }
     if let Ok(sub_str) = env::var("TH07_DUMP_SUB")
         && let Some(ecl) = sup.combat.as_ref().and_then(|c| c.ecl.as_ref())
     {
@@ -358,7 +399,7 @@ fn run_single_replay(plan: &ReplayPlan) -> Result<Vec<ObservedStage>, String> {
                         .bullets
                         .iter()
                         .filter(|b| b.bullet_state == 1)
-                        .take(8)
+                        .take(32)
                         .map(|b| {
                             format!(
                                 "({:.1},{:.1} hb={:.0}x{:.0} d={})",
@@ -442,7 +483,13 @@ fn run_single_replay(plan: &ReplayPlan) -> Result<Vec<ObservedStage>, String> {
                         })
                         .unwrap_or_default();
                     eprintln!(
-                        "  [f={f}] p=({:.2},{:.2}) ev=0x{:04x}/rec[f+1]=0x{:04x} tl={} fx={} rng=0x{rng_seed:04x}#{rng_count} eb={ebullets_desc} lasers=[{lasers_desc}] items={items_desc} pb=[{pbullets_desc}] enemies=[{enemies_desc}]",
+                        "  [f={f}] in=0x{:04x} app=0x{:04x} p=({:.2},{:.2}) ev=0x{:04x}/rec[f+1]=0x{:04x} tl={} fx={} rng=0x{rng_seed:04x}#{rng_count} eb={ebullets_desc} lasers=[{lasers_desc}] items={items_desc} pb=[{pbullets_desc}] enemies=[{enemies_desc}]",
+                        plan.stages
+                            .get(observed.len())
+                            .and_then(|s| s.recorded_inputs.get(f as usize))
+                            .copied()
+                            .unwrap_or(0),
+                        sup.prev_game_input,
                         sup.player.x,
                         sup.player.y,
                         sup.game.last_replay_event_flags,

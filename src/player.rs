@@ -2527,4 +2527,48 @@ mod tests {
         );
         assert_eq!(dmg_hit, 24, "integer-tick slowdown frame deals normal damage");
     }
+
+    #[test]
+    fn fire_homing_bullet_preserves_base_speed_for_subsequent_homing_updates() {
+        // `player.cpp:209-211`: Sakuya A homing fire sets initial velocity at
+        // `1.5 * entry.speed` without overwriting `bullet.speed`, so subsequent
+        // homing frames keep steering at `entry.speed`.
+        let mut p = player_with_sht();
+        p.x = 200.0;
+        p.y = 300.0;
+        p.sakuya_target_position = [200.0, 100.0];
+        let entry = ShtEntry {
+            fire_interval: 5,
+            fire_offset: 0,
+            offset: [0.0, 0.0],
+            hitbox_size: [12.0, 12.0],
+            angle: -std::f32::consts::FRAC_PI_2,
+            speed: 10.0,
+            damage: 14,
+            option: 0,
+            bullet_state2: 1,
+            anm_file_idx: 0,
+            sound_idx: -1,
+            fire_callback: ShtFireFunc::Homing,
+            update_callback: ShtUpdateFunc::Homing,
+            draw_callback: ShtDrawFunc::None,
+            hit_callback: ShtHitFunc::None,
+        };
+        if let Some(sht) = p.sht.as_mut() {
+            sht.levels[0].entries = vec![entry.clone()];
+        }
+        p.spawn_bullets(0, 0, None);
+        assert_eq!(p.bullets.len(), 1);
+        let b = &p.bullets[0];
+        assert!(
+            (b.speed - 10.0).abs() < 1e-4,
+            "bullet.speed must stay at entry.speed (10.0), got {}",
+            b.speed
+        );
+        let vel_mag = b.vx.hypot(b.vy);
+        assert!(
+            (vel_mag - 15.0).abs() < 1e-3,
+            "initial velocity magnitude must be 1.5 * entry.speed (15.0), got {vel_mag}"
+        );
+    }
 }

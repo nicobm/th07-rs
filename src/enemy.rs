@@ -673,6 +673,13 @@ pub struct CombatWorld {
     pub timeline_indices: Vec<usize>,
     pub timeline_times: Vec<i32>,
     pub timeline_time_subs: Vec<f32>,
+    /// `EnemyManager::frameTimer` (`enemy.h:461`): ticked once per
+    /// `EnemyManager::OnUpdate` (`enemy.cpp:1056`) regardless of boss presence
+    /// or dialogue, driving periodic rank increases (`enemy.cpp:617`).
+    /// Initialised to `(0, 0, 0.0)` by `memset` in `EnemyManager::Initialize`.
+    pub frame_timer: i32,
+    pub frame_timer_prev: i32,
+    pub frame_timer_sub: f32,
     pub pending_msg: Option<i32>,
     pub enemies: Vec<Enemy>,
     /// Active bullets kept in ascending fixed-pool slot order.
@@ -1049,6 +1056,9 @@ impl CombatWorld {
             timeline_indices: vec![0; tl_count],
             timeline_times: vec![0; tl_count],
             timeline_time_subs: vec![0.0; tl_count],
+            frame_timer: 0,
+            frame_timer_prev: 0,
+            frame_timer_sub: 0.0,
             pending_msg: None,
             enemies: Vec::with_capacity(64),
             bullets: Vec::with_capacity(1024),
@@ -1721,16 +1731,16 @@ impl CombatWorld {
         if player.pending_stop_bullet_movement {
             player.pending_stop_bullet_movement = false;
             // `BulletManager::StopAllBullets` (`bullet.cpp:1309-1329`): zeroes
-            // velocity, acceleration, turn/accel speeds, scalar speed and color.
+            // `velocity`, `speed`, color, and the unused legacy TH06 `accel` /
+            // `turnSpeed` / `accelSpeed` fields; it does NOT clear `ex[1]` /
+            // `ex[2]` command states, so active `0x10`/`0x20` commands keep
+            // accelerating/turning stopped bullets.
             for b in &mut self.bullets {
                 if !b.active {
                     continue;
                 }
                 b.vx = 0.0;
                 b.vy = 0.0;
-                b.cmd_states[1].vec = [0.0, 0.0];
-                b.cmd_states[2].angle = 0.0;
-                b.cmd_states[2].speed = 0.0;
                 b.speed = 0.0;
                 b.sprite_offset = 0;
                 b.sprite_id = b.base_sprite_id;
@@ -6030,11 +6040,14 @@ impl CombatWorld {
             MAX_BULLETS.saturating_sub(self.bullets.iter().filter(|b| b.active).count());
         out.bullet_pool_blocked = self.prev_bullet_count >= MAX_BULLETS;
 
-        // Exact port of `EnemyManager.cpp:625-633`: periodic rank increase
-        // while no dialogue script is active.
+        // Exact port of `EnemyManager::OnUpdate` (`enemy.cpp:613-621`):
+        // periodic rank increase on `mgr->frameTimer` while no dialogue is
+        // running (continues ticking during boss fights unlike the timeline).
         if !msg_wait {
             let timer_limit = (2400 - state.lives.max(0) * 240).max(1);
-            if self.timeline_time > 0 && self.timeline_time % timer_limit == 0 {
+            if self.frame_timer != self.frame_timer_prev
+                && self.frame_timer % timer_limit == 0
+            {
                 state.add_sub_rank(100);
             }
         }
@@ -7102,6 +7115,14 @@ impl CombatWorld {
         }
 
         self.apply_player_events(player, state, mgr);
+
+        // `EnemyManager::OnUpdate` (`enemy.cpp:1056`): `mgr->frameTimer.Tick()`.
+        self.frame_timer_prev = self.frame_timer;
+        crate::timer::tick_timer(
+            &mut self.frame_timer,
+            &mut self.frame_timer_sub,
+            self.effective_framerate_multiplier,
+        );
 
         // `EffectManager::OnUpdate` (calc chain priority 11: after
         // `EnemyManager` priority 10, before `BulletManager` priority 12).
@@ -14210,5 +14231,63 @@ mod tests {
             0,
             "capped pool with 0 remaining slots must not consume g_Rng"
         );
+    }
+
+    #[test]
+    fn stop_all_bullets_preserves_ex1_and_ex2_command_states() {
+        // `bullet.cpp:1309-1329`: `StopAllBullets` zeroes velocity, speed and
+        // color, but leaves `ex[1]` (0x10 accel vector) and `ex[2]` (0x20 turn
+        // angle/speed) intact so active commands keep moving stopped bullets.
+        let mut world = world_with_sub(vec![]);
+        let mut b = make_test_bullet(1, 3, PLAYFIELD_X + 192.0, PLAYFIELD_Y + 150.0, 0.0, 2.0);
+        b.ex_flags = 0x10 | 0x20;
+        b.cmd_states[1].vec = [0.25, -0.5];
+        b.cmd_states[2].angle = 0.1;
+        b.cmd_states[2].speed = 0.2;
+        world.bullets.push(b);
+
+        let mut player = Player::new(ShotType::SakuyaB);
+        player.pending_stop_bullet_movement = true;
+        let mut state = GameState::default();
+        world.apply_player_events(&mut player, &mut state, None);
+
+        let b = &world.bullets[0];
+        assert_eq!(b.vx, 0.0);
+        assert_eq!(b.vy, 0.0);
+        assert_eq!(b.speed, 0.0);
+        assert_eq!(b.sprite_offset, 0);
+        assert_eq!(b.cmd_states[1].vec, [0.25, -0.5]);
+        assert_eq!(b.cmd_states[2].angle, 0.1);
+        assert_eq!(b.cmd_states[2].speed, 0.2);
+    }
+
+    #[test]
+    fn frame_timer_periodic_rank_increase_runs_during_boss_fights_and_skips_frame_zero() {
+        // `enemy.cpp:613-621, 1056`: periodic rank increase uses
+        // `mgr->frameTimer` (which ticks during boss fights unlike the stage
+        // timeline) and requires `HasTicked()` so frame 0 does not fire.
+        let mut world = world_with_sub(vec![]);
+        world.boss_spawned = true;
+        let mut player = Player::new(ShotType::ReimuA);
+        let mut state = GameState { lives: 5, subrank: 0, ..GameState::default() }; // period = 1200
+        let rank_before = state.rank;
+
+        // Frame 0: frame_timer == frame_timer_prev == 0 -> HasTicked() is false.
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(state.subrank, 0, "frame 0 must not trigger periodic subrank");
+        assert_eq!(world.frame_timer, 1);
+
+        // Jump right before the 1200-frame mark with timeline frozen by boss.
+        world.timeline_time = 0;
+        world.frame_timer = 1199;
+        world.frame_timer_prev = 1198;
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(state.subrank, 0);
+        assert_eq!(world.frame_timer, 1200);
+
+        // Frame 1200: HasTicked() is true and 1200 % 1200 == 0 -> +100 subrank.
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(state.rank, rank_before + 1, "+100 subrank carries into rank");
+        assert_eq!(world.timeline_time, 0, "timeline stayed frozen during boss");
     }
 }

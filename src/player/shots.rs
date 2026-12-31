@@ -361,7 +361,6 @@ impl Player {
                 let speed = entry.speed * 1.5;
                 bullet.vx = angle.cos() * speed;
                 bullet.vy = angle.sin() * speed;
-                bullet.speed = speed;
                 bullet.angle = angle;
             }
             true
