@@ -130,7 +130,14 @@ fn run_single_replay(plan: &ReplayPlan) -> Result<Vec<ObservedStage>, String> {
             }
         }
     }
-    let trace_events = env::var_os("TH07_TRACE_EVENTS").is_some();
+    let trace_events_offset: Option<usize> = env::var("TH07_TRACE_EVENTS").ok().map(|v| {
+        if v == "0" {
+            0
+        } else {
+            1
+        }
+    });
+    let trace_events = trace_events_offset.is_some();
     let parsed_bundle = if trace_events {
         parse_replay(&plan.raw_bytes).ok()
     } else {
@@ -204,22 +211,39 @@ fn run_single_replay(plan: &ReplayPlan) -> Result<Vec<ObservedStage>, String> {
     if let Some((st, sub_id)) = dump_ecl_spec {
         dumped_ecl = dump_ecl_now(&sup, st, sub_id);
     }
-    if let Ok(spec) = std::env::var("TH07_DUMP_ANM_SCRIPT")
-        && let Some((anm_name, sid_str)) = spec.split_once(':')
-        && let Ok(sid) = sid_str.parse::<u32>()
-        && let Ok(anm) = th07::spriteengine::global_anm().lock()
-        && let Some(loaded) = anm.get(anm_name)
-    {
-        let base = loaded.script_sprite_offsets.get(&sid).copied().unwrap_or(0);
-        eprintln!("  [anm-dump] {anm_name} script {sid} sprite_base={base} sprites={:?}",
-            loaded.sprites.keys().copied().collect::<std::collections::BTreeSet<_>>());
-        if let Some(instrs) = loaded.scripts.get(&sid) {
-            for ins in instrs {
-                let argc = ins.args.len() / 4;
-                let args: Vec<i32> = (0..argc).map(|k| ins.arg_i32(k)).collect();
-                eprintln!("    off={:3} t={:3} op={:2} fl=0x{:x} args={args:?}", ins.offset, ins.time, ins.opcode, ins.flags);
+    let dump_anm_spec: Option<(String, u32)> = std::env::var("TH07_DUMP_ANM_SCRIPT")
+        .ok()
+        .and_then(|s| {
+            let (name, sid) = s.split_once(':')?;
+            Some((name.to_owned(), sid.parse().ok()?))
+        });
+    let mut dumped_anm = false;
+    let dump_anm_now = |anm_name: &str, sid: u32| -> bool {
+        if let Ok(anm) = th07::spriteengine::global_anm().lock()
+            && let Some(loaded) = anm.get(anm_name)
+        {
+            let base = loaded.script_sprite_offsets.get(&sid).copied().unwrap_or(0);
+            let sp_dims: Vec<(i32, f32, f32)> = loaded
+                .sprites
+                .iter()
+                .map(|(&k, v)| (k, v.width, v.height))
+                .collect();
+            eprintln!("  [anm-dump] {anm_name} script {sid} sprite_base={base} sprites={sp_dims:?}");
+            if let Some(instrs) = loaded.scripts.get(&sid) {
+                for ins in instrs {
+                    let argc = ins.args.len() / 4;
+                    let args: Vec<i32> = (0..argc).map(|k| ins.arg_i32(k)).collect();
+                    eprintln!("    off={:3} t={:3} op={:2} fl=0x{:x} args={args:?}", ins.offset, ins.time, ins.opcode, ins.flags);
+                }
+            } else {
+                eprintln!("    <script {sid} not found; scripts={:?}>", loaded.scripts.keys().collect::<std::collections::BTreeSet<_>>());
             }
+            return true;
         }
+        false
+    };
+    if let Some((ref name, sid)) = dump_anm_spec {
+        dumped_anm = dump_anm_now(name, sid);
     }
 
     for _step in 0..MAX_FRAMES_PER_REPLAY {
@@ -287,11 +311,16 @@ fn run_single_replay(plan: &ReplayPlan) -> Result<Vec<ObservedStage>, String> {
                 if !dumped_ecl && let Some((st, sub_id)) = dump_ecl_spec {
                     dumped_ecl = dump_ecl_now(&sup, st, sub_id);
                 }
+                if !dumped_anm && let Some((ref name, sid)) = dump_anm_spec {
+                    dumped_anm = dump_anm_now(name, sid);
+                }
                 continue;
             } else {
                 stage_frames += 1;
             }
-            if let Some((lo, hi)) = trace_frame_range {
+            if let Some((lo, hi)) = trace_frame_range
+                && trace_stage.is_none_or(|s| s == stage_now)
+            {
                 let f = stage_frames.saturating_sub(1);
                 if (lo..=hi).contains(&f) {
                     let enemies_desc: String = sup
@@ -394,8 +423,26 @@ fn run_single_replay(plan: &ReplayPlan) -> Result<Vec<ObservedStage>, String> {
                             format!("{total}:[{top}]")
                         })
                         .unwrap_or_default();
+                    let lasers_desc = sup
+                        .combat
+                        .as_ref()
+                        .map(|c| {
+                            c.lasers
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, l)| l.active)
+                                .map(|(i, l)| {
+                                    format!(
+                                        "(#{i} id={} st={:?} ({:.1},{:.1}) a={:.3} so={:.1} eo={:.1} w={:.1} t={})",
+                                        l.id, l.state, l.x, l.y, l.angle, l.start_offset, l.end_offset, l.width, l.timer
+                                    )
+                                })
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        })
+                        .unwrap_or_default();
                     eprintln!(
-                        "  [f={f}] p=({:.2},{:.2}) ev=0x{:04x}/rec[f+1]=0x{:04x} tl={} fx={} rng=0x{rng_seed:04x}#{rng_count} eb={ebullets_desc} items={items_desc} pb=[{pbullets_desc}] enemies=[{enemies_desc}]",
+                        "  [f={f}] p=({:.2},{:.2}) ev=0x{:04x}/rec[f+1]=0x{:04x} tl={} fx={} rng=0x{rng_seed:04x}#{rng_count} eb={ebullets_desc} lasers=[{lasers_desc}] items={items_desc} pb=[{pbullets_desc}] enemies=[{enemies_desc}]",
                         sup.player.x,
                         sup.player.y,
                         sup.game.last_replay_event_flags,
@@ -405,21 +452,28 @@ fn run_single_replay(plan: &ReplayPlan) -> Result<Vec<ObservedStage>, String> {
                     );
                 }
             }
-            if trace_events && event_diffs_printed < 100000 {
+            if let Some(ev_off) = trace_events_offset
+                && event_diffs_printed < 100000
+            {
                 let stage_idx = observed.len();
                 if let Some(exp_stage) = plan.stages.get(stage_idx) {
                     let f = (stage_frames as usize).saturating_sub(1);
                     let obs_ev = sup.game.last_replay_event_flags;
-                    // `frames[f + 1].events` holds the events recorded during frame `f`.
-                    let rec_ev = exp_stage.recorded_events.get(f + 1).copied().unwrap_or(0);
-                    let rec_ev_same = exp_stage.recorded_events.get(f).copied().unwrap_or(0);
+                    // Vanilla TH07 records frame `f`'s events in `frames[f + 1].events`;
+                    // vpatch-recorded replays store them in `frames[f].events`.
+                    let rec_ev = exp_stage.recorded_events.get(f + ev_off).copied().unwrap_or(0);
+                    let rec_ev_other = exp_stage
+                        .recorded_events
+                        .get(f + (1 - ev_off))
+                        .copied()
+                        .unwrap_or(0);
                     if obs_ev != rec_ev {
                         event_diffs_printed += 1;
                         let (rng_seed, rng_count) = th07::core::global::with_rng(|r| {
                             (r.get_seed(), r.get_generated())
                         });
                         eprintln!(
-                            "  [ev-diff S{stage_now} f={f}] obs=0x{obs_ev:04x} rec[f+1]=0x{rec_ev:04x} rec[f]=0x{rec_ev_same:04x} pos=({:.2},{:.2}) score={} power={} cherry={} rng=0x{rng_seed:04x}#{rng_count}",
+                            "  [ev-diff S{stage_now} f={f}] obs=0x{obs_ev:04x} rec[f+{ev_off}]=0x{rec_ev:04x} other=0x{rec_ev_other:04x} pos=({:.2},{:.2}) score={} power={} cherry={} rng=0x{rng_seed:04x}#{rng_count}",
                             sup.player.x,
                             sup.player.y,
                             sup.game.score / 10,

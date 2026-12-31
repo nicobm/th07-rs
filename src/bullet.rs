@@ -141,6 +141,7 @@ pub struct BulletCommand {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct BulletCmdState {
     pub timer: i32,
+    pub timer_sub: f32,
     pub speed: f32,
     pub angle: f32,
     pub vec: [f32; 2],
@@ -251,11 +252,13 @@ pub struct EnemyBullet {
     pub more_flags: u32,
     /// `Bullet::timer2`: collision/graze age gate (`CheckGraze` requires >= 16).
     pub timer2: i32,
+    pub timer2_sub: f32,
     /// `Bullet::spawnDelay`: frames the bullet stays inert and uncollidable.
     pub spawn_delay: i32,
     /// `Bullet::state` spawning animation phase (`flags & 2 / 4 / 8`).
     pub spawn_state: BulletSpawnState,
     pub spawn_timer: i32,
+    pub spawn_timer_sub: f32,
     /// `Bullet::sprites.spriteBullet`: normal bullet ANM VM state.
     pub vm: AnmVm,
     /// Active fast/normal/slow spawn-effect VM (`spriteSpawnEffect*`) while
@@ -350,6 +353,7 @@ pub struct EnemyLaser {
     pub width: f32,
     pub target_width: f32,
     pub timer: i32,
+    pub timer_sub: f32,
     pub start_time: i32,
     pub duration: i32,
     pub end_time: i32,
@@ -597,14 +601,19 @@ pub(crate) fn update_bullet_commands(
         // 1: burst speed (the spawn "pop").
         if b.ex_flags & 1 != 0 {
             if b.cmd_states[0].timer <= 16 {
-                let boost = 5.0 - b.cmd_states[0].timer as f32 * 5.0 / 16.0;
+                let t = b.cmd_states[0].timer as f32 + b.cmd_states[0].timer_sub;
+                let boost = 5.0 - t * 5.0 / 16.0;
                 let mag = (boost + b.speed) * framerate_mul;
                 b.vx = b.angle.cos() * mag;
                 b.vy = b.angle.sin() * mag;
             } else {
                 b.ex_flags ^= 1;
             }
-            b.cmd_states[0].timer += 1;
+            crate::timer::tick_timer(
+                &mut b.cmd_states[0].timer,
+                &mut b.cmd_states[0].timer_sub,
+                framerate_mul,
+            );
         }
 
         // 0x10: accelerate toward a target velocity.
@@ -618,7 +627,11 @@ pub(crate) fn update_bullet_commands(
                     b.angle = b.vy.atan2(b.vx);
                 }
             }
-            b.cmd_states[1].timer += 1;
+            crate::timer::tick_timer(
+                &mut b.cmd_states[1].timer,
+                &mut b.cmd_states[1].timer_sub,
+                framerate_mul,
+            );
         }
 
         // 0x20: angular acceleration / deceleration.
@@ -634,7 +647,11 @@ pub(crate) fn update_bullet_commands(
                 b.vx = b.angle.cos() * mag;
                 b.vy = b.angle.sin() * mag;
             }
-            b.cmd_states[2].timer += 1;
+            crate::timer::tick_timer(
+                &mut b.cmd_states[2].timer,
+                &mut b.cmd_states[2].timer_sub,
+                framerate_mul,
+            );
         }
 
         // 0x40 relative / 0x100 absolute / 0x80 aim-at-player direction
@@ -668,14 +685,19 @@ pub(crate) fn update_bullet_commands(
                 b.speed = b.cmd_states[3].speed;
                 step_speed = b.speed;
                 b.cmd_states[3].timer = 0;
+                b.cmd_states[3].timer_sub = 0.0;
             } else {
-                step_speed =
-                    b.speed - b.cmd_states[3].timer as f32 * b.speed / duration as f32;
+                let t = b.cmd_states[3].timer as f32 + b.cmd_states[3].timer_sub;
+                step_speed = b.speed - t * b.speed / duration as f32;
             }
             let mag = step_speed * framerate_mul;
             b.vx = b.angle.cos() * mag;
             b.vy = b.angle.sin() * mag;
-            b.cmd_states[3].timer += 1;
+            crate::timer::tick_timer(
+                &mut b.cmd_states[3].timer,
+                &mut b.cmd_states[3].timer_sub,
+                framerate_mul,
+            );
         }
 
         // 0x400 / 0x800: bounce off the playfield walls.
@@ -770,7 +792,7 @@ pub(crate) fn apply_laser_ops(
                     } else {
                         props.angle1
                     };
-                    lasers.push(EnemyLaser {
+                    let new_laser = EnemyLaser {
                         id,
                         x,
                         y,
@@ -782,6 +804,7 @@ pub(crate) fn apply_laser_ops(
                         width: props.width.max(1.0),
                         target_width: props.width.max(1.0),
                         timer: 0,
+                        timer_sub: 0.0,
                         start_time: props.start_time.max(0),
                         duration: props.duration.max(0),
                         end_time: props.end_time.max(0),
@@ -801,49 +824,60 @@ pub(crate) fn apply_laser_ops(
                         color: 0xffff_77dd,
                         grazed: false,
                         active: true,
-                    });
+                    };
+                    // `BulletManager::SpawnLaser` (`bullet.cpp:583-595`): scan
+                    // the fixed 64-slot laser array from slot 0 so slot indices
+                    // stay stable for `EX 7` (`timer % 2 == li`) and `EX 8`
+                    // (`timer % 3 == li % 3`, `scriptFuncState = li + 1`).
+                    if let Some(slot) = lasers.iter_mut().find(|l| !l.active) {
+                        *slot = new_laser;
+                    } else if lasers.len() < 64 {
+                        lasers.push(new_laser);
+                    }
                 }
                 LaserOp::AddAngle { id, delta } => {
-                    if let Some(l) = lasers.iter_mut().find(|l| l.id == id) {
+                    if let Some(l) = lasers.iter_mut().find(|l| l.active && l.id == id) {
                         l.angle = crate::core::zun_math::reduce_angle(l.angle + delta);
                     }
                 }
                 LaserOp::SetAngle { id, angle } => {
-                    if let Some(l) = lasers.iter_mut().find(|l| l.id == id) {
+                    if let Some(l) = lasers.iter_mut().find(|l| l.active && l.id == id) {
                         l.angle = angle;
                     }
                 }
                 LaserOp::AimAtPlayer { id, offset } => {
-                    if let Some(l) = lasers.iter_mut().find(|l| l.id == id) {
+                    if let Some(l) = lasers.iter_mut().find(|l| l.active && l.id == id) {
                         l.angle = (player.y - l.y).atan2(player.x - l.x) + offset;
                     }
                 }
                 LaserOp::SetPos { id, x, y } => {
-                    if let Some(l) = lasers.iter_mut().find(|l| l.id == id) {
+                    if let Some(l) = lasers.iter_mut().find(|l| l.active && l.id == id) {
                         l.x = x;
                         l.y = y;
                     }
                 }
                 LaserOp::SetHideWarning { id, value } => {
-                    if let Some(l) = lasers.iter_mut().find(|l| l.id == id) {
+                    if let Some(l) = lasers.iter_mut().find(|l| l.active && l.id == id) {
                         l.hide_warning = value;
                     }
                 }
                 LaserOp::Stop { id } => {
-                    if let Some(l) = lasers.iter_mut().find(|l| l.id == id)
-                        && l.active && l.state != LaserState::Despawning {
-                            l.state = LaserState::Despawning;
-                            l.timer = 0;
-                            l.width = l.target_width;
-                        }
+                    if let Some(l) = lasers.iter_mut().find(|l| l.active && l.id == id)
+                        && l.state != LaserState::Despawning
+                    {
+                        l.state = LaserState::Despawning;
+                        l.timer = 0;
+                        l.timer_sub = 0.0;
+                        l.width = l.target_width;
+                    }
                 }
                 LaserOp::SetStartLength { id, length } => {
-                    if let Some(l) = lasers.iter_mut().find(|l| l.id == id) {
+                    if let Some(l) = lasers.iter_mut().find(|l| l.active && l.id == id) {
                         l.start_length = length;
                     }
                 }
                 LaserOp::SetOffsets { id, start, end } => {
-                    if let Some(l) = lasers.iter_mut().find(|l| l.id == id) {
+                    if let Some(l) = lasers.iter_mut().find(|l| l.active && l.id == id) {
                         l.start_offset = start;
                         l.end_offset = end;
                     }
@@ -902,6 +936,7 @@ pub(crate) fn enter_bullet_despawn(b: &mut EnemyBullet, mgr: Option<&AnmManager>
         }
         b.spawn_state = BulletSpawnState::Despawn;
         b.spawn_timer = 0;
+        b.spawn_timer_sub = 0.0;
         b.spawn_vm = None;
         if b.despawn_vm.is_none() {
             let (_, _, _, _, donut_script) = bullet_script_ids(b.bullet_type);
@@ -1072,9 +1107,11 @@ pub(crate) fn emit_bullet_props_at(
                     ex_flags: 0,
                     more_flags: props.flags,
                     timer2: 0,
+                    timer2_sub: 0.0,
                     spawn_delay: 0,
                     spawn_state,
                     spawn_timer: 0,
+                    spawn_timer_sub: 0.0,
                     vm,
                     spawn_vm,
                     despawn_vm,

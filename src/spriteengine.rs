@@ -66,6 +66,7 @@ pub struct AnmVm {
     pub font_height: u8,
     pub pc: usize,
     pub time: i32,
+    pub time_sub: f32,
     pub pos: [f32; 3],
     pub scale: [f32; 2],
     pub scale_vel: [f32; 2],
@@ -88,6 +89,7 @@ pub struct AnmVm {
     pub pending_interrupt: i32,
     /// `AnmVm::waitTimer`: `ANM_WAIT` (79) pauses the script for N frames.
     pub wait_timer: i32,
+    pub wait_timer_sub: f32,
     /// `AnmVm::useOffset` / `offset` (`ANM_SET_USE_OFFSET` 24, translation 6).
     pub use_offset: bool,
     pub offset: [f32; 3],
@@ -130,6 +132,7 @@ impl Default for AnmVm {
             font_height: 0,
             pc: 0,
             time: 0,
+            time_sub: 0.0,
             pos: [0.0, 0.0, 0.0],
             scale: [1.0, 1.0],
             scale_vel: [0.0, 0.0],
@@ -145,6 +148,7 @@ impl Default for AnmVm {
             stopped: false,
             pending_interrupt: 0,
             wait_timer: 0,
+            wait_timer_sub: 0.0,
             use_offset: false,
             offset: [0.0; 3],
             auto_rotate: 0,
@@ -632,16 +636,27 @@ impl AnmVm {
                         79 => {
                             // ANM_WAIT: hold the script for N frames (`goto stop`
                             // keeps the clock from advancing while it waits).
+                            let spd = crate::timer::game_speed();
                             if self.wait_timer == 0 {
                                 self.wait_timer = self.anm_int_arg(ins, 0);
+                                self.wait_timer_sub = 0.0;
                             } else {
-                                self.wait_timer -= 1;
+                                crate::timer::sub_timer_one(
+                                    &mut self.wait_timer,
+                                    &mut self.wait_timer_sub,
+                                    spd,
+                                );
                             }
                             if self.wait_timer > 0 {
-                                self.time -= 1;
+                                crate::timer::sub_timer_one(
+                                    &mut self.time,
+                                    &mut self.time_sub,
+                                    spd,
+                                );
                                 break;
                             }
                             self.wait_timer = 0;
+                            self.wait_timer_sub = 0.0;
                         }
                         80 => self.uv_scroll_vel[0] = self.anm_float_arg(ins, 0),
                         81 => self.uv_scroll_vel[1] = self.anm_float_arg(ins, 0),
@@ -652,15 +667,17 @@ impl AnmVm {
             }
         // `stop:` label order from `AnmManager::ExecuteScript`: angular
         // velocity, interpolations, scale growth, UV scroll, then the clock.
+        let spd = crate::timer::game_speed();
         for i in 0..3 {
             if self.angle_vel[i] != 0.0 {
-                self.rotation[i] =
-                    crate::core::zun_math::reduce_angle(self.rotation[i] + self.angle_vel[i]);
+                self.rotation[i] = crate::core::zun_math::reduce_angle(
+                    self.rotation[i] + self.angle_vel[i] * spd,
+                );
             }
         }
         self.update_interps();
-        self.scale[0] += self.scale_vel[0];
-        self.scale[1] += self.scale_vel[1];
+        self.scale[0] += self.scale_vel[0] * spd;
+        self.scale[1] += self.scale_vel[1] * spd;
         for i in 0..2 {
             self.uv_scroll[i] += self.uv_scroll_vel[i];
             if self.uv_scroll[i] >= 1.0 {
@@ -669,7 +686,7 @@ impl AnmVm {
                 self.uv_scroll[i] += 1.0;
             }
         }
-        self.time += 1;
+        crate::timer::tick_timer(&mut self.time, &mut self.time_sub, spd);
     }
 
     /// `AnmVm::GetFloatVarValue`: resolve an ANM float argument.
@@ -829,6 +846,7 @@ impl AnmVm {
             .position(|ins| ins.offset >= target)
             .unwrap_or(instrs.len());
         self.time = time;
+        self.time_sub = 0.0;
     }
 
     /// `AnmManager::ExecuteScript`'s `handle_interrupt` block: jump to the
@@ -857,6 +875,7 @@ impl AnmVm {
         if let Some(i) = found.or(fallback) {
             self.pc = i + 1;
             self.time = instrs.get(i + 1).map_or(0, |next| i32::from(next.time));
+            self.time_sub = 0.0;
             self.visible = true;
         }
     }

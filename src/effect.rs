@@ -250,6 +250,7 @@ pub struct Effect {
     pub radius: f32,
     pub angle_vel: f32,
     pub timer: i32,
+    pub timer_sub: f32,
     pub update: UpdateKind,
     pub in_use: bool,
     pub effect_id: i32,
@@ -273,6 +274,7 @@ impl Effect {
             radius: 0.0,
             angle_vel: 0.0,
             timer: 0,
+            timer_sub: 0.0,
             update: UpdateKind::None,
             in_use: false,
             effect_id: 0,
@@ -437,6 +439,7 @@ impl EffectManager {
             effect.radius = 0.0;
             effect.angle_vel = 0.0;
             effect.timer = 0;
+            effect.timer_sub = 0.0;
             effect.is_fading_out = false;
             effect.fade_out_time = 0;
             effect.draw_type = 0;
@@ -624,7 +627,12 @@ impl EffectManager {
                 self.effects[i].in_use = false;
                 continue;
             }
-            self.effects[i].timer += 1;
+            let eff = &mut self.effects[i];
+            crate::timer::tick_timer(
+                &mut eff.timer,
+                &mut eff.timer_sub,
+                crate::timer::game_speed(),
+            );
             let draw_type = self.effects[i].draw_type;
             let blend = self.effects[i].vm.blend_mode;
             let layer = if draw_type == 1 || draw_type == 3 {

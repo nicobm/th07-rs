@@ -51,6 +51,7 @@ pub struct Player {
     pub move_dir: i8,
     pub anim_tick: i32,
     pub invuln_timer: i32,
+    pub invuln_timer_sub: f32,
     pub bomb_timer: i32,
     pub active_bomb: Option<ActiveBombState>,
     /// `Player::isBombing` (`Player.hpp:245`): true for normal bombs, cleared
@@ -110,6 +111,7 @@ pub struct Player {
     pub focus_effect: Option<usize>,
     pub timers: [PlayerBulletTimer; 3],
     pub fire_bullet_timer: i32,
+    pub fire_bullet_timer_sub: f32,
     pub fire_bullet_prev: i32,
     pub position_of_last_enemy_hit: [f32; 2],
     pub sakuya_target_position: [f32; 2],
@@ -213,6 +215,7 @@ impl Player {
             move_dir: 0,
             anim_tick: 0,
             invuln_timer: 120,
+            invuln_timer_sub: 0.0,
             bomb_timer: 0,
             active_bomb: None,
             is_bombing: false,
@@ -261,6 +264,7 @@ impl Player {
                 PlayerBulletTimer::default(),
             ],
             fire_bullet_timer: -1,
+            fire_bullet_timer_sub: 0.0,
             fire_bullet_prev: -999,
             position_of_last_enemy_hit: [-999.0, -999.0],
             sakuya_target_position: [-999.0, -999.0],
@@ -293,6 +297,7 @@ impl Player {
         self.pending_end_bomb_banner = false;
         self.bullets.clear();
         self.fire_bullet_timer = -1;
+        self.fire_bullet_timer_sub = 0.0;
         self.fire_bullet_prev = -999;
         self.timers = [
             PlayerBulletTimer::default(),
@@ -319,6 +324,7 @@ impl Player {
         self.border_invulnerability_time = 0;
         self.bullet_grace_period = 0;
         self.invuln_timer = 120;
+        self.invuln_timer_sub = 0.0;
         self.previous_horizontal_speed = 0.0;
         self.previous_vertical_speed = 0.0;
         {
@@ -380,6 +386,7 @@ impl Player {
         GameState::reroll_checksum_keys_rng(rng);
         self.player_state = PlayerState::Dead;
         self.invuln_timer = 0;
+        self.invuln_timer_sub = 0.0;
         self.player_vm.color = 0xffff_ffff;
         self.pending_death_fx = true;
     }
@@ -394,6 +401,7 @@ impl Player {
         self.border_timer = 0;
         self.player_state = PlayerState::Invulnerable;
         self.invuln_timer = 40;
+        self.invuln_timer_sub = 0.0;
         self.border_invulnerability_time = 40;
         state.replay_event_flags |= crate::replay::replay_event::BORDER_BROKEN;
         state.border_timer = 0;
@@ -432,6 +440,7 @@ impl Player {
         // reset to the fixed 540-frame duration.
         self.border_timer = crate::gamemanager::BORDER_DURATION_FRAMES;
         self.invuln_timer = self.border_timer;
+        self.invuln_timer_sub = 0.0;
         state.border_timer = self.border_timer;
         state.pending_status_popup = Some((0, 2));
         let pos = [self.x - PLAYFIELD_X, self.y - PLAYFIELD_Y];
@@ -501,6 +510,7 @@ impl Player {
             self.player_vm.additive = false;
             self.player_vm.blend_mode = 0;
             self.invuln_timer = 240;
+            self.invuln_timer_sub = 0.0;
             self.respawn_timer = self
                 .sht_header
                 .as_ref()
@@ -508,6 +518,7 @@ impl Player {
         }
         self.player_state = PlayerState::Invulnerable;
         self.invuln_timer = 40;
+        self.invuln_timer_sub = 0.0;
         self.border_invulnerability_time = 40;
         self.border_state = BorderState::None;
         self.border_timer = 0;
@@ -860,6 +871,7 @@ impl Player {
                 self.y = PLAYFIELD_Y + PLAYFIELD_H - 64.0;
                 self.z = 0.2;
                 self.invuln_timer = 0;
+                self.invuln_timer_sub = 0.0;
                 self.player_vm.scale = [3.0, 3.0];
                 self.set_player_anim_script(0);
                 if state.lives <= 0 {
@@ -897,6 +909,7 @@ impl Player {
             self.player_vm.additive = false;
             self.player_vm.blend_mode = 0;
             self.invuln_timer = 240;
+            self.invuln_timer_sub = 0.0;
             self.respawn_timer = self
                 .sht_header
                 .as_ref()
@@ -918,9 +931,10 @@ impl Player {
                         [self.x - PLAYFIELD_X, self.y - PLAYFIELD_Y, 0.0],
                     );
                 }
+        let spd = self.effective_framerate_multiplier;
         match self.player_state {
             PlayerState::Invulnerable => {
-                self.invuln_timer -= 1;
+                crate::timer::sub_timer_one(&mut self.invuln_timer, &mut self.invuln_timer_sub, spd);
                 if self.invuln_timer <= 0 {
                     if let Some(slot) = self.effect.take()
                         && let Ok(mut fx) = crate::effect::global_effects().lock()
@@ -929,6 +943,7 @@ impl Player {
                     }
                     self.player_state = PlayerState::Alive;
                     self.invuln_timer = 0;
+                    self.invuln_timer_sub = 0.0;
                     self.player_vm.color = 0xffff_ffff;
                     self.player_vm.scale = [1.0, 1.0];
                     self.player_vm.additive = false;
@@ -950,7 +965,7 @@ impl Player {
                             [self.x - PLAYFIELD_X, self.y - PLAYFIELD_Y, 0.0],
                         );
                     }
-                self.invuln_timer -= 1;
+                crate::timer::sub_timer_one(&mut self.invuln_timer, &mut self.invuln_timer_sub, spd);
                 state.border_timer = self.invuln_timer.max(0);
                 if self.invuln_timer <= 0 {
                     self.player_vm.color = 0xffff_ffff;
@@ -965,7 +980,7 @@ impl Player {
                 }
             }
             _ => {
-                self.invuln_timer += 1;
+                crate::timer::tick_timer(&mut self.invuln_timer, &mut self.invuln_timer_sub, spd);
                 if self.player_state == PlayerState::Alive {
                     self.player_vm.color = 0xffff_ffff;
                     self.player_vm.scale = [1.0, 1.0];

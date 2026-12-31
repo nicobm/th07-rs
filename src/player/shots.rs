@@ -47,6 +47,7 @@ pub struct ShtEntryKey {
 #[derive(Clone, Debug, Default)]
 pub struct PlayerBulletTimer {
     pub timer: i32,
+    pub timer_sub: f32,
     pub bullet_uid: Option<u64>,
     pub entry_key: Option<ShtEntryKey>,
 }
@@ -92,6 +93,7 @@ pub struct PlayerBullet {
     pub speed: f32,
     pub angle: f32,
     pub timer: i32,
+    pub timer_sub: f32,
     pub timer_prev: i32,
     pub bullet_state: i16,
     pub bullet_state2: i16,
@@ -126,6 +128,7 @@ impl Default for PlayerBullet {
             speed: 0.0,
             angle: 0.0,
             timer: 0,
+            timer_sub: 0.0,
             timer_prev: -999,
             bullet_state: 0,
             bullet_state2: 0,
@@ -160,6 +163,7 @@ impl PlayerBullet {
             speed: (vx * vx + vy * vy).sqrt(),
             angle: vy.atan2(vx),
             timer: 0,
+            timer_sub: 0.0,
             timer_prev: -999,
             bullet_state: 1,
             anm_file_idx: ANM_OFFSET_PLAYER + 64,
@@ -184,7 +188,7 @@ impl PlayerBullet {
 
     pub fn tick_timer(&mut self) {
         self.timer_prev = self.timer;
-        self.timer += 1;
+        crate::timer::tick_timer(&mut self.timer, &mut self.timer_sub, crate::timer::game_speed());
     }
 
     /// `AnmManager::SetAnmIdxAndExecuteScript` for the bullet VM: resets the
@@ -525,7 +529,11 @@ impl Player {
             self.spawn_bullets(self.fire_bullet_timer, power, guard.as_deref());
         }
         self.fire_bullet_prev = self.fire_bullet_timer;
-        self.fire_bullet_timer += 1;
+        crate::timer::tick_timer(
+            &mut self.fire_bullet_timer,
+            &mut self.fire_bullet_timer_sub,
+            self.effective_framerate_multiplier,
+        );
         if self.fire_bullet_timer >= 30
             || matches!(
                 self.player_state,
@@ -533,6 +541,7 @@ impl Player {
             )
         {
             self.fire_bullet_timer = -1;
+            self.fire_bullet_timer_sub = 0.0;
             self.fire_bullet_prev = -999;
         }
     }
@@ -541,6 +550,7 @@ impl Player {
     pub fn start_fire_bullet_timer(&mut self) {
         if self.fire_bullet_timer < 0 {
             self.fire_bullet_timer = 0;
+            self.fire_bullet_timer_sub = 0.0;
             self.fire_bullet_prev = -999;
         }
     }
@@ -719,15 +729,21 @@ impl Player {
                 }
             }
         }
+        let timer_spd = self.effective_framerate_multiplier;
         for i in 0..3 {
             if self.timers[i].bullet_uid.is_none() {
                 continue;
             }
             if self.timers[i].timer > 0 && self.timers[i].timer < 999 {
-                self.timers[i].timer -= 1;
+                crate::timer::sub_timer_one(
+                    &mut self.timers[i].timer,
+                    &mut self.timers[i].timer_sub,
+                    timer_spd,
+                );
             }
             if self.fire_bullet_timer < 0 && self.timers[i].timer > 50 {
                 self.timers[i].timer = 50;
+                self.timers[i].timer_sub = 0.0;
             }
             if self.timers[i].timer == 0 {
                 self.timers[i].bullet_uid = None;

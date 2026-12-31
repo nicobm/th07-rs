@@ -10,7 +10,9 @@ fn main() -> Result<(), String> {
     let dir = args
         .next()
         .ok_or_else(|| "usage: replay_audit <replay-dir> [--dump]".to_owned())?;
-    let dump = args.next().is_some_and(|arg| arg == "--dump");
+    let flag = args.next();
+    let dump = flag.as_deref() == Some("--dump");
+    let versions = flag.as_deref() == Some("--versions");
     let mut files = Vec::new();
     for entry in std::fs::read_dir(&dir).map_err(|e| format!("read_dir {dir}: {e}"))? {
         let entry = entry.map_err(|e| format!("dir entry: {e}"))?;
@@ -31,7 +33,7 @@ fn main() -> Result<(), String> {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("<replay>");
-        match audit_replay(&path, dump) {
+        match audit_replay(&path, dump, versions) {
             Ok(summary) => {
                 ok += 1;
                 println!("OK   {name}: {summary}");
@@ -50,7 +52,7 @@ fn main() -> Result<(), String> {
     }
 }
 
-fn audit_replay(path: &Path, dump: bool) -> Result<String, String> {
+fn audit_replay(path: &Path, dump: bool, versions: bool) -> Result<String, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("read: {e}"))?;
     let bundle = th07::replay::parse_replay(&bytes)?;
     let stages = bundle.stages.iter().flatten().count();
@@ -61,6 +63,29 @@ fn audit_replay(path: &Path, dump: bool) -> Result<String, String> {
         .map(|stage| stage.inputs.len())
         .sum();
     let fps: usize = bundle.stages.iter().flatten().map(|stage| stage.fps.len()).sum();
+    if versions {
+        let mut exe_ver = [0u8; 6];
+        exe_ver[0..4].copy_from_slice(&bundle.data.replay_str);
+        exe_ver[4..6].copy_from_slice(&bundle.data.unk_90.to_le_bytes());
+        let exe_ver_str: String = exe_ver
+            .iter()
+            .take_while(|&&b| b != 0)
+            .map(|&b| b as char)
+            .collect();
+        return Ok(format!(
+            "ver=0x{:04x} maj=0x{:04x} min=0x{:02x} exe_ver={:?} exe_sz=0x{:x} exe_ck=0x{:08x} shot_slow={} fx={} fskip={} slow_r={:.2}",
+            bundle.header.version,
+            bundle.data.major_version,
+            bundle.data.minor_version as u8,
+            exe_ver_str,
+            bundle.data.exe_size as u32,
+            bundle.data.exe_checksum as u32,
+            bundle.data.cfg.shot_slow,
+            bundle.data.cfg.effect_quality,
+            bundle.data.cfg.frameskip_config,
+            bundle.data.slowdown_rate,
+        ));
+    }
     if dump {
         for (slot, stage) in bundle.stages.iter().enumerate() {
             if let Some(stage) = stage {

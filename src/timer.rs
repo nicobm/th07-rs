@@ -3,6 +3,20 @@
 //! `ascii.cpp`).
 
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+/// Current global `g_App.gameSpeed` (normally `1.0`; lowered to `1.0 / divisor`
+/// by Youmu's `EX 10` slow-time and restored by `EX 11`).
+static GAME_SPEED_BITS: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
+
+#[must_use]
+pub fn game_speed() -> f32 {
+    f32::from_bits(GAME_SPEED_BITS.load(Ordering::Relaxed))
+}
+
+pub fn set_game_speed(speed: f32) {
+    GAME_SPEED_BITS.store(speed.to_bits(), Ordering::Relaxed);
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -42,6 +56,20 @@ pub fn tick_timer(frames: &mut i32, sub_frame: &mut f32, game_speed: f32) {
         }
     } else {
         *frames += 1;
+    }
+}
+
+/// `Timer::Sub(1)` (`unsorted437903.cpp:926-943`): decrements by one frame,
+/// or by `game_speed` into `sub_frame` while the game runs slow.
+pub fn sub_timer_one(frames: &mut i32, sub_frame: &mut f32, game_speed: f32) {
+    if game_speed > 0.99 {
+        *frames -= 1;
+    } else {
+        *sub_frame -= game_speed;
+        while *sub_frame < 0.0 {
+            *frames -= 1;
+            *sub_frame += 1.0;
+        }
     }
 }
 

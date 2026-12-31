@@ -668,6 +668,7 @@ pub struct Item {
     pub target_x: f32,
     pub target_y: f32,
     pub timer: i32,
+    pub timer_sub: f32,
     pub state: ItemState,
     /// `Item::autoCollect` (set while the Supernatural Border drains items).
     pub auto_collect: bool,
@@ -699,6 +700,7 @@ impl Item {
             target_x: 0.0,
             target_y: 0.0,
             timer: 0,
+            timer_sub: 0.0,
             state: ItemState::Default,
             auto_collect: false,
             is_onscreen: true,
