@@ -10,11 +10,12 @@
 //! [`crate::sound::sound_player::SoundPlayer`] for BGM (`.wav` + `.pos` loop
 //! points and fade-out) and polyphonic SFX.
 
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use oxisound_core::{OutputStream, OxiSoundError, StreamConfig};
-use oxisound_pulse::{PulseDevice, PulseDeviceRole};
+use oxisound_pulse::{PULSE_COOKIE_LENGTH, PulseDevice, PulseDeviceRole};
 
 const MAX_SFX_SLOTS: usize = 38;
 const MAX_ACTIVE_SFX_VOICES: usize = 32;
@@ -60,10 +61,89 @@ pub fn recent_audio_debug() -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn fallback_cookie_path(
+    pulse_cookie: Option<&str>,
+    xdg_config_home: Option<&str>,
+    home: Option<&str>,
+) -> Option<PathBuf> {
+    if let Some(path) = pulse_cookie.filter(|s| !s.is_empty()) {
+        return Some(PathBuf::from(path));
+    }
+    if let Some(config_home) = xdg_config_home.filter(|s| !s.is_empty()) {
+        return Some(PathBuf::from(config_home).join("pulse/cookie"));
+    }
+    home.filter(|s| !s.is_empty())
+        .map(|home| PathBuf::from(home).join(".config/pulse/cookie"))
+}
+
+fn new_pulse_cookie_bytes() -> [u8; PULSE_COOKIE_LENGTH] {
+    use std::io::Read as _;
+    let mut bytes = [0u8; PULSE_COOKIE_LENGTH];
+    if let Ok(mut random) = std::fs::File::open("/dev/urandom")
+        && random.read_exact(&mut bytes).is_err()
+    {
+        bytes.fill(0);
+    }
+    bytes
+}
+
+fn write_pulse_cookie_file(path: &Path) -> std::io::Result<()> {
+    use std::io::Write as _;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    file.write_all(&new_pulse_cookie_bytes())
+}
+
+/// `pipewire-pulse` rejects the zero-length cookie that `oxisound-pulse`
+/// sends when no `~/.config/pulse/cookie` file exists. Ensure a 256-byte
+/// cookie exists at the standard location before opening the default sink.
+fn ensure_pulse_cookie_file() {
+    let existing = oxisound_pulse::resolve_cookie_path(&oxisound_pulse::ProcessEnv);
+    let valid_existing = existing.as_ref().is_some_and(|path| {
+        std::fs::metadata(path).is_ok_and(|meta| meta.len() == PULSE_COOKIE_LENGTH as u64)
+    });
+    if valid_existing {
+        return;
+    }
+    let path = existing.or_else(|| {
+        fallback_cookie_path(
+            std::env::var("PULSE_COOKIE").ok().as_deref(),
+            std::env::var("XDG_CONFIG_HOME").ok().as_deref(),
+            std::env::var("HOME").ok().as_deref(),
+        )
+    });
+    let Some(path) = path else {
+        audio_debug(format_args!(
+            "PulseAudio cookie missing and no fallback path available"
+        ));
+        return;
+    };
+    audio_debug(format_args!(
+        "ensuring 256-byte PulseAudio cookie at {}",
+        path.display()
+    ));
+    if let Err(err) = write_pulse_cookie_file(&path) {
+        audio_debug(format_args!(
+            "could not write PulseAudio cookie {}: {err}",
+            path.display()
+        ));
+    }
+}
+
 /// Opens a PulseAudio/PipeWire output stream using the pure-Rust
 /// `oxisound-pulse` native-protocol backend directly (no `oxisound` facade /
 /// `cpal`/`alsa`/`libpulse` path can ever be pulled in).
 fn pulse_output(config: StreamConfig) -> Result<Box<dyn OutputStream>, OxiSoundError> {
+    ensure_pulse_cookie_file();
     let device = PulseDevice::open_default(PulseDeviceRole::Sink, crate::app::WINDOW_TITLE)?;
     let stream = device.open_output_concrete(config)?;
     Ok(Box::new(stream))
@@ -961,6 +1041,37 @@ mod tests {
             out.extend_from_slice(&s.to_le_bytes());
         }
         out
+    }
+
+    #[test]
+    fn pulse_cookie_fallback_path_prefers_env_then_xdg_then_home() {
+        assert_eq!(
+            fallback_cookie_path(Some("/tmp/cookie"), Some("/xdg"), Some("/home/u")),
+            Some(PathBuf::from("/tmp/cookie"))
+        );
+        assert_eq!(
+            fallback_cookie_path(Some(""), Some("/xdg"), Some("/home/u")),
+            Some(PathBuf::from("/xdg/pulse/cookie"))
+        );
+        assert_eq!(
+            fallback_cookie_path(None, None, Some("/home/u")),
+            Some(PathBuf::from("/home/u/.config/pulse/cookie"))
+        );
+        assert_eq!(fallback_cookie_path(Some(""), Some(""), Some("")), None);
+    }
+
+    #[test]
+    fn pulse_cookie_writer_creates_a_256_byte_file() {
+        let root = std::env::temp_dir().join(format!(
+            "th07-pulse-cookie-test-{}",
+            std::process::id()
+        ));
+        let path = root.join("pulse/cookie");
+        let _ = std::fs::remove_dir_all(&root);
+        write_pulse_cookie_file(&path).expect("write fallback cookie");
+        let bytes = std::fs::read(&path).expect("read fallback cookie");
+        assert_eq!(bytes.len(), PULSE_COOKIE_LENGTH);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
