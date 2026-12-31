@@ -120,7 +120,7 @@ use crate::bullet::{
     EnemyBullet, EnemyLaser, LaserOp, LaserProps, LaserState, bullet_despawn_duration,
     bullet_script_ids, bullet_spawn_duration, bullet_type_layout, laser_beam_sprite, bullet_height_px, bullet_graze_radius, apply_laser_ops,
     run_bullet_commands, update_bullet_commands, make_bullet_effect_vm, enter_bullet_despawn,
-    emit_bullet_props_at,
+    emit_bullet_props_at_capped,
 };
 use crate::screeneffect::{ScreenEffect, ScreenEffectType};
 
@@ -679,6 +679,9 @@ pub struct CombatWorld {
     pub bullets: Vec<EnemyBullet>,
     /// `BulletManager::bulletsStart` cursor for next-fit slot allocation.
     pub bullet_cursor: usize,
+    /// `BulletManager::bulletCount` from the most recent bullet update tick
+    /// (`bullet.cpp:554, 814`): `FirePattern` exits early when `>= 0x400`.
+    pub prev_bullet_count: usize,
     pub lasers: Vec<EnemyLaser>,
     /// Active items kept in ascending fixed-pool slot order.
     pub items: Vec<Item>,
@@ -779,7 +782,6 @@ struct SpellcardEndInfo {
     enemy_bonus: i32,
 }
 
-#[derive(Default)]
 struct EclStepOutputs {
     spellcard_seconds_remaining: Option<i32>,
     spellcard_begin: Option<(usize, i32, String, Vec<u8>)>,
@@ -810,6 +812,38 @@ struct EclStepOutputs {
     /// `ECL_ADD_CHERRY_PLUS` (160) crossed 50,000 Cherry+ (C++
     /// `AddCherryPlus` calls `g_Player.ActivateBorder()` immediately).
     border_activate: bool,
+    /// Remaining free slots in the 1024-bullet pool for `FirePattern` ->
+    /// `SpawnBullet` budget enforcement before consuming `g_Rng`.
+    bullet_budget: usize,
+    /// Mirrors `g_BulletManager.bulletCount >= 0x400` in `FirePattern`.
+    bullet_pool_blocked: bool,
+}
+
+impl Default for EclStepOutputs {
+    fn default() -> Self {
+        Self {
+            spellcard_seconds_remaining: None,
+            spellcard_begin: None,
+            spellcard_end: None,
+            boss_present: None,
+            boss_marker_interrupt: None,
+            new_bullets: Vec::new(),
+            laser_ops: Vec::new(),
+            new_items: Vec::new(),
+            new_enemies: Vec::new(),
+            clear_bullets: None,
+            clear_all_lasers: false,
+            remove_non_boss_enemies: false,
+            clear_special_effects: false,
+            remove_bullet_radius: Vec::new(),
+            boss_run_interrupts: Vec::new(),
+            ex_requests: Vec::new(),
+            boss_health_ops: Vec::new(),
+            border_activate: false,
+            bullet_budget: MAX_BULLETS,
+            bullet_pool_blocked: false,
+        }
+    }
 }
 
 /// Monotonic id source for `Enemy`, so deferred EX instruction calls can
@@ -1019,6 +1053,7 @@ impl CombatWorld {
             enemies: Vec::with_capacity(64),
             bullets: Vec::with_capacity(1024),
             bullet_cursor: 0,
+            prev_bullet_count: 0,
             lasers: Vec::with_capacity(32),
             items: Vec::with_capacity(256),
             item_cursor: 0,
@@ -2523,11 +2558,10 @@ impl CombatWorld {
         }
 
         // args[0].s[0] = bullet type, args[0].s[1] = sprite/colour offset.
-        // `EclManager.cpp:1280-1285,1324-1327`: each 16-bit half is resolved
-        // independently as a variable when its own paramMask bit is set.
-        if e.hp <= 0 {
-            return;
-        }
+        // `EclManager.cpp:1218-1256` (`Cirno-Labs/th07/src/enemyscript.cpp`):
+        // operand evaluation order is `sprite`, `count1`, `count2`, `angle1`,
+        // `speed1`, `angle2`, `speed2`, and `color` last. Order matters when
+        // multiple operands reference RNG variables (`10055`/`10056`/`10060`).
         let word0 = ins.arg_i32(0);
         let type_raw = (word0 & 0xffff) as i16 as i32;
         let offset_raw = (word0 >> 16) as u16 as i16 as i32;
@@ -2536,19 +2570,19 @@ impl CombatWorld {
         } else {
             Self::ecl_int_var(e, type_raw, state, rng, player_x, player_y, player_z)
         };
+
+        let mut count1 = Self::masked_int(e, ins, 1, 2, state, rng, player_x, player_y, player_z);
+        let mut count2 = Self::masked_int(e, ins, 2, 3, state, rng, player_x, player_y, player_z);
+        let angle1 = Self::masked_float(e, ins, 5, 6, state, player_x, player_y, player_z, rng);
+        let mut speed1 = Self::masked_float(e, ins, 3, 4, state, player_x, player_y, player_z, rng);
+        let angle2 = Self::masked_float(e, ins, 6, 7, state, player_x, player_y, player_z, rng);
+        let mut speed2 = Self::masked_float(e, ins, 4, 5, state, player_x, player_y, player_z, rng);
+        let flags = ins.arg_i32(7) as u32;
         let sprite_offset = if (ins.param_mask & 2) == 0 {
             offset_raw
         } else {
             Self::ecl_int_var(e, offset_raw, state, rng, player_x, player_y, player_z)
         };
-
-        let mut count1 = Self::masked_int(e, ins, 1, 2, state, rng, player_x, player_y, player_z);
-        let mut count2 = Self::masked_int(e, ins, 2, 3, state, rng, player_x, player_y, player_z);
-        let mut speed1 = Self::masked_float(e, ins, 3, 4, state, player_x, player_y, player_z, rng);
-        let mut speed2 = Self::masked_float(e, ins, 4, 5, state, player_x, player_y, player_z, rng);
-        let angle1 = Self::masked_float(e, ins, 5, 6, state, player_x, player_y, player_z, rng);
-        let angle2 = Self::masked_float(e, ins, 6, 7, state, player_x, player_y, player_z, rng);
-        let flags = ins.arg_i32(7) as u32;
 
         // `if (!g_EnemyManager.spellcardInfo.isActive)`.
         let spellcard_active = e
@@ -2629,8 +2663,9 @@ impl CombatWorld {
         // (`enemyscript.cpp:1257-1260`), so `ECL_SET_SHOOT_INTERVAL` (73/74)
         // and `ECL_FIRE_BULLET` (77) replay the newly configured pattern.
         e.bullet_props = Some(props);
-        if !e.bullets_disabled {
-            emit_bullet_props_at(
+        if !e.bullets_disabled && !out.bullet_pool_blocked {
+            let before = out.new_bullets.len();
+            emit_bullet_props_at_capped(
                 e.x + e.shoot_offset[0],
                 e.y + e.shoot_offset[1],
                 &props,
@@ -2640,7 +2675,10 @@ impl CombatWorld {
                 mgr,
                 rng,
                 &mut out.new_bullets,
+                out.bullet_budget,
             );
+            let added = out.new_bullets.len() - before;
+            out.bullet_budget = out.bullet_budget.saturating_sub(added);
         }
     }
 
@@ -2661,7 +2699,11 @@ impl CombatWorld {
         out: &mut EclStepOutputs,
         framerate_mul: f32,
     ) {
-        emit_bullet_props_at(
+        if out.bullet_pool_blocked {
+            return;
+        }
+        let before = out.new_bullets.len();
+        emit_bullet_props_at_capped(
             e.x + e.shoot_offset[0],
             e.y + e.shoot_offset[1],
             props,
@@ -2671,7 +2713,10 @@ impl CombatWorld {
             mgr,
             rng,
             &mut out.new_bullets,
+            out.bullet_budget,
         );
+        let added = out.new_bullets.len() - before;
+        out.bullet_budget = out.bullet_budget.saturating_sub(added);
     }
 
     /// `ANM_EASE_*` curve (`AnmManager.hpp`), shared by `ENEMY_MOVE_INTERP`
@@ -2999,6 +3044,8 @@ impl CombatWorld {
 
     /// `g_EclExInstr[index](enemy, instr)`: complete 24-entry EX instruction
     /// table translated from `some100/th07/src/th07/EnemyEclInstr.cpp`.
+    /// Returns any child enemies requested by `EX 17` (`SpawnWithVars`) so
+    /// the caller runs `spawn_enemy_now` (slot-0 reuse + immediate t=0 ECL).
     #[allow(clippy::too_many_arguments)]
     fn apply_ex_ins(
         &mut self,
@@ -3009,9 +3056,9 @@ impl CombatWorld {
         player_x: f32,
         player_y: f32,
         mgr: Option<&AnmManager>,
-    ) {
+    ) -> Vec<PendingEnemySpawn> {
         let Some(enemy_idx) = self.enemies.iter().position(|x| x.uid == uid) else {
-            return;
+            return Vec::new();
         };
         let lunatic = difficulty == crate::gamemanager::Difficulty::Lunatic;
         match index {
@@ -3071,7 +3118,7 @@ impl CombatWorld {
                 self.register_pulse(args[1].max(1), 1, 0xd0cf_cfff);
             }
             16 => self.ex_yuyuko_transform_butterfly_bullets(enemy_idx, player_x, player_y, mgr),
-            17 => self.ex_yuyuko_butterfly_spawn_enemy(enemy_idx, mgr),
+            17 => return self.ex_yuyuko_butterfly_spawn_enemy(enemy_idx),
             18 => self.ex_yuyuko_count_butterfly_bullets(enemy_idx),
             19 => {
                 // ExInsYuyukoFadeOutMusic
@@ -3093,6 +3140,7 @@ impl CombatWorld {
             23 => self.ex_spawn_bullets_with_dir_change_2(enemy_idx, player_x, player_y, mgr),
             _ => {}
         }
+        Vec::new()
     }
 
     /// `g_EnemyManager.bosses[idx]`: indexed by `Enemy::bossId`, not by
@@ -3150,6 +3198,23 @@ impl CombatWorld {
         }
     }
 
+    /// Flushes bullets spawned by an EX instruction through the same
+    /// `clearAllFrames` despawn gate and fixed 1024-slot pool insertion as
+    /// `BulletManager::FirePattern` (`bullet.cpp:277-280`).
+    fn flush_ex_spawned_bullets(&mut self, mut spawned: Vec<EnemyBullet>, mgr: Option<&AnmManager>) {
+        if spawned.is_empty() {
+            return;
+        }
+        if self.screen_clear_time != 0 {
+            for b in &mut spawned {
+                if b.more_flags & 0x1000 == 0 {
+                    enter_bullet_despawn(b, mgr);
+                }
+            }
+        }
+        self.insert_spawned_bullets(spawned);
+    }
+
     /// `ExInsTurnBulletsIntoOtherBullets` (EX 2): turns nearby `sprite_offset == 2`
     /// bullets into falling random-angle pairs.
     fn ex_turn_bullets_into_other_bullets(
@@ -3172,6 +3237,10 @@ impl CombatWorld {
         };
         let (ex, ey) = (self.enemies[enemy_idx].x, self.enemies[enemy_idx].y);
         let mul = self.effective_framerate_multiplier;
+        let pool_blocked = self.prev_bullet_count >= MAX_BULLETS;
+        let mut budget = MAX_BULLETS.saturating_sub(
+            self.bullets.iter().filter(|b| b.active).count(),
+        );
         let mut spawned = Vec::new();
         for b in &mut self.bullets {
             if !b.active
@@ -3202,25 +3271,27 @@ impl CombatWorld {
                     kind: 0x10,
                     flag: 0,
                 };
-                emit_bullet_props_at(
-                    b.x,
-                    b.y,
-                    &props,
-                    player_x,
-                    player_y,
-                    mul,
-                    mgr,
-                    &mut self.rng,
-                    &mut spawned,
-                );
+                if !pool_blocked && budget > 0 {
+                    let before = spawned.len();
+                    emit_bullet_props_at_capped(
+                        b.x,
+                        b.y,
+                        &props,
+                        player_x,
+                        player_y,
+                        mul,
+                        mgr,
+                        &mut self.rng,
+                        &mut spawned,
+                        budget,
+                    );
+                    budget = budget.saturating_sub(spawned.len() - before);
+                }
                 b.active = false;
+                budget = (budget + 1).min(MAX_BULLETS);
             }
         }
-        let budget = MAX_BULLETS.saturating_sub(self.bullets.len());
-        if spawned.len() > budget {
-            spawned.truncate(budget);
-        }
-        self.insert_spawned_bullets(spawned);
+        self.flush_ex_spawned_bullets(spawned, mgr);
     }
 
     /// `ExInsDespawnLargeBulletAndSavePos` (EX 4): consume the first bullet whose
@@ -3269,6 +3340,10 @@ impl CombatWorld {
         mgr: Option<&AnmManager>,
     ) {
         let mul = self.effective_framerate_multiplier;
+        let pool_blocked = self.prev_bullet_count >= MAX_BULLETS;
+        let mut budget = MAX_BULLETS.saturating_sub(
+            self.bullets.iter().filter(|b| b.active).count(),
+        );
         let mut spawned = Vec::new();
         for b in &mut self.bullets {
             if !b.active || b.spawn_state == BulletSpawnState::Despawn {
@@ -3320,55 +3395,67 @@ impl CombatWorld {
                 flags_first,
             );
             props.commands[0] = delay_cmd;
-            emit_bullet_props_at(
-                b.x,
-                b.y,
-                &props,
-                player_x,
-                player_y,
-                mul,
-                mgr,
-                &mut self.rng,
-                &mut spawned,
-            );
+            if !pool_blocked && budget > 0 {
+                let before = spawned.len();
+                emit_bullet_props_at_capped(
+                    b.x,
+                    b.y,
+                    &props,
+                    player_x,
+                    player_y,
+                    mul,
+                    mgr,
+                    &mut self.rng,
+                    &mut spawned,
+                    budget,
+                );
+                budget = budget.saturating_sub(spawned.len() - before);
+            }
 
             props.angle2 = std::f32::consts::PI / 3.0;
             props.flags = flags_rest;
             props.speed1 = b.speed * 0.7;
             props.count1 = 2;
-            emit_bullet_props_at(
-                b.x,
-                b.y,
-                &props,
-                player_x,
-                player_y,
-                mul,
-                mgr,
-                &mut self.rng,
-                &mut spawned,
-            );
+            if !pool_blocked && budget > 0 {
+                let before = spawned.len();
+                emit_bullet_props_at_capped(
+                    b.x,
+                    b.y,
+                    &props,
+                    player_x,
+                    player_y,
+                    mul,
+                    mgr,
+                    &mut self.rng,
+                    &mut spawned,
+                    budget,
+                );
+                budget = budget.saturating_sub(spawned.len() - before);
+            }
 
             props.speed1 = b.speed * 0.85;
             props.count1 = 1;
-            emit_bullet_props_at(
-                b.x,
-                b.y,
-                &props,
-                player_x,
-                player_y,
-                mul,
-                mgr,
-                &mut self.rng,
-                &mut spawned,
-            );
+            if !pool_blocked && budget > 0 {
+                let before = spawned.len();
+                emit_bullet_props_at_capped(
+                    b.x,
+                    b.y,
+                    &props,
+                    player_x,
+                    player_y,
+                    mul,
+                    mgr,
+                    &mut self.rng,
+                    &mut spawned,
+                    budget,
+                );
+                budget = budget.saturating_sub(spawned.len() - before);
+            }
 
             b.active = false;
+            budget = (budget + 1).min(MAX_BULLETS);
         }
-        let budget = MAX_BULLETS.saturating_sub(self.bullets.len());
-        if spawned.len() > budget {
-            spawned.truncate(budget);
-        }
-        self.insert_spawned_bullets(spawned);
+        self.flush_ex_spawned_bullets(spawned, mgr);
     }
 
     /// Copies bullet-type-5 (shard) sprite/collision template data after an
@@ -3592,6 +3679,10 @@ impl CombatWorld {
         let ey = self.enemies[enemy_idx].y;
         let mul = self.effective_framerate_multiplier;
         let pi = std::f32::consts::PI;
+        let pool_blocked = self.prev_bullet_count >= MAX_BULLETS;
+        let mut budget = MAX_BULLETS.saturating_sub(
+            self.bullets.iter().filter(|b| b.active).count(),
+        );
         let mut spawned = Vec::new();
         for b in &mut self.bullets {
             if !b.active {
@@ -3626,26 +3717,28 @@ impl CombatWorld {
                         kind: 0x20,
                         flag: 0,
                     };
-                    emit_bullet_props_at(
-                        ox,
-                        oy,
-                        &props,
-                        player_x,
-                        player_y,
-                        mul,
-                        mgr,
-                        &mut self.rng,
-                        &mut spawned,
-                    );
+                    if !pool_blocked && budget > 0 {
+                        let before = spawned.len();
+                        emit_bullet_props_at_capped(
+                            ox,
+                            oy,
+                            &props,
+                            player_x,
+                            player_y,
+                            mul,
+                            mgr,
+                            &mut self.rng,
+                            &mut spawned,
+                            budget,
+                        );
+                        budget = budget.saturating_sub(spawned.len() - before);
+                    }
                 }
                 b.active = false;
+                budget = (budget + 1).min(MAX_BULLETS);
             }
         }
-        let budget = MAX_BULLETS.saturating_sub(self.bullets.len());
-        if spawned.len() > budget {
-            spawned.truncate(budget);
-        }
-        self.insert_spawned_bullets(spawned);
+        self.flush_ex_spawned_bullets(spawned, mgr);
     }
 
     /// `ExInsYoumuCurveBulletsBelow` (EX 13): curves `state2 == 0` bullets in a
@@ -3653,7 +3746,7 @@ impl CombatWorld {
     fn ex_youmu_curve_bullets_below(&mut self, enemy_idx: usize) {
         let (ex, ey) = (self.enemies[enemy_idx].x, self.enemies[enemy_idx].y);
         let pi = std::f32::consts::PI;
-        for (i, b) in self.bullets.iter_mut().enumerate() {
+        for b in &mut self.bullets {
             if !b.active {
                 continue;
             }
@@ -3663,7 +3756,7 @@ impl CombatWorld {
                 && b.x > ex - 16.0
                 && b.x < ex + 16.0
             {
-                let ang_vel = if (i & 1) != 0 {
+                let ang_vel = if (b.slot & 1) != 0 {
                     pi / 60.0
                 } else {
                     -pi / 60.0
@@ -3718,6 +3811,10 @@ impl CombatWorld {
     ) {
         let speed1 = self.enemies[enemy_idx].vars_f[1];
         let mul = self.effective_framerate_multiplier;
+        let pool_blocked = self.prev_bullet_count >= MAX_BULLETS;
+        let mut budget = MAX_BULLETS.saturating_sub(
+            self.bullets.iter().filter(|b| b.active).count(),
+        );
         let mut spawned = Vec::new();
         for b in &self.bullets {
             if !b.active || b.state2 != 0 {
@@ -3736,42 +3833,46 @@ impl CombatWorld {
                     1,
                     2,
                 );
-                emit_bullet_props_at(
-                    b.x,
-                    b.y,
-                    &props,
-                    player_x,
-                    player_y,
-                    mul,
-                    mgr,
-                    &mut self.rng,
-                    &mut spawned,
-                );
+                if !pool_blocked && budget > 0 {
+                    let before = spawned.len();
+                    emit_bullet_props_at_capped(
+                        b.x,
+                        b.y,
+                        &props,
+                        player_x,
+                        player_y,
+                        mul,
+                        mgr,
+                        &mut self.rng,
+                        &mut spawned,
+                        budget,
+                    );
+                    budget = budget.saturating_sub(spawned.len() - before);
+                }
             }
         }
-        let budget = MAX_BULLETS.saturating_sub(self.bullets.len());
-        if spawned.len() > budget {
-            spawned.truncate(budget);
-        }
-        self.insert_spawned_bullets(spawned);
+        self.flush_ex_spawned_bullets(spawned, mgr);
     }
 
-    /// `ExInsYuyukoButterflySpawnEnemy` (EX 17): turns light-blue butterflies
-    /// (`124`) into child enemies running `sub_id + 1` and clears other butterflies.
-    fn ex_yuyuko_butterfly_spawn_enemy(&mut self, enemy_idx: usize, mgr: Option<&AnmManager>) {
+    /// `ExInsYuyukoButterflySpawnEnemy` (EX 17, `unsorted417af0.cpp:650-682`):
+    /// turns light-blue butterflies (`124`) into child enemies via
+    /// `EnemyManager::SpawnWithVars(sub_id + 1, pos, 1, -2, 10, &childVars)`
+    /// and clears other butterflies.
+    fn ex_yuyuko_butterfly_spawn_enemy(&mut self, enemy_idx: usize) -> Vec<PendingEnemySpawn> {
         self.register_pulse(12, 1, 0x80cf_cfff);
-        let (next_sub, vars_i, vars_f, vars_i3, vars_f3) = {
+        let (next_sub, vars_i, vars_f, vars_f2, vars_i3, vars_f3) = {
             let e = &self.enemies[enemy_idx];
             (
                 e.sub_id.unwrap_or(0) + 1,
                 e.vars_i,
                 e.vars_f,
+                e.vars_f2,
                 e.vars_i3,
                 e.vars_f3,
             )
         };
         let mut angle_offset = -std::f32::consts::PI;
-        let mut to_spawn = Vec::new();
+        let mut spawns = Vec::new();
         for b in &mut self.bullets {
             if !b.active {
                 continue;
@@ -3781,31 +3882,31 @@ impl CombatWorld {
                 child_f[0] = b.angle;
                 child_f[7] = angle_offset;
                 angle_offset += std::f32::consts::FRAC_PI_4;
-                to_spawn.push((b.x, b.y, child_f));
+                spawns.push(PendingEnemySpawn {
+                    sub_id: next_sub,
+                    x: b.x,
+                    y: b.y,
+                    z: 0.1,
+                    life: Some(1),
+                    item_drop: -2,
+                    score: Some(10),
+                    mirror: false,
+                    mirror_after_core: false,
+                    reapply_life: true,
+                    args: Some(EclArgsSnapshot {
+                        vars_i,
+                        vars_f: child_f,
+                        vars_f2,
+                        vars_i3,
+                        vars_f3,
+                    }),
+                });
                 b.active = false;
             } else if b.anm_entry == 0 && (120..=127).contains(&b.sprite_id) {
                 b.active = false;
             }
         }
-        for (bx, by, child_f) in to_spawn {
-            let mut child = Self::make_enemy(
-                &self.enm_anm,
-                mgr,
-                next_sub,
-                bx,
-                by,
-                1,
-                -2,
-                10,
-            );
-            child.z = 0.1;
-            child.vars_i = vars_i;
-            child.vars_f = child_f;
-            child.vars_i3 = vars_i3;
-            child.vars_f3 = vars_f3;
-            child.ecl_globals = self.ecl_globals.clone();
-            self.enemies.push(child);
-        }
+        spawns
     }
 
     /// `ExInsYuyukoCountButterflyBullets` (EX 18): counts active light-blue
@@ -3839,6 +3940,10 @@ impl CombatWorld {
         let ey = self.enemies[enemy_idx].y;
         let mul = self.effective_framerate_multiplier;
         let pi = std::f32::consts::PI;
+        let pool_blocked = self.prev_bullet_count >= MAX_BULLETS;
+        let mut budget = MAX_BULLETS.saturating_sub(
+            self.bullets.iter().filter(|b| b.active).count(),
+        );
         let mut spawned = Vec::new();
         for b in &mut self.bullets {
             if !b.active {
@@ -3872,26 +3977,28 @@ impl CombatWorld {
                         kind: 0x20,
                         flag: 0,
                     };
-                    emit_bullet_props_at(
-                        ox,
-                        oy,
-                        &props,
-                        player_x,
-                        player_y,
-                        mul,
-                        mgr,
-                        &mut self.rng,
-                        &mut spawned,
-                    );
+                    if !pool_blocked && budget > 0 {
+                        let before = spawned.len();
+                        emit_bullet_props_at_capped(
+                            ox,
+                            oy,
+                            &props,
+                            player_x,
+                            player_y,
+                            mul,
+                            mgr,
+                            &mut self.rng,
+                            &mut spawned,
+                            budget,
+                        );
+                        budget = budget.saturating_sub(spawned.len() - before);
+                    }
                 }
                 b.active = false;
+                budget = (budget + 1).min(MAX_BULLETS);
             }
         }
-        let budget = MAX_BULLETS.saturating_sub(self.bullets.len());
-        if spawned.len() > budget {
-            spawned.truncate(budget);
-        }
-        self.insert_spawned_bullets(spawned);
+        self.flush_ex_spawned_bullets(spawned, mgr);
     }
 
     /// `ExInsSpawnBulletsWithDirChange` (EX 22): Ran / Yukari orb emitters
@@ -3909,6 +4016,10 @@ impl CombatWorld {
         }
         let timer_mod_2 = timer % 2;
         let mul = self.effective_framerate_multiplier;
+        let pool_blocked = self.prev_bullet_count >= MAX_BULLETS;
+        let mut budget = MAX_BULLETS.saturating_sub(
+            self.bullets.iter().filter(|b| b.active).count(),
+        );
         let mut spawned = Vec::new();
         for b in &self.bullets {
             if !b.active || (b.ex_flags & 0x40) != 0 || (b.y - PLAYFIELD_Y) >= 320.0 {
@@ -3947,23 +4058,24 @@ impl CombatWorld {
                     flag: 0,
                 };
             }
-            emit_bullet_props_at(
-                b.x,
-                b.y,
-                &props,
-                player_x,
-                player_y,
-                mul,
-                mgr,
-                &mut self.rng,
-                &mut spawned,
-            );
+            if !pool_blocked && budget > 0 {
+                let before = spawned.len();
+                emit_bullet_props_at_capped(
+                    b.x,
+                    b.y,
+                    &props,
+                    player_x,
+                    player_y,
+                    mul,
+                    mgr,
+                    &mut self.rng,
+                    &mut spawned,
+                    budget,
+                );
+                budget = budget.saturating_sub(spawned.len() - before);
+            }
         }
-        let budget = MAX_BULLETS.saturating_sub(self.bullets.len());
-        if spawned.len() > budget {
-            spawned.truncate(budget);
-        }
-        self.insert_spawned_bullets(spawned);
+        self.flush_ex_spawned_bullets(spawned, mgr);
     }
 
     /// `ExInsSpawnBulletsWithDirChange2` (EX 23): Phantasm Yukari variant of EX 22.
@@ -3980,6 +4092,10 @@ impl CombatWorld {
         }
         let timer_mod_3 = timer % 3;
         let mul = self.effective_framerate_multiplier;
+        let pool_blocked = self.prev_bullet_count >= MAX_BULLETS;
+        let mut budget = MAX_BULLETS.saturating_sub(
+            self.bullets.iter().filter(|b| b.active).count(),
+        );
         let mut spawned = Vec::new();
         for b in &self.bullets {
             if !b.active || (b.ex_flags & 0x40) != 0 || (b.y - PLAYFIELD_Y) >= 320.0 {
@@ -4017,23 +4133,24 @@ impl CombatWorld {
                     flag: 0,
                 };
             }
-            emit_bullet_props_at(
-                b.x,
-                b.y,
-                &props,
-                player_x,
-                player_y,
-                mul,
-                mgr,
-                &mut self.rng,
-                &mut spawned,
-            );
+            if !pool_blocked && budget > 0 {
+                let before = spawned.len();
+                emit_bullet_props_at_capped(
+                    b.x,
+                    b.y,
+                    &props,
+                    player_x,
+                    player_y,
+                    mul,
+                    mgr,
+                    &mut self.rng,
+                    &mut spawned,
+                    budget,
+                );
+                budget = budget.saturating_sub(spawned.len() - before);
+            }
         }
-        let budget = MAX_BULLETS.saturating_sub(self.bullets.len());
-        if spawned.len() > budget {
-            spawned.truncate(budget);
-        }
-        self.insert_spawned_bullets(spawned);
+        self.flush_ex_spawned_bullets(spawned, mgr);
     }
 
     /// `Enemy::UpdateEffects`: keeps the owned effects attached to the enemy.
@@ -5909,6 +6026,9 @@ impl CombatWorld {
         // `StopAllBullets`, `CollectAll`, `ClearAll`, death drops, and border
         // effects do not retroactively affect bullets/items spawned this frame.
         self.apply_player_events(player, state, mgr);
+        out.bullet_budget =
+            MAX_BULLETS.saturating_sub(self.bullets.iter().filter(|b| b.active).count());
+        out.bullet_pool_blocked = self.prev_bullet_count >= MAX_BULLETS;
 
         // Exact port of `EnemyManager.cpp:625-633`: periodic rank increase
         // while no dialogue script is active.
@@ -5935,7 +6055,6 @@ impl CombatWorld {
             slots
         };
 
-        let enemy_framerate_mul = self.effective_framerate_multiplier;
         self.step_ecl_timeline_from(
             msg_wait,
             state,
@@ -5946,7 +6065,7 @@ impl CombatWorld {
             &mut out,
             &mut boss_views,
             player.is_bomb_in_use(),
-            enemy_framerate_mul,
+            self.effective_framerate_multiplier,
         );
         if let Some(msg_id) = self.pending_msg {
             // `GuiImpl::MsgRead`: timeline opcode 8 runs inside
@@ -5997,6 +6116,10 @@ impl CombatWorld {
                 for _again in 0..16 {
                 let mut resume = false;
                 loop {
+                    out.bullet_budget = MAX_BULLETS.saturating_sub(
+                        self.bullets.iter().filter(|b| b.active).count() + out.new_bullets.len(),
+                    );
+                    out.bullet_pool_blocked = self.prev_bullet_count >= MAX_BULLETS;
                     let paused = if let Some(ecl_ref) = self.ecl.as_ref() {
                         let p = Self::run_enemy_ecl_from(
                             &mut enemies[enemy_idx],
@@ -6010,7 +6133,7 @@ impl CombatWorld {
                             &mut out,
                             &boss_views,
                             player.is_bomb_in_use(),
-                            enemy_framerate_mul,
+                            self.effective_framerate_multiplier,
                             player.z,
                             resume,
                         );
@@ -6033,7 +6156,7 @@ impl CombatWorld {
                                     &mut out,
                                     &mut boss_views,
                                     player.is_bomb_in_use(),
-                                    enemy_framerate_mul,
+                                    self.effective_framerate_multiplier,
                                     child,
                                 );
                             }
@@ -6046,7 +6169,8 @@ impl CombatWorld {
                     // into the fixed pools; flush before applying any inline
                     // one-shot EX (opcode 121) or persistent EX (opcode 122).
                     if !out.new_bullets.is_empty() {
-                        let budget = MAX_BULLETS.saturating_sub(self.bullets.len());
+                        let active_count = self.bullets.iter().filter(|b| b.active).count();
+                        let budget = MAX_BULLETS.saturating_sub(active_count);
                         if out.new_bullets.len() > budget {
                             out.new_bullets.truncate(budget);
                         }
@@ -6073,6 +6197,7 @@ impl CombatWorld {
                     if !out.ex_requests.is_empty() {
                         let requests = std::mem::take(&mut out.ex_requests);
                         self.enemies = std::mem::take(&mut enemies);
+                        let mut ex_spawns = Vec::new();
                         for (uid, index, args) in requests {
                             if std::env::var_os("TH07_TRACE_EX").is_some() && state.stage == 2 {
                                 eprintln!(
@@ -6080,7 +6205,7 @@ impl CombatWorld {
                                     state.stage_frame, index, args
                                 );
                             }
-                            self.apply_ex_ins(
+                            ex_spawns.extend(self.apply_ex_ins(
                                 uid,
                                 index,
                                 &args,
@@ -6088,9 +6213,30 @@ impl CombatWorld {
                                 player.x,
                                 player.y,
                                 mgr,
-                            );
+                            ));
                         }
                         enemies = std::mem::take(&mut self.enemies);
+                        if !ex_spawns.is_empty() {
+                            for child in ex_spawns {
+                                Self::spawn_enemy_now(
+                                    &mut enemies,
+                                    self.ecl.as_ref(),
+                                    self.enm_anm.as_str(),
+                                    mgr,
+                                    &mut self.rng,
+                                    &self.ecl_globals,
+                                    state,
+                                    player.x,
+                                    player.y,
+                                    player.z,
+                                    &mut out,
+                                    &mut boss_views,
+                                    player.is_bomb_in_use(),
+                                    self.effective_framerate_multiplier,
+                                    child,
+                                );
+                            }
+                        }
                         Self::refresh_boss_view(&mut boss_views, &enemies[enemy_idx]);
                     }
                     if let Some(info) = out.spellcard_end.take() {
@@ -6187,13 +6333,14 @@ impl CombatWorld {
                         e.z - e.prev_pos[2],
                     ];
                     e.prev_pos = [e.x, e.y, e.z];
+                    let move_mul = self.effective_framerate_multiplier;
                     if e.mirror {
-                        e.x -= e.vx * enemy_framerate_mul;
+                        e.x -= e.vx * move_mul;
                     } else {
-                        e.x += e.vx * enemy_framerate_mul;
+                        e.x += e.vx * move_mul;
                     }
-                    e.y += e.vy * enemy_framerate_mul;
-                    e.z += e.vz * enemy_framerate_mul;
+                    e.y += e.vy * move_mul;
+                    e.z += e.vz * move_mul;
                     Self::clamp_pos(e);
                     // `enemy.cpp:662-665`: the spellcard ring follows the
                     // enemy with 1/16 easing unless customSpecialEffectPos is set.
@@ -6791,7 +6938,38 @@ impl CombatWorld {
                         state.stage_frame, index, args
                     );
                 }
-                self.apply_ex_ins(uid, index, &args, difficulty, player.x, player.y, mgr);
+                let ex_spawns = self.apply_ex_ins(
+                    uid,
+                    index,
+                    &args,
+                    difficulty,
+                    player.x,
+                    player.y,
+                    mgr,
+                );
+                if !ex_spawns.is_empty() {
+                    let mut enemies = std::mem::take(&mut self.enemies);
+                    for child in ex_spawns {
+                        Self::spawn_enemy_now(
+                            &mut enemies,
+                            self.ecl.as_ref(),
+                            self.enm_anm.as_str(),
+                            mgr,
+                            &mut self.rng,
+                            &self.ecl_globals,
+                            state,
+                            player.x,
+                            player.y,
+                            player.z,
+                            &mut out,
+                            &mut boss_views,
+                            player.is_bomb_in_use(),
+                            self.effective_framerate_multiplier,
+                            child,
+                        );
+                    }
+                    self.enemies = enemies;
+                }
             }
         }
 
@@ -7360,6 +7538,7 @@ impl CombatWorld {
 
         // Update bullets, lasers, graze, and player hit detection
         let bullet_framerate_mul = self.effective_framerate_multiplier;
+        self.prev_bullet_count = self.bullets.iter().filter(|b| b.active).count();
         {
             let Self {
                 bullets,
@@ -11786,6 +11965,13 @@ mod tests {
         assert_eq!(world.bullets[0].sprite_id, 111, "arrowheads turn white during slow-mo");
         assert!((world.bullets[0].vx - 1.0).abs() < 1e-5);
 
+        // With live `gameSpeed = 0.25` from EX 10(4), `ecl_time` advances from 0
+        // to 1 across 4 slow frames (`0.25 * 4 = 1.0`), so `t=1` (EX 11) runs on
+        // the 5th update.
+        for _ in 0..3 {
+            world.update(&mut player, &mut state, false, false);
+            assert!((world.effective_framerate_multiplier - 0.25).abs() < 1e-5);
+        }
         world.update(&mut player, &mut state, false, false);
         assert!((world.effective_framerate_multiplier - 1.0).abs() < 1e-5);
         assert_eq!(world.bullets[0].sprite_id, 98, "arrowheads restore original sprite");
@@ -12406,6 +12592,10 @@ mod tests {
         assert_eq!(world.enemies.len(), 2, "EX 17 spawned 1 child enemy from the lblue butterfly");
         assert_eq!(world.enemies[1].sub_id, Some(1));
         assert!((world.enemies[1].vars_f[0] - 0.5).abs() < 1e-5);
+        assert_eq!(
+            world.enemies[1].ecl_time, 2,
+            "EX 17 SpawnWithVars runs t=0 synchronously before the outer enemy loop ticks t=1"
+        );
     }
 
     #[test]
@@ -12550,7 +12740,7 @@ mod tests {
         let mut rng = Rng::new(1);
         let mut out = Vec::new();
         let mut props = CombatWorld::ex_bullet_props(Some(&mgr), 0, 2, 1, 1, 1.0, 0.0, 0.0, 0, 2);
-        emit_bullet_props_at(
+        emit_bullet_props_at_capped(
             100.0,
             100.0,
             &props,
@@ -12560,6 +12750,7 @@ mod tests {
             Some(&mgr),
             &mut rng,
             &mut out,
+            usize::MAX,
         );
         assert_eq!(out[0].vm.active_sprite_id, 0);
         assert_eq!(out[0].vm.auto_rotate, 0);
@@ -12583,7 +12774,7 @@ mod tests {
         props.sprite_id = 32;
         props.flags = 0;
         out.clear();
-        emit_bullet_props_at(
+        emit_bullet_props_at_capped(
             100.0,
             100.0,
             &props,
@@ -12593,6 +12784,7 @@ mod tests {
             Some(&mgr),
             &mut rng,
             &mut out,
+            usize::MAX,
         );
         assert_eq!(out[0].vm.auto_rotate, 1, "rice script sets autoRotate");
         assert!(out[0].vm.finished, "normal script executes ANM_EXIT");
@@ -12606,7 +12798,7 @@ mod tests {
         props.flags = 2; // BULLET_SPAWNING_FAST
         let mut spawned = Vec::new();
         let anm_guard = crate::spriteengine::global_anm().lock().ok();
-        emit_bullet_props_at(
+        emit_bullet_props_at_capped(
             PLAYFIELD_X + 100.0,
             PLAYFIELD_Y + 100.0,
             &props,
@@ -12616,6 +12808,7 @@ mod tests {
             anm_guard.as_deref(),
             &mut world.rng,
             &mut spawned,
+            usize::MAX,
         );
         drop(anm_guard);
         assert_eq!(spawned[0].spawn_state, BulletSpawnState::SpawningFast);
@@ -13889,14 +14082,14 @@ mod tests {
         player.y = PLAYFIELD_Y + 360.0;
         let mut state = GameState::default();
 
-        // Frame 0 runs at 1.0x (advancing ecl_time 0 -> 1) and triggers EX 10;
-        // frames 1..=3 accumulate 1/3 each to reach ecl_time = 2 at end of
-        // frame 3, so t=2 executes on frame 4.
+        // Frame 0 triggers EX 10 inline, so frame 0 itself already ticks
+        // ecl_time at 1/3x speed (`0.0 -> 0.333`). Six slow frames (0..=5)
+        // reach ecl_time = 2 at end of frame 5, so t=2 executes on frame 6.
         world.update(&mut player, &mut state, false, false);
         assert!((world.effective_framerate_multiplier - 1.0 / 3.0).abs() < 1e-6);
         assert_eq!(world.enemies[0].vars_i[0], 0);
 
-        for _ in 0..3 {
+        for _ in 0..5 {
             world.update(&mut player, &mut state, false, false);
             assert_eq!(world.enemies[0].vars_i[0], 0, "still waiting on fractional sub_frame");
         }
@@ -13938,5 +14131,84 @@ mod tests {
         assert_eq!(lasers.len(), 2, "slot 0 must be reused in place");
         assert_eq!(lasers[0].id, 12);
         assert_eq!(lasers[1].id, 11, "slot 1 index must not shift");
+    }
+
+    #[test]
+    fn ecl_bullet_pattern_resolves_angle1_before_speed1() {
+        // `enemyscript.cpp:1218-1256`: `angle1` (arg 5, mask bit 6) is evaluated
+        // before `speed1` (arg 3, mask bit 4), so RNG-backed operands draw in C++ order.
+        let mut fire = ins(
+            67,
+            0,
+            0,
+            &[
+                (1 << 16) | 1,
+                1,
+                1,
+                10056.0f32.to_bits() as i32,
+                1.0f32.to_bits() as i32,
+                10060.0f32.to_bits() as i32,
+                0,
+                0,
+            ],
+        );
+        fire.param_mask = (1 << 4) | (1 << 6);
+        let mut world = world_with_sub(vec![fire]);
+        world.rng = Rng::new(0x1234);
+        let mut expected_rng = Rng::new(0x1234);
+        // C++ order: angle1 (10060 -> GetRandomF32 * TAU - PI),
+        // then speed1 (10056 -> GetRandomF32InRange(vars_f3[0]) + vars_f3[1]).
+        let expected_angle =
+            expected_rng.get_random_f32() * std::f32::consts::TAU - std::f32::consts::PI;
+        let expected_speed = expected_rng.get_random_f32_in_range(2.0) + 1.0;
+
+        let mut e = enemy_running(0);
+        e.hp = 100;
+        e.x = PLAYFIELD_X + 192.0;
+        e.y = PLAYFIELD_Y + 120.0;
+        e.vars_f3[0] = 2.0;
+        e.vars_f3[1] = 1.0;
+        world.enemies.push(e);
+        let mut player = Player::new(ShotType::ReimuA);
+        let mut state = GameState::default();
+        world.update(&mut player, &mut state, false, false);
+
+        assert_eq!(world.bullets.len(), 1);
+        assert!(
+            (world.bullets[0].speed - expected_speed).abs() < 1e-5,
+            "expected speed {expected_speed}, got {}",
+            world.bullets[0].speed
+        );
+        let diff =
+            crate::core::zun_math::reduce_angle(world.bullets[0].angle - expected_angle).abs();
+        assert!(
+            diff < 1e-5,
+            "expected angle {expected_angle}, got {}",
+            world.bullets[0].angle
+        );
+    }
+
+    #[test]
+    fn bullet_pool_cap_preserves_rng_when_full() {
+        // `bullet.cpp:140-156, 549-569`: once the 1024-bullet pool is full,
+        // `SpawnBullet` returns without consuming further `g_Rng` draws.
+        let mut dest = Vec::new();
+        let props = BulletProps {
+            bullet_type: 1,
+            count1: 10,
+            count2: 1,
+            speed1: 2.0,
+            speed2: 1.0,
+            aim_mode: 4, // random speed/angle mode draws RNG per bullet
+            ..BulletProps::default()
+        };
+        let mut rng_full = Rng::new(0x4242);
+        emit_bullet_props_at_capped(192.0, 100.0, &props, 192.0, 360.0, 1.0, None, &mut rng_full, &mut dest, 0);
+        assert!(dest.is_empty());
+        assert_eq!(
+            rng_full.get_generated(),
+            0,
+            "capped pool with 0 remaining slots must not consume g_Rng"
+        );
     }
 }

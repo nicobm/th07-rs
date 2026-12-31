@@ -174,11 +174,11 @@ them.
 | Headless scenarios | 16 | 16 | 100.00% |
 | Live-asset scenarios | 20 | 20 | 100.00% |
 | All required scenarios | 36 | 36 | 100.00% |
-| World-record replay parity (1:1) | 0 | 36 | 0.00% |
-| World-record replay stages exact | 40 | 156 | 25.64% |
+| World-record replay parity (1:1) | 6 | 36 | 16.67% |
+| World-record replay stages exact | 49 | 156 | 31.41% |
 | Engineering guardrails | 3 | 3 | 100.00% |
 
-Detected Rust `#[test]` functions: 437.
+Detected Rust `#[test]` functions: 440.
 
 ### Engineering guardrails
 
@@ -265,38 +265,38 @@ Guardrails passing: 3 / 3 (100.00%).
 | :--- | :--- | :--- | ---: | ---: | ---: | :--- | :--- |
 | `th7_udEaRA.rpy` | ReimuA | Easy | 6 | 2 | 1799871950 | desync | Stage 1+2 exact (1988005, 7332785); desyncs in Stage 3 (frames 14579/25398) |
 | `th7_udEaRB.rpy` | ReimuB | Easy | 6 | 1 | 2042271460 | desync | Stage 1 exact (2061852); desyncs in Stage 2 (frames 17250/19429) |
-| `th7_udEaMA.rpy` | MarisaA | Easy | 6 | 4 | 1950541980 | desync | Stage 1-4 exact (2118586, 8119567, 20316618, 72871021); desyncs in Stage 5 (frames 12280/29928) |
+| `th7_udEaMA.rpy` | MarisaA | Easy | 6 | 6 | 1950541980 | verified | All 6 stages exact (195054198) |
 | `th7_udEaMB.rpy` | MarisaB | Easy | 6 | 3 | 1768291980 | desync | Stage 1-3 exact (1872239, 6948367, 18361591); desyncs in Stage 4 (frames 22859/39511) |
-| `th7_udEaSA.rpy` | SakuyaA | Easy | 6 | 4 | 1777849120 | desync | Stage 1-4 exact (1847221, 6930229, 18333944, 67475326); desyncs in Stage 5 (frames 15594/36984) |
-| `th7_udEaSB.rpy` | SakuyaB | Easy | 6 | 4 | 1929606150 | desync | Stage 1-4 exact (1959911, 7261831, 19131016, 73445043); desyncs in Stage 5 (frames 13814/29432) |
+| `th7_udEaSA.rpy` | SakuyaA | Easy | 6 | 4 | 1777849120 | desync | Stage 1-4 exact (1847221, 6930229, 18333944, 67475326); desyncs in Stage 5 (frames 35943/36984) |
+| `th7_udEaSB.rpy` | SakuyaB | Easy | 6 | 4 | 1929606150 | desync | Stage 1-4 exact (1959911, 7261831, 19131016, 73445043); desyncs in Stage 5 (frames 13456/29432) |
 | `th7_udNoRA.rpy` | ReimuA | Normal | 6 | 2 | 2001369010 | desync | Stage 1+2 exact (2407695, 8475821); desyncs in Stage 3 (frames 13863/25630) |
 | `th7_udNoRB.rpy` | ReimuB | Normal | 6 | 3 | 2167768950 | desync | Stage 1-3 exact (2350643, 8600960, 22017343); desyncs in Stage 4 (frames 20185/33070) |
 | `th7_udNoMA.rpy` | MarisaA | Normal | 6 | 1 | 2132017710 | desync | Stage 1 exact (2382734); desyncs in Stage 2 (frames 8548/19744) |
-| `th7_udNoMB.rpy` | MarisaB | Normal | 6 | 3 | 2011470500 | desync | Stage 1-3 exact (2266095, 8219784, 20681201); desyncs in Stage 4 (frames 22656/39471) |
+| `th7_udNoMB.rpy` | MarisaB | Normal | 6 | 5 | 2011470500 | desync | Stage 1-5 exact (2266095, 8219784, 20681201, 74341546, 106228597); desyncs in Stage 6 (frames 19074/42745) |
 | `th7_udNoSA.rpy` | SakuyaA | Normal | 6 | 2 | 2014928480 | desync | Stage 1+2 exact (2300605, 8026155); desyncs in Stage 3 (frames 13835/28022) |
 | `th7_udNoSB.rpy` | SakuyaB | Normal | 6 | 0 | 2104019460 | desync | Desyncs in Stage 1 (frames 7389/12225) |
 | `th7_udHaRA.rpy` | ReimuA | Hard | 6 | 0 | 2548721870 | desync | Desyncs in Stage 1 (frames 9113/15480) |
 | `th7_udHaRB.rpy` | ReimuB | Hard | 6 | 1 | 2854468430 | desync | Stage 1 exact (3880738); desyncs in Stage 2 (frames 11682/20044) |
 | `th7_udHaMA.rpy` | MarisaA | Hard | 6 | 2 | 2576184230 | desync | Stage 1+2 exact (4016407, 13526134); desyncs in Stage 3 (frames 13588/27773) |
-| `th7_udHaMB.rpy` | MarisaB | Hard | 6 | 3 | 2387521220 | desync | Stage 1-3 exact (3307961, 11475681, 30202903); desyncs in Stage 4 (frames 21334/33078) |
+| `th7_udHaMB.rpy` | MarisaB | Hard | 6 | 3 | 2387521220 | desync | Stage 1-3 exact (3307961, 11475681, 30202903); desyncs in Stage 4 (frames 20859/33078) |
 | `th7_udHaSA.rpy` | SakuyaA | Hard | 6 | 1 | 2379101080 | desync | Stage 1 exact (3424488); desyncs in Stage 2 (frames 9019/21036) |
 | `th7_udHaSB.rpy` | SakuyaB | Hard | 6 | 0 | 2795249510 | desync | Desyncs in Stage 1 (frames 9468/16424) |
 | `th7_udLuRA.rpy` | ReimuA | Lunatic | 6 | 1 | 3207256600 | desync | Stage 1 exact (3672790); desyncs in Stage 2 (frames 13479/22456) |
 | `th7_udLuRB.rpy` | ReimuB | Lunatic | 6 | 0 | 3643993290 | desync | Clears Stage 1 (diff +54); desyncs in Stage 2 (frames 16711/22788) |
-| `th7_udLuMA.rpy` | MarisaA | Lunatic | 6 | 2 | 3233977750 | desync | Stage 1+2 exact (3906526, 14913104); desyncs in Stage 3 (frames 20853/32575) |
+| `th7_udLuMA.rpy` | MarisaA | Lunatic | 6 | 2 | 3233977750 | desync | Stage 1+2 exact (3906526, 14913104); desyncs in Stage 3 (frames 20858/32575) |
 | `th7_udLuMB.rpy` | MarisaB | Lunatic | 6 | 1 | 3095257470 | desync | Stage 1 exact (3709930); desyncs in Stage 2 (frames 12630/22202) |
 | `th7_udLuSA.rpy` | SakuyaA | Lunatic | 6 | 0 | 3257721510 | desync | Desyncs in Stage 1 (frames 5723/19083) |
 | `th7_udLuSB.rpy` | SakuyaB | Lunatic | 6 | 0 | 4026942260 | desync | Desyncs in Stage 1 (frames 15156/18795) |
-| `th7_udExRA.rpy` | ReimuA | Extra | 1 | 0 | 1400641310 | desync | Desyncs in Extra stage (frames 5547/80847) |
-| `th7_udExRB.rpy` | ReimuB | Extra | 1 | 0 | 1509003300 | desync | Desyncs in Extra stage (frames 3761/90947) |
-| `th7_udExMA.rpy` | MarisaA | Extra | 1 | 0 | 1306020210 | desync | Desyncs in Extra stage (frames 7432/73762) |
-| `th7_udExMB.rpy` | MarisaB | Extra | 1 | 0 | 1244834970 | desync | Desyncs in Extra stage (frames 6303/87846) |
-| `th7_udExSA.rpy` | SakuyaA | Extra | 1 | 0 | 1277681830 | desync | Desyncs in Extra stage (frames 6249/78887) |
-| `th7_udExSB.rpy` | SakuyaB | Extra | 1 | 0 | 1430550290 | desync | Desyncs in Extra stage (frames 3719/74714) |
-| `th7_udPhRA.rpy` | ReimuA | Phantasm | 1 | 0 | 1580640510 | desync | Desyncs in Phantasm stage (frames 6159/87492) |
-| `th7_udPhRB.rpy` | ReimuB | Phantasm | 1 | 0 | 1727261160 | desync | Desyncs in Phantasm stage (frames 2461/95644) |
-| `th7_udPhMA.rpy` | MarisaA | Phantasm | 1 | 0 | 1515839630 | desync | Desyncs in Phantasm stage (frames 6593/92264) |
-| `th7_udPhMB.rpy` | MarisaB | Phantasm | 1 | 0 | 1507090340 | desync | Desyncs in Phantasm stage (frames 6926/95264) |
-| `th7_udPhSA.rpy` | SakuyaA | Phantasm | 1 | 0 | 1524310930 | desync | Desyncs in Phantasm stage (frames 6990/96126) |
-| `th7_udPhSB.rpy` | SakuyaB | Phantasm | 1 | 0 | 1671913330 | desync | Desyncs in Phantasm stage (frames 6288/92924) |
+| `th7_udExRA.rpy` | ReimuA | Extra | 1 | 0 | 1400641310 | desync | Desyncs in Extra stage (frames 26311/80847) |
+| `th7_udExRB.rpy` | ReimuB | Extra | 1 | 0 | 1509003300 | desync | Desyncs in Extra stage (frames 21669/90947) |
+| `th7_udExMA.rpy` | MarisaA | Extra | 1 | 0 | 1306020210 | desync | Clears Extra stage (diff -2360, frames 73759/73762) |
+| `th7_udExMB.rpy` | MarisaB | Extra | 1 | 0 | 1244834970 | desync | Desyncs in Extra stage (frames 64912/87846) |
+| `th7_udExSA.rpy` | SakuyaA | Extra | 1 | 1 | 1277681830 | verified | Extra stage exact (127768183) |
+| `th7_udExSB.rpy` | SakuyaB | Extra | 1 | 1 | 1430550290 | verified | Extra stage exact (143055029) |
+| `th7_udPhRA.rpy` | ReimuA | Phantasm | 1 | 1 | 1580640510 | verified | Phantasm stage exact (158064051) |
+| `th7_udPhRB.rpy` | ReimuB | Phantasm | 1 | 0 | 1727261160 | desync | Desyncs in Phantasm stage (frames 74511/95644) |
+| `th7_udPhMA.rpy` | MarisaA | Phantasm | 1 | 0 | 1515839630 | desync | Desyncs in Phantasm stage (frames 22489/92264) |
+| `th7_udPhMB.rpy` | MarisaB | Phantasm | 1 | 1 | 1507090340 | verified | Phantasm stage exact (150709034) |
+| `th7_udPhSA.rpy` | SakuyaA | Phantasm | 1 | 1 | 1524310930 | verified | Phantasm stage exact (152431093) |
+| `th7_udPhSB.rpy` | SakuyaB | Phantasm | 1 | 0 | 1671913330 | desync | Desyncs in Phantasm stage (frames 11248/92924) |
 <!-- VERIFICATION-LEDGER:END -->

@@ -52,6 +52,7 @@ pub struct Player {
     pub anim_tick: i32,
     pub invuln_timer: i32,
     pub invuln_timer_sub: f32,
+    pub invuln_timer_prev: i32,
     pub bomb_timer: i32,
     pub active_bomb: Option<ActiveBombState>,
     /// `Player::isBombing` (`Player.hpp:245`): true for normal bombs, cleared
@@ -107,6 +108,7 @@ pub struct Player {
     pub option_state: OptionState,
     pub option_angle: f32,
     pub focus_movement_timer: i32,
+    pub focus_movement_timer_sub: f32,
     pub options_position: [[f32; 2]; 2],
     pub focus_effect: Option<usize>,
     pub timers: [PlayerBulletTimer; 3],
@@ -216,6 +218,7 @@ impl Player {
             anim_tick: 0,
             invuln_timer: 120,
             invuln_timer_sub: 0.0,
+            invuln_timer_prev: -999,
             bomb_timer: 0,
             active_bomb: None,
             is_bombing: false,
@@ -256,6 +259,7 @@ impl Player {
             option_state: OptionState::Unfocused,
             option_angle: -std::f32::consts::FRAC_PI_2,
             focus_movement_timer: 0,
+            focus_movement_timer_sub: 0.0,
             options_position: [[x, y], [x, y]],
             focus_effect: None,
             timers: [
@@ -308,6 +312,7 @@ impl Player {
         self.option_angle = -std::f32::consts::FRAC_PI_2;
         self.option_state = OptionState::Unfocused;
         self.focus_movement_timer = 0;
+        self.focus_movement_timer_sub = 0.0;
         self.options_position = [[self.x, self.y], [self.x, self.y]];
         self.position_of_last_enemy_hit = [-999.0, -999.0];
         self.sakuya_target_position = [-999.0, -999.0];
@@ -323,8 +328,7 @@ impl Player {
             .map_or(15, |h| h.initial_respawn_timer);
         self.border_invulnerability_time = 0;
         self.bullet_grace_period = 0;
-        self.invuln_timer = 120;
-        self.invuln_timer_sub = 0.0;
+        self.set_invuln_timer(120);
         self.previous_horizontal_speed = 0.0;
         self.previous_vertical_speed = 0.0;
         {
@@ -379,14 +383,27 @@ impl Player {
         crate::core::global::with_rng(|rng| self.die_with_rng(rng));
     }
 
+    /// Sets `Player::stateTimer` (`Timer::Set(frames)`), clearing fractional
+    /// state and setting `previous = -999` so `HasTicked()` is true.
+    pub fn set_invuln_timer(&mut self, value: i32) {
+        self.invuln_timer = value;
+        self.invuln_timer_sub = 0.0;
+        self.invuln_timer_prev = -999;
+    }
+
+    /// `Player::stateTimer.HasTicked()` (`player.cpp:749`).
+    #[must_use]
+    pub fn state_timer_has_ticked(&self) -> bool {
+        self.invuln_timer != self.invuln_timer_prev
+    }
+
     /// `Player::Die` using the caller's live `Rng` (e.g. `CombatWorld::rng`) so
     /// checksum-key draws are not clobbered when `CombatWorld` syncs back to
     /// the global `Rng`.
     pub fn die_with_rng(&mut self, rng: &mut crate::unsorted::Rng) {
         GameState::reroll_checksum_keys_rng(rng);
         self.player_state = PlayerState::Dead;
-        self.invuln_timer = 0;
-        self.invuln_timer_sub = 0.0;
+        self.set_invuln_timer(0);
         self.player_vm.color = 0xffff_ffff;
         self.pending_death_fx = true;
     }
@@ -400,8 +417,7 @@ impl Player {
         self.border_state = BorderState::None;
         self.border_timer = 0;
         self.player_state = PlayerState::Invulnerable;
-        self.invuln_timer = 40;
-        self.invuln_timer_sub = 0.0;
+        self.set_invuln_timer(40);
         self.border_invulnerability_time = 40;
         state.replay_event_flags |= crate::replay::replay_event::BORDER_BROKEN;
         state.border_timer = 0;
@@ -439,8 +455,7 @@ impl Player {
         // `Player::ActivateBorder` (`Player.cpp:2103-2104`): both timers are
         // reset to the fixed 540-frame duration.
         self.border_timer = crate::gamemanager::BORDER_DURATION_FRAMES;
-        self.invuln_timer = self.border_timer;
-        self.invuln_timer_sub = 0.0;
+        self.set_invuln_timer(self.border_timer);
         state.border_timer = self.border_timer;
         state.pending_status_popup = Some((0, 2));
         let pos = [self.x - PLAYFIELD_X, self.y - PLAYFIELD_Y];
@@ -509,16 +524,14 @@ impl Player {
             self.player_vm.color = 0xffff_ffff;
             self.player_vm.additive = false;
             self.player_vm.blend_mode = 0;
-            self.invuln_timer = 240;
-            self.invuln_timer_sub = 0.0;
+            self.set_invuln_timer(240);
             self.respawn_timer = self
                 .sht_header
                 .as_ref()
                 .map_or(15, |h| h.initial_respawn_timer);
         }
         self.player_state = PlayerState::Invulnerable;
-        self.invuln_timer = 40;
-        self.invuln_timer_sub = 0.0;
+        self.set_invuln_timer(40);
         self.border_invulnerability_time = 40;
         self.border_state = BorderState::None;
         self.border_timer = 0;
@@ -870,8 +883,7 @@ impl Player {
                 self.x = PLAYFIELD_X + PLAYFIELD_W * 0.5;
                 self.y = PLAYFIELD_Y + PLAYFIELD_H - 64.0;
                 self.z = 0.2;
-                self.invuln_timer = 0;
-                self.invuln_timer_sub = 0.0;
+                self.set_invuln_timer(0);
                 self.player_vm.scale = [3.0, 3.0];
                 self.set_player_anim_script(0);
                 if state.lives <= 0 {
@@ -908,8 +920,7 @@ impl Player {
             self.player_vm.color = 0xffff_ffff;
             self.player_vm.additive = false;
             self.player_vm.blend_mode = 0;
-            self.invuln_timer = 240;
-            self.invuln_timer_sub = 0.0;
+            self.set_invuln_timer(240);
             self.respawn_timer = self
                 .sht_header
                 .as_ref()
@@ -934,6 +945,7 @@ impl Player {
         let spd = self.effective_framerate_multiplier;
         match self.player_state {
             PlayerState::Invulnerable => {
+                self.invuln_timer_prev = self.invuln_timer;
                 crate::timer::sub_timer_one(&mut self.invuln_timer, &mut self.invuln_timer_sub, spd);
                 if self.invuln_timer <= 0 {
                     if let Some(slot) = self.effect.take()
@@ -942,8 +954,7 @@ impl Player {
                         fx.clear_effect(slot);
                     }
                     self.player_state = PlayerState::Alive;
-                    self.invuln_timer = 0;
-                    self.invuln_timer_sub = 0.0;
+                    self.set_invuln_timer(0);
                     self.player_vm.color = 0xffff_ffff;
                     self.player_vm.scale = [1.0, 1.0];
                     self.player_vm.additive = false;
@@ -965,6 +976,7 @@ impl Player {
                             [self.x - PLAYFIELD_X, self.y - PLAYFIELD_Y, 0.0],
                         );
                     }
+                self.invuln_timer_prev = self.invuln_timer;
                 crate::timer::sub_timer_one(&mut self.invuln_timer, &mut self.invuln_timer_sub, spd);
                 state.border_timer = self.invuln_timer.max(0);
                 if self.invuln_timer <= 0 {
@@ -980,6 +992,7 @@ impl Player {
                 }
             }
             _ => {
+                self.invuln_timer_prev = self.invuln_timer;
                 crate::timer::tick_timer(&mut self.invuln_timer, &mut self.invuln_timer_sub, spd);
                 if self.player_state == PlayerState::Alive {
                     self.player_vm.color = 0xffff_ffff;
@@ -1113,10 +1126,12 @@ impl Player {
                 match phase {
                     OptionState::Hidden => {
                         self.focus_movement_timer = 0;
+                        self.focus_movement_timer_sub = 0.0;
                     }
                     OptionState::Unfocused => {
                         offset_x = 24.0;
                         self.focus_movement_timer = 0;
+                        self.focus_movement_timer_sub = 0.0;
                         if focused {
                             self.option_state = OptionState::Focusing;
                             self.spawn_focus_effect(state);
@@ -1125,8 +1140,14 @@ impl Player {
                         }
                     }
                     OptionState::Focusing => {
-                        self.focus_movement_timer += 1;
-                        let mut t = self.focus_movement_timer as f32 / 8.0;
+                        crate::timer::tick_timer(
+                            &mut self.focus_movement_timer,
+                            &mut self.focus_movement_timer_sub,
+                            self.effective_framerate_multiplier,
+                        );
+                        let mut t = (self.focus_movement_timer as f32
+                            + self.focus_movement_timer_sub)
+                            / 8.0;
                         offset_y = -32.0 + (1.0 - t) * 32.0;
                         t *= t;
                         offset_x = -16.0 * t + 24.0;
@@ -1136,6 +1157,7 @@ impl Player {
                         if !focused {
                             self.option_state = OptionState::Unfocusing;
                             self.focus_movement_timer = 8 - self.focus_movement_timer;
+                            self.focus_movement_timer_sub = 0.0;
                             self.interrupt_focus_effect();
                             phase = OptionState::Unfocusing;
                             fallthrough = true;
@@ -1145,6 +1167,7 @@ impl Player {
                         offset_x = 8.0;
                         offset_y = -32.0;
                         self.focus_movement_timer = 0;
+                        self.focus_movement_timer_sub = 0.0;
                         if !focused {
                             self.option_state = OptionState::Unfocusing;
                             self.interrupt_focus_effect();
@@ -1153,8 +1176,14 @@ impl Player {
                         }
                     }
                     OptionState::Unfocusing => {
-                        self.focus_movement_timer += 1;
-                        let mut t = self.focus_movement_timer as f32 / 8.0;
+                        crate::timer::tick_timer(
+                            &mut self.focus_movement_timer,
+                            &mut self.focus_movement_timer_sub,
+                            self.effective_framerate_multiplier,
+                        );
+                        let mut t = (self.focus_movement_timer as f32
+                            + self.focus_movement_timer_sub)
+                            / 8.0;
                         offset_y = -32.0 + 32.0 * t;
                         t *= t;
                         t = 1.0 - t;
@@ -1165,6 +1194,7 @@ impl Player {
                         if focused {
                             self.option_state = OptionState::Focusing;
                             self.focus_movement_timer = 8 - self.focus_movement_timer;
+                            self.focus_movement_timer_sub = 0.0;
                             self.spawn_focus_effect(state);
                             phase = OptionState::Focusing;
                             fallthrough = true;
@@ -1186,11 +1216,13 @@ impl Player {
                 match phase {
                     OptionState::Hidden => {
                         self.focus_movement_timer = 0;
+                        self.focus_movement_timer_sub = 0.0;
                     }
                     OptionState::Unfocused => {
                         let ox = (self.option_angle + pi / 2.0).cos() * 24.0;
                         let oy = (self.option_angle + pi / 2.0).sin() * 24.0;
                         self.focus_movement_timer = 0;
+                        self.focus_movement_timer_sub = 0.0;
                         if focused {
                             self.option_state = OptionState::Focusing;
                             self.spawn_focus_effect(state);
@@ -1207,12 +1239,19 @@ impl Player {
                         if !focused {
                             self.option_state = OptionState::Unfocusing;
                             self.focus_movement_timer = 8 - self.focus_movement_timer;
+                            self.focus_movement_timer_sub = 0.0;
                             self.interrupt_focus_effect();
                             phase = OptionState::Unfocusing;
                             fallthrough = true;
                         } else {
-                            self.focus_movement_timer += 1;
-                            let t = self.focus_movement_timer as f32 / 8.0;
+                            crate::timer::tick_timer(
+                                &mut self.focus_movement_timer,
+                                &mut self.focus_movement_timer_sub,
+                                self.effective_framerate_multiplier,
+                            );
+                            let t = (self.focus_movement_timer as f32
+                                + self.focus_movement_timer_sub)
+                                / 8.0;
                             let ox = (self.option_angle + pi / 2.0).cos() * 24.0;
                             let oy = (self.option_angle + pi / 2.0).sin() * 24.0;
                             let mut tx = (self.option_angle + pi / 14.0).cos() * 24.0;
@@ -1234,6 +1273,7 @@ impl Player {
                     }
                     OptionState::Focused => {
                         self.focus_movement_timer = 0;
+                        self.focus_movement_timer_sub = 0.0;
                         if !focused {
                             self.option_state = OptionState::Unfocusing;
                             self.interrupt_focus_effect();
@@ -1254,12 +1294,20 @@ impl Player {
                         if focused {
                             self.option_state = OptionState::Focusing;
                             self.focus_movement_timer = 8 - self.focus_movement_timer;
+                            self.focus_movement_timer_sub = 0.0;
                             self.spawn_focus_effect(state);
                             phase = OptionState::Focusing;
                             fallthrough = true;
                         } else {
-                            self.focus_movement_timer += 1;
-                            let t = 1.0 - self.focus_movement_timer as f32 / 8.0;
+                            crate::timer::tick_timer(
+                                &mut self.focus_movement_timer,
+                                &mut self.focus_movement_timer_sub,
+                                self.effective_framerate_multiplier,
+                            );
+                            let t = 1.0
+                                - (self.focus_movement_timer as f32
+                                    + self.focus_movement_timer_sub)
+                                    / 8.0;
                             let ox = (self.option_angle + pi / 2.0).cos() * 24.0;
                             let oy = (self.option_angle + pi / 2.0).sin() * 24.0;
                             let mut tx = (self.option_angle + pi / 14.0).cos() * 24.0;
@@ -2433,5 +2481,50 @@ mod tests {
         }
         p.update(0, 0, &mut st);
         assert_eq!(p.player_state, PlayerState::Invulnerable);
+    }
+
+    #[test]
+    fn calc_damage_skips_fractional_slowdown_frames_when_state_timer_unchanged() {
+        // `player.cpp:749`: `if (!this->stateTimer.HasTicked()) return 0;`.
+        let mut p = Player::new(ShotType::SakuyaB);
+        p.player_state = PlayerState::Alive;
+        p.set_invuln_timer(0);
+        p.effective_framerate_multiplier = 0.5;
+        let mut st = GameState::default();
+        let mut rng = crate::unsorted::Rng::new(1);
+
+        // First slow frame: sub_frame 0.0 -> 0.5, integer `invuln_timer` stays 0,
+        // so `state_timer_has_ticked()` is false and `calc_damage_to_enemy` returns 0.
+        p.update(0, 0, &mut st);
+        assert!(!p.state_timer_has_ticked());
+        p.bullets.push(PlayerBullet::simple(200.0, 200.0, 0.0, -8.0, 24, false));
+        let mut hit_by_bomb = 0;
+        let dmg_skip = p.calc_damage_to_enemy(
+            [200.0, 200.0],
+            [32.0, 32.0],
+            false,
+            &mut rng,
+            None,
+            None,
+            &mut hit_by_bomb,
+        );
+        assert_eq!(dmg_skip, 0, "fractional slowdown frame must not deal damage");
+        assert_eq!(p.bullets[0].bullet_state, 1, "bullet must remain unconsumed");
+
+        // Second slow frame: sub_frame 0.5 -> 1.0 -> invuln_timer ticks 0 -> 1,
+        // so `state_timer_has_ticked()` is true and damage applies normally.
+        p.bullets[0].y = 204.0;
+        p.update(0, 0, &mut st);
+        assert!(p.state_timer_has_ticked());
+        let dmg_hit = p.calc_damage_to_enemy(
+            [200.0, 200.0],
+            [32.0, 32.0],
+            false,
+            &mut rng,
+            None,
+            None,
+            &mut hit_by_bomb,
+        );
+        assert_eq!(dmg_hit, 24, "integer-tick slowdown frame deals normal damage");
     }
 }

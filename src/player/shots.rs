@@ -959,6 +959,9 @@ impl Player {
         enemy_hit_by_bomb: &mut i32,
     ) -> i32 {
         *enemy_hit_by_bomb = 0;
+        if !self.state_timer_has_ticked() {
+            return 0;
+        }
         let enemy_left = center[0] - size[0] * 0.5;
         let enemy_right = center[0] + size[0] * 0.5;
         let enemy_top = center[1] - size[1] * 0.5;

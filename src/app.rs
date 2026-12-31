@@ -1081,7 +1081,8 @@ impl Supervisor {
                         .and_then(|c| c.active_boss())
                         .map(|b| b.hp as f32 / b.max_hp.max(1) as f32);
                     let life_count = self.current_life_count();
-                    let is_replay = self.replay.is_playing();
+                    let hide_stage6_lives_bonus =
+                        self.replay.is_playing() && !self.replay.has_stage5_recording();
                     if let Some(secs) = spellcard_seconds {
                         self.gui.set_spellcard_seconds_remaining(secs);
                     }
@@ -1094,7 +1095,7 @@ impl Supervisor {
                         boss_present,
                         boss_hp.unwrap_or(0.0),
                         life_count,
-                        is_replay,
+                        hide_stage6_lives_bonus,
                         msg_active,
                     );
                     if !msg_active && (boss_present || self.gui.boss_bar_state > 0) {
@@ -1379,7 +1380,7 @@ impl Supervisor {
                     self.player.x,
                     self.player.border_state,
                     self.current_life_count(),
-                    self.replay.is_playing(),
+                    self.replay.is_playing() && !self.replay.has_stage5_recording(),
                     spellcard_stats,
                     msg_active,
                 );

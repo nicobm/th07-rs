@@ -81,6 +81,13 @@ impl ReplayController {
         self.mode == ReplayMode::Playing
     }
 
+    /// `g_ReplayManager->data->stages[4] != NULL` (`gui.cpp:1151`): whether
+    /// the active replay includes Stage 5 (full-run replay vs Stage 6 single).
+    #[must_use]
+    pub fn has_stage5_recording(&self) -> bool {
+        self.bundle.stages.get(4).is_some_and(Option::is_some)
+    }
+
     #[must_use]
     pub fn is_recording(&self) -> bool {
         self.mode == ReplayMode::Recording

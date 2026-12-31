@@ -952,10 +952,11 @@ pub(crate) fn enter_bullet_despawn(b: &mut EnemyBullet, mgr: Option<&AnmManager>
         }
     }
 
-    /// Core `SpawnBulletPattern` emitter usable both from enemy ECL opcodes
-    /// and from EX instructions spawning patterns at arbitrary bullet positions.
+    /// `BulletManager::FirePattern` with explicit remaining 1024-slot pool
+    /// capacity so `SpawnBullet` stops before consuming `g_Rng` once the pool
+    /// is full (`bullet.cpp:140-156, 549-569`).
     #[allow(clippy::too_many_arguments)]
-pub(crate) fn emit_bullet_props_at(
+    pub(crate) fn emit_bullet_props_at_capped(
         origin_x: f32,
         origin_y: f32,
         props: &BulletProps,
@@ -965,14 +966,16 @@ pub(crate) fn emit_bullet_props_at(
         mgr: Option<&AnmManager>,
         rng: &mut Rng,
         dest: &mut Vec<EnemyBullet>,
+        max_new: usize,
     ) {
         let angle_to_player = (player_y - origin_y).atan2(player_x - origin_x);
         let two_pi = std::f32::consts::TAU;
         let count1_f = props.count1.max(1) as f32;
+        let mut emitted = 0usize;
 
         // Outer loop = count2 (`layer` picks the interpolated speed), inner
         // loop = count1 (the ring/spread slot).
-        for layer in 0..props.count2 {
+        'outer: for layer in 0..props.count2 {
             let layer_speed = if props.count2 > 1 {
                 props.speed1
                     - (props.speed1 - props.speed2) * layer as f32 / props.count2 as f32
@@ -980,6 +983,10 @@ pub(crate) fn emit_bullet_props_at(
                 props.speed1
             };
             for slot in 0..props.count1 {
+                if emitted >= max_new {
+                    break 'outer;
+                }
+                emitted += 1;
                 let mut speed = layer_speed;
                 let mut angle = 0.0f32;
                 match props.aim_mode {

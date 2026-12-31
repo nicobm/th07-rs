@@ -88,8 +88,8 @@ cargo run --release --bin replay-parity -- --assets "/path/to/touhou7_folder"
 | Headless scenarios | 16 | 16 | 100.00% |
 | Live-asset scenarios | 20 | 20 | 100.00% |
 | All required scenarios | 36 | 36 | 100.00% |
-| World-record replay parity (1:1) | 0 | 36 | 0.00% |
-| World-record replay stages exact | 40 | 156 | 25.64% |
+| World-record replay parity (1:1) | 6 | 36 | 16.67% |
+| World-record replay stages exact | 49 | 156 | 31.41% |
 | Engineering guardrails | 3 | 3 | 100.00% |
 <!-- VERIFY-LEDGER:END -->
 
