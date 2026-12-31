@@ -1197,14 +1197,22 @@ impl Player {
             return 2;
         }
         let half = self.hitbox_half_size();
+        // C++ `CheckHit` tests the cached `hitboxMin/Max`, which are only
+        // refreshed by `HandleInput`; during Spawning they remain at the old
+        // death position.
+        let [px, py] = if self.player_state == PlayerState::Spawning {
+            self.respawn_hitbox_center
+        } else {
+            [self.x, self.y]
+        };
         let left = center[0] - size[0] / 2.0;
         let right = center[0] + size[0] / 2.0;
         let top = center[1] - size[1] / 2.0;
         let bottom = center[1] + size[1] / 2.0;
-        if self.x - half[0] > right
-            || self.y - half[1] > bottom
-            || self.x + half[0] < left
-            || self.y + half[1] < top
+        if px - half[0] > right
+            || py - half[1] > bottom
+            || px + half[0] < left
+            || py + half[1] < top
         {
             return 0;
         }
@@ -1218,8 +1226,8 @@ impl Player {
         }
         if std::env::var_os("TH07_TRACE_REPLAY").is_some() {
             eprintln!(
-                "[hit] killbox center=({:.2},{:.2}) size=({:.2},{:.2}) player=({:.2},{:.2}) half=({:.2},{:.2})",
-                center[0], center[1], size[0], size[1], self.x, self.y, half[0], half[1]
+                "[hit] killbox center=({:.2},{:.2}) size=({:.2},{:.2}) player=({px:.2},{py:.2}) half=({:.2},{:.2})",
+                center[0], center[1], size[0], size[1], half[0], half[1]
             );
         }
         reroll_rng(rng);

@@ -16,7 +16,7 @@ Main	src/bin/th07.rs;src/version.rs;build.rs;src/platform/mod.rs	verified	Win32 
 MainMenu	src/mainmenu.rs	verified	Title menu, difficulty/shot/practice/replay select, options and key config screens
 MidiOutput	src/midi.rs;src/audio/output.rs;src/sound.rs	verified	SMF parsing, per-track sequencing, running status, tempo/loops, fade-out and channel state verified by tests; Windows MIDI device replaced by pure-Rust software synth backend
 MusicRoom	src/musicscreen.rs;src/mainmenu.rs	verified	Music Room track title/comment parsing, CJK title/comment textures and menu interaction
-Player	src/player.rs;src/player/shots.rs;src/player/sht_parser.rs	verified	Player movement, options, shooting/ShtData, collisions, death/respawn, bombs and Border state
+Player	src/player.rs;src/player/shots.rs;src/player/sht_parser.rs	verified	Player movement, options, shooting/ShtData, collisions (including cached death-position hitbox during Spawning), death/respawn, bombs and Border state
 ReplayManager	src/replay/controller.rs;src/replay/file_format.rs	verified	Replay recording/playback control, RNG sync and T7RP save/validation
 ResultScreen	src/resultscreen.rs	verified	Result screen input/drawing, score.dat encryption/checksum and high-score persistence
 ScreenEffect	src/screeneffect.rs;src/effect.rs	verified	Fade, pulse, fullscreen/playfield colors and screen-shake effects

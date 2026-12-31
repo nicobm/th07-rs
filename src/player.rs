@@ -45,6 +45,11 @@ pub enum BorderState {
 pub struct Player {
     pub x: f32,
     pub y: f32,
+    /// Cached player collision box centre (`hitboxMin/Max`, `grazeTestMin/Max`)
+    /// used while `playerState == Spawning`: C++ only refreshes these boxes in
+    /// `HandleInput`, which is skipped for Dead/Spawning, so they stay at the
+    /// old death position until the respawn invulnerability ends.
+    pub respawn_hitbox_center: [f32; 2],
     /// `Player::pos.z` (0.49 normally, 0.2 after the death respawn reset).
     pub z: f32,
     pub focused: bool,
@@ -212,6 +217,7 @@ impl Player {
         Self {
             x,
             y,
+            respawn_hitbox_center: [x, y],
             z: 0.49,
             focused: false,
             move_dir: 0,
@@ -288,6 +294,7 @@ impl Player {
         // re-centers it at `(384/2, 448-64)` in playfield-local coordinates.
         self.x = PLAYFIELD_X + PLAYFIELD_W * 0.5;
         self.y = PLAYFIELD_Y + PLAYFIELD_H - 64.0;
+        self.respawn_hitbox_center = [self.x, self.y];
         self.z = 0.49;
         self.focused = false;
         self.move_dir = 0;
@@ -879,6 +886,10 @@ impl Player {
             self.previous_horizontal_speed = 0.0;
             self.previous_vertical_speed = 0.0;
             if self.invuln_timer >= 30 {
+                // C++ moves `position` here but leaves `hitboxMin/Max` and
+                // `grazeTestMin/Max` at the last `HandleInput` position until
+                // Spawning ends and `HandleInput` runs again.
+                self.respawn_hitbox_center = [self.x, self.y];
                 self.player_state = PlayerState::Spawning;
                 self.x = PLAYFIELD_X + PLAYFIELD_W * 0.5;
                 self.y = PLAYFIELD_Y + PLAYFIELD_H - 64.0;
@@ -2481,6 +2492,38 @@ mod tests {
         }
         p.update(0, 0, &mut st);
         assert_eq!(p.player_state, PlayerState::Invulnerable);
+    }
+
+    #[test]
+    fn spawning_hitbox_stays_at_death_position_until_handle_input_runs_again() {
+        // `Player::CheckHit` reads the cached `hitboxMin/Max` refreshed only by
+        // `HandleInput`; while `playerState == Spawning`, the position has
+        // moved to the spawn point but the hitbox is still at the death point.
+        let mut p = player_with_sht();
+        let mut st = GameState { lives: 2, ..GameState::default() };
+        let mut rng = Rng::new(123);
+        p.player_state = PlayerState::Dead;
+        p.respawn_timer = 0;
+        p.invuln_timer = 30;
+        p.x = 100.0;
+        p.y = 100.0;
+        p.update(0, 0, &mut st);
+        assert_eq!(p.player_state, PlayerState::Spawning);
+        assert_eq!([p.x, p.y], [PLAYFIELD_X + PLAYFIELD_W * 0.5, PLAYFIELD_Y + PLAYFIELD_H - 64.0]);
+
+        st.replay_event_flags = 0;
+        assert_eq!(p.calc_killbox_collision(&mut st, &mut rng, [100.0, 100.0], [4.0, 4.0]), 1);
+        assert_ne!(
+            st.replay_event_flags & crate::replay::replay_event::PLAYER_HIT,
+            0,
+            "stale death-position hitbox must still report hits during Spawning"
+        );
+        st.replay_event_flags = 0;
+        assert_eq!(
+            p.calc_killbox_collision(&mut st, &mut rng, [p.x, p.y], [4.0, 4.0]),
+            0,
+            "the spawn point itself is not the active hitbox while Spawning"
+        );
     }
 
     #[test]
