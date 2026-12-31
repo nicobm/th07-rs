@@ -35,6 +35,88 @@ pub const WINDOW_TITLE: &str = "東方妖々夢　～ Perfect Cherry Blossom.";
 /// `App::stateFlags` bit 3: no score is recorded (`app.h:267`).
 pub const APP_STATE_FLAG_NO_SCORE: u32 = 8;
 
+#[cfg(feature = "platform")]
+const STARTUP_FAILURE_LOG_LIMIT: usize = 8192;
+#[cfg(feature = "platform")]
+const STARTUP_AUDIO_LOG_LINES: usize = 32;
+#[cfg(feature = "platform")]
+const STARTUP_ENV_VARS: &[&str] = &[
+    "XDG_RUNTIME_DIR",
+    "WAYLAND_DISPLAY",
+    "PULSE_SERVER",
+    "XDG_DATA_HOME",
+    "TH07_ASSETS_DIR",
+    "TH07_HEADLESS",
+    "TH07_FAST_FRAMES",
+    "TH07_NO_AUDIO",
+    "TH07_AUDIO_DEBUG",
+    "TH07_DEBUG_GAMEPAD",
+    "TH07_NO_GAMEPAD",
+    "TH07_ALWAYS_ON_TOP",
+    "TH07_VERIFY_START",
+    "VK_ICD_FILENAMES",
+    "VK_DRIVER_FILES",
+    "LD_LIBRARY_PATH",
+];
+
+#[cfg(feature = "platform")]
+fn format_env_value(value: Option<&std::ffi::OsStr>) -> String {
+    match value {
+        None => "<unset>".to_owned(),
+        Some(value) if value.is_empty() => "<empty>".to_owned(),
+        Some(value) => value.to_string_lossy().into_owned(),
+    }
+}
+
+#[cfg(feature = "platform")]
+fn format_env_var(name: &str) -> String {
+    format_env_value(std::env::var_os(name).as_deref())
+}
+
+#[cfg(feature = "platform")]
+fn status_line(tag: &str, text: &str) -> String {
+    format!("[{tag:^4}] {text}")
+}
+
+#[cfg(feature = "platform")]
+fn truncate_utf8_with_suffix(text: &str, max_bytes: usize, suffix: &str) -> String {
+    if text.len() <= max_bytes {
+        return text.to_owned();
+    }
+    let keep = max_bytes.saturating_sub(suffix.len());
+    let mut end = keep.min(text.len());
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut out = String::with_capacity(end.saturating_add(suffix.len()));
+    out.push_str(&text[..end]);
+    out.push_str(suffix);
+    out
+}
+
+#[cfg(feature = "platform")]
+fn truncate_startup_log(text: &str) -> String {
+    truncate_utf8_with_suffix(
+        text,
+        STARTUP_FAILURE_LOG_LIMIT,
+        "\n... (truncated)",
+    )
+}
+
+#[cfg(feature = "platform")]
+fn recent_audio_log_lines() -> Vec<String> {
+    let mut lines: Vec<String> = crate::audio::output::recent_audio_debug()
+        .into_iter()
+        .filter(|line| {
+            !(line.contains("store_sfx_wav") && line.contains("loaded"))
+        })
+        .collect();
+    if lines.len() > STARTUP_AUDIO_LOG_LINES {
+        lines = lines.split_off(lines.len() - STARTUP_AUDIO_LOG_LINES);
+    }
+    lines
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SupervisorState {
     MainMenu,
@@ -387,81 +469,214 @@ impl Supervisor {
         }
     }
 
-    /// Prints a compact startup status summary to the terminal (seven lines).
+    /// Prints a compact startup status summary to the terminal (seven lines),
+    /// and writes a bounded technical `startup-failure.log` if any check failed.
     #[cfg(feature = "platform")]
     fn print_startup_status(supervisor: &Supervisor) {
+        use std::fmt::Write as _;
         use std::io::Write as _;
 
-        let cfg_present = crate::assets::resolve_path("Th07.cfg")
-            .is_some_and(|path| path.exists());
+        let cfg_path = crate::assets::resolve_path("Th07.cfg");
+        let cfg_present = cfg_path.as_ref().is_some_and(|path| path.exists());
         let (tracks, sfx) = (
             global_sound().lock().map_or(0, |snd| snd.tracks.len()),
             crate::audio::output::sfx_clip_count(),
         );
-        let (dat_ok, bgm_ok) = crate::assets::with_assets(|idx| {
-            (
-                idx.th07_dat.as_ref().is_some_and(|path| path.exists()),
-                idx.thbgm_dat.as_ref().is_some_and(|path| path.exists()),
-            )
+        let (dat_path, bgm_path) = crate::assets::with_assets(|idx| {
+            (idx.th07_dat.clone(), idx.thbgm_dat.clone())
         })
-        .unwrap_or((false, false));
+        .unwrap_or((None, None));
+        let dat_ok = dat_path.as_ref().is_some_and(|path| path.exists());
+        let bgm_ok = bgm_path.as_ref().is_some_and(|path| path.exists());
+        let audio_status = crate::audio::output::audio_status();
+        let video_adapter =
+            crate::platform::video_adapter_info().unwrap_or("Wayland surface ready");
+        let gamepad_disabled = std::env::var_os("TH07_NO_GAMEPAD").is_some();
+        let gamepads = if gamepad_disabled {
+            0
+        } else {
+            crate::app::controller::connected_device_count()
+        };
+        let cfg_source = if cfg_present { "Th07.cfg" } else { "defaults" };
+        let music_label = Supervisor::music_mode_label(supervisor.config.music_mode);
+        let sfx_label = if supervisor.config.play_sounds != 0 {
+            "ON"
+        } else {
+            "OFF"
+        };
 
-        println!(
+        let mut lines = Vec::with_capacity(7);
+        let mut failed_checks: Vec<&'static str> = Vec::new();
+
+        lines.push(format!(
             "{} — {} (v1.00b)",
             crate::version::label(),
             WINDOW_TITLE
-        );
-        let adapter =
-            crate::platform::video_adapter_info().unwrap_or("Wayland surface ready");
-        println!(
-            "[ OK ] Video: {} — {adapter}",
-            crate::platform::VIDEO_BACKEND_NAME
-        );
-        match crate::audio::output::audio_status() {
+        ));
+        lines.push(status_line(
+            "OK",
+            &format!("Video: {} — {video_adapter}", crate::platform::VIDEO_BACKEND_NAME),
+        ));
+
+        let audio_tag = match &audio_status {
+            Ok(_) if tracks > 0 && sfx > 0 => "OK",
+            Ok(_) => "FAIL",
+            Err(err) if err.contains("TH07_NO_AUDIO") => "SKIP",
+            Err(_) => "FAIL",
+        };
+        if audio_tag == "FAIL" {
+            failed_checks.push("Audio");
+        }
+        let audio_text = match &audio_status {
             Ok(description) if tracks > 0 && sfx > 0 => {
-                println!("[ OK ] Audio: {description}");
+                format!("Audio: {description}")
             }
-            Ok(description) => {
-                println!(
-                    "[FAIL] Audio: {description} — {tracks} BGM tracks, {sfx} SFX loaded"
-                );
-            }
-            Err(err) if err.contains("TH07_NO_AUDIO") => {
-                println!("[SKIP] Audio: {err}");
-            }
-            Err(err) => println!("[FAIL] Audio: {err}"),
-        }
-        if std::env::var_os("TH07_NO_GAMEPAD").is_some() {
-            println!(
-                "[ OK ] Input: Wayland keyboard/mouse — gamepad disabled by TH07_NO_GAMEPAD"
-            );
+            Ok(description) => format!(
+                "Audio: {description} — {tracks} BGM tracks, {sfx} SFX loaded"
+            ),
+            Err(err) => format!("Audio: {err}"),
+        };
+        lines.push(status_line(audio_tag, &audio_text));
+
+        let input_text = if gamepad_disabled {
+            "Input: Wayland keyboard/mouse — gamepad disabled by TH07_NO_GAMEPAD".to_owned()
         } else {
-            let gamepads = crate::app::controller::connected_device_count();
-            println!(
-                "[ OK ] Input: Wayland keyboard/mouse + gamepad hotplug — {gamepads} gamepad(s) detected"
-            );
+            format!(
+                "Input: Wayland keyboard/mouse + gamepad hotplug — {gamepads} gamepad(s) detected"
+            )
+        };
+        lines.push(status_line("OK", &input_text));
+
+        let assets_tag = if dat_ok && bgm_ok { "OK" } else { "FAIL" };
+        if assets_tag == "FAIL" {
+            failed_checks.push("Assets");
         }
-        println!(
-            "{} Assets: Th07.dat {}, Thbgm.dat {} — {tracks} BGM tracks, {sfx} SFX loaded",
-            if dat_ok && bgm_ok { "[ OK ]" } else { "[FAIL]" },
-            if dat_ok { "OK" } else { "MISSING" },
-            if bgm_ok { "OK" } else { "MISSING" },
-        );
-        let config_ok =
-            supervisor.config.music_mode != 0 || supervisor.config.play_sounds != 0;
-        println!(
-            "{} Config: {} — music={}, SFX={}, lives={}",
-            if config_ok { "[ OK ]" } else { "[WARN]" },
-            if cfg_present { "Th07.cfg" } else { "defaults" },
-            Supervisor::music_mode_label(supervisor.config.music_mode),
-            if supervisor.config.play_sounds != 0 {
-                "ON"
+        lines.push(status_line(
+            assets_tag,
+            &format!(
+                "Assets: Th07.dat {}, Thbgm.dat {} — {tracks} BGM tracks, {sfx} SFX loaded",
+                if dat_ok { "OK" } else { "MISSING" },
+                if bgm_ok { "OK" } else { "MISSING" },
+            ),
+        ));
+
+        let config_tag = if supervisor.config.music_mode != 0
+            || supervisor.config.play_sounds != 0
+        {
+            "OK"
+        } else {
+            "WARN"
+        };
+        lines.push(status_line(
+            config_tag,
+            &format!(
+                "Config: {cfg_source} — music={music_label}, SFX={sfx_label}, lives={}",
+                supervisor.config.life_count,
+            ),
+        ));
+        lines.push(status_line(
+            "OK",
+            "Startup complete — opening title screen",
+        ));
+
+        for line in &lines {
+            println!("{line}");
+        }
+
+        if !failed_checks.is_empty() {
+            let cwd = std::env::current_dir().map_or_else(
+                |err| format!("<unavailable: {err}>"),
+                |path| path.display().to_string(),
+            );
+            let timestamp_unix = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |duration| duration.as_secs());
+            let format_asset = |name: &str, path: &Option<std::path::PathBuf>| {
+                let (state, where_text) = match path {
+                    Some(path) if path.exists() => ("OK", path.display().to_string()),
+                    Some(path) => ("MISSING", path.display().to_string()),
+                    None => ("MISSING", "<path unavailable>".to_owned()),
+                };
+                format!("  {name}: {state} ({where_text})")
+            };
+            let cfg_path_text = cfg_path
+                .as_ref()
+                .map_or_else(|| "<none>".to_owned(), |path| path.display().to_string());
+            let audio_detail = match &audio_status {
+                Ok(description) => description.clone(),
+                Err(err) => err.clone(),
+            };
+            let mut log = String::new();
+            let _ = writeln!(log, "{} — {} (v1.00b)", crate::version::label(), WINDOW_TITLE);
+            let _ = writeln!(
+                log,
+                "target: {}-{}",
+                std::env::consts::OS,
+                std::env::consts::ARCH
+            );
+            let _ = writeln!(log, "timestamp_unix: {timestamp_unix}");
+            let _ = writeln!(log, "cwd: {cwd}");
+            let _ = writeln!(log, "\nstartup_report:");
+            for line in &lines {
+                let _ = writeln!(log, "  {line}");
+            }
+            let _ = writeln!(log, "failed_checks: {}", failed_checks.join(", "));
+            let _ = writeln!(log, "\nvideo:");
+            let _ = writeln!(log, "  backend: {}", crate::platform::VIDEO_BACKEND_NAME);
+            let _ = writeln!(log, "  adapter: {video_adapter}");
+            let _ = writeln!(log, "  error: none");
+            let _ = writeln!(log, "\naudio:");
+            let _ = writeln!(log, "  status: {audio_tag}");
+            let _ = writeln!(log, "  detail: {audio_detail}");
+            let _ = writeln!(log, "  bgm_tracks: {tracks}");
+            let _ = writeln!(log, "  sfx_clips: {sfx}");
+            let _ = writeln!(log, "\nassets:");
+            let _ = writeln!(log, "{}", format_asset("Th07.dat", &dat_path));
+            let _ = writeln!(log, "{}", format_asset("Thbgm.dat", &bgm_path));
+            let _ = writeln!(log, "\ninput:");
+            let _ = writeln!(log, "  gamepads_detected: {gamepads}");
+            let _ = writeln!(log, "  gamepad_disabled_by_env: {gamepad_disabled}");
+            let _ = writeln!(log, "\nconfig:");
+            let _ = writeln!(log, "  source: {cfg_source}");
+            let _ = writeln!(log, "  path: {cfg_path_text}");
+            let _ = writeln!(log, "  music_mode: {music_label}");
+            let _ = writeln!(log, "  sfx: {sfx_label}");
+            let _ = writeln!(log, "  lives: {}", supervisor.config.life_count);
+            let _ = writeln!(log, "  bombs: {}", supervisor.config.bomb_count);
+            let _ = writeln!(log, "\nenvironment:");
+            for name in STARTUP_ENV_VARS {
+                let _ = writeln!(log, "  {name}={}", format_env_var(name));
+            }
+            let recent_audio = recent_audio_log_lines();
+            let _ = writeln!(
+                log,
+                "\nrecent audio log ({} lines):",
+                recent_audio.len()
+            );
+            if recent_audio.is_empty() {
+                let _ = writeln!(log, "  <none>");
             } else {
-                "OFF"
-            },
-            supervisor.config.life_count,
-        );
-        println!("[ OK ] Startup complete — opening title screen");
+                for line in recent_audio {
+                    let _ = writeln!(log, "  {line}");
+                }
+            }
+
+            let log_path = crate::assets::asset_root().join("startup-failure.log");
+            let bounded = truncate_startup_log(&log);
+            match std::fs::write(&log_path, bounded.as_bytes()) {
+                Ok(()) => {
+                    let saved_path =
+                        std::fs::canonicalize(&log_path).unwrap_or_else(|_| log_path.clone());
+                    println!(
+                        "[INFO] Startup diagnostics saved to: {}",
+                        saved_path.display()
+                    );
+                }
+                Err(err) => {
+                    println!("[WARN] Could not save startup diagnostics: {err}");
+                }
+            }
+        }
         let _ = std::io::stdout().flush();
     }
 
@@ -2146,5 +2361,39 @@ mod tests {
         }
         assert_eq!(replay_sup.state, SupervisorState::MainMenu);
         assert!(!replay_sup.replay.is_playing());
+    }
+
+    #[cfg(feature = "platform")]
+    #[test]
+    fn startup_failure_log_helpers_format_environment_bounds_and_truncate_utf8() {
+        use std::ffi::OsStr;
+
+        assert_eq!(format_env_value(None), "<unset>");
+        assert_eq!(format_env_value(Some(OsStr::new(""))), "<empty>");
+        assert_eq!(
+            format_env_value(Some(OsStr::new("/run/user/1000"))),
+            "/run/user/1000"
+        );
+
+        let ascii = "x".repeat(STARTUP_FAILURE_LOG_LIMIT + 100);
+        let truncated = truncate_startup_log(&ascii);
+        assert!(truncated.len() <= STARTUP_FAILURE_LOG_LIMIT);
+        assert!(truncated.ends_with("... (truncated)"));
+
+        // Multi-byte UTF-8 must never be split at the 8192-byte boundary.
+        let utf8 = format!("{}tail", "é".repeat(STARTUP_FAILURE_LOG_LIMIT));
+        let truncated = truncate_startup_log(&utf8);
+        assert!(truncated.len() <= STARTUP_FAILURE_LOG_LIMIT);
+        assert!(truncated.ends_with("... (truncated)"));
+        assert!(truncated.is_char_boundary(truncated.len()));
+    }
+
+    #[cfg(feature = "platform")]
+    #[test]
+    fn startup_music_mode_labels_match_config_modes() {
+        assert_eq!(Supervisor::music_mode_label(0), "OFF");
+        assert_eq!(Supervisor::music_mode_label(1), "WAV");
+        assert_eq!(Supervisor::music_mode_label(2), "MIDI");
+        assert_eq!(Supervisor::music_mode_label(99), "UNKNOWN");
     }
 }

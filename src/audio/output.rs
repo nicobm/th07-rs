@@ -22,11 +22,42 @@ const MIXER_SAMPLE_RATE: u32 = 44_100;
 const CHUNK_FRAMES: usize = 512;
 const STREAM_BUFFER_SECS: f32 = 0.08;
 
-/// Prints audio-backend diagnostics to `stderr` when `TH07_AUDIO_DEBUG=1`.
-pub(crate) fn audio_debug(args: std::fmt::Arguments<'_>) {
-    if std::env::var_os("TH07_AUDIO_DEBUG").is_some() {
-        eprintln!("[audio] {args}");
+const AUDIO_DEBUG_HISTORY_LIMIT: usize = 96;
+static AUDIO_DEBUG_HISTORY: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+
+fn push_debug_history(history: &mut Vec<String>, line: String, limit: usize) {
+    if limit == 0 {
+        return;
     }
+    if history.len() >= limit {
+        history.remove(0);
+    }
+    history.push(line);
+}
+
+/// Prints audio-backend diagnostics to `stderr` when `TH07_AUDIO_DEBUG=1` and
+/// always keeps a bounded in-memory tail for startup failure reports.
+pub(crate) fn audio_debug(args: std::fmt::Arguments<'_>) {
+    let line = format!("[audio] {args}");
+    if std::env::var_os("TH07_AUDIO_DEBUG").is_some() {
+        eprintln!("{line}");
+    }
+    if let Ok(mut history) = AUDIO_DEBUG_HISTORY
+        .get_or_init(|| Mutex::new(Vec::new()))
+        .lock()
+    {
+        push_debug_history(&mut history, line, AUDIO_DEBUG_HISTORY_LIMIT);
+    }
+}
+
+/// Returns the bounded recent audio diagnostic history for failure reports.
+#[must_use]
+pub fn recent_audio_debug() -> Vec<String> {
+    AUDIO_DEBUG_HISTORY
+        .get()
+        .and_then(|history| history.lock().ok())
+        .map(|history| history.clone())
+        .unwrap_or_default()
 }
 
 /// Opens a PulseAudio/PipeWire output stream using the pure-Rust
@@ -792,7 +823,7 @@ pub fn load_bgm_pcm(
     };
     let (loop_start, loop_end) = normalize_loop_bounds(frames, loop_start, loop_end);
     audio_debug(format_args!(
-        "load_bgm_pcm: staged {frames} frames rate={sample_rate}ch={channels} loop={loop_start}..{loop_end}"
+        "load_bgm_pcm: staged {frames} frames rate={sample_rate} ch={channels} loop={loop_start}..{loop_end}"
     ));
     let clip = StereoClip {
         samples: samples.into(),
@@ -930,6 +961,20 @@ mod tests {
             out.extend_from_slice(&s.to_le_bytes());
         }
         out
+    }
+
+    #[test]
+    fn debug_history_keeps_only_the_newest_bounded_lines() {
+        let mut history = Vec::new();
+        for i in 0..100 {
+            push_debug_history(&mut history, format!("line {i}"), 96);
+        }
+        assert_eq!(history.len(), 96);
+        assert_eq!(history.first().map(String::as_str), Some("line 4"));
+        assert_eq!(history.last().map(String::as_str), Some("line 99"));
+        let mut empty = Vec::new();
+        push_debug_history(&mut empty, "ignored".to_owned(), 0);
+        assert!(empty.is_empty());
     }
 
     #[test]
