@@ -277,6 +277,12 @@ impl Supervisor {
             self.scores = ScoreData::load_from_path(&score_path);
         }
         self.max_retries = self.scores.max_retries();
+        crate::audio::output::audio_debug(format_args!(
+            "Supervisor::init config music_mode={} play_sounds={} assets_root={}",
+            self.config.music_mode,
+            self.config.play_sounds,
+            crate::assets::asset_root().display()
+        ));
         if let Ok(mut snd) = global_sound().lock() {
             snd.set_music_mode(self.config.music_mode);
             snd.sfx_enabled = self.config.play_sounds != 0;
@@ -369,7 +375,97 @@ impl Supervisor {
         self.game.replay_event_flags = 0;
     }
 
-    fn save_config(&mut self) {
+    /// Human-readable name for the configured BGM playback mode.
+    #[cfg(feature = "platform")]
+    #[must_use]
+    const fn music_mode_label(mode: u8) -> &'static str {
+        match mode {
+            0 => "OFF",
+            1 => "WAV",
+            2 => "MIDI",
+            _ => "UNKNOWN",
+        }
+    }
+
+    /// Prints a compact startup status summary to the terminal (seven lines).
+    #[cfg(feature = "platform")]
+    fn print_startup_status(supervisor: &Supervisor) {
+        use std::io::Write as _;
+
+        let cfg_present = crate::assets::resolve_path("Th07.cfg")
+            .is_some_and(|path| path.exists());
+        let (tracks, sfx) = (
+            global_sound().lock().map_or(0, |snd| snd.tracks.len()),
+            crate::audio::output::sfx_clip_count(),
+        );
+        let (dat_ok, bgm_ok) = crate::assets::with_assets(|idx| {
+            (
+                idx.th07_dat.as_ref().is_some_and(|path| path.exists()),
+                idx.thbgm_dat.as_ref().is_some_and(|path| path.exists()),
+            )
+        })
+        .unwrap_or((false, false));
+
+        println!(
+            "{} — {} (v1.00b)",
+            crate::version::label(),
+            WINDOW_TITLE
+        );
+        let adapter =
+            crate::platform::video_adapter_info().unwrap_or("Wayland surface ready");
+        println!(
+            "[ OK ] Video: {} — {adapter}",
+            crate::platform::VIDEO_BACKEND_NAME
+        );
+        match crate::audio::output::audio_status() {
+            Ok(description) if tracks > 0 && sfx > 0 => {
+                println!("[ OK ] Audio: {description}");
+            }
+            Ok(description) => {
+                println!(
+                    "[FAIL] Audio: {description} — {tracks} BGM tracks, {sfx} SFX loaded"
+                );
+            }
+            Err(err) if err.contains("TH07_NO_AUDIO") => {
+                println!("[SKIP] Audio: {err}");
+            }
+            Err(err) => println!("[FAIL] Audio: {err}"),
+        }
+        if std::env::var_os("TH07_NO_GAMEPAD").is_some() {
+            println!(
+                "[ OK ] Input: Wayland keyboard/mouse — gamepad disabled by TH07_NO_GAMEPAD"
+            );
+        } else {
+            let gamepads = crate::app::controller::connected_device_count();
+            println!(
+                "[ OK ] Input: Wayland keyboard/mouse + gamepad hotplug — {gamepads} gamepad(s) detected"
+            );
+        }
+        println!(
+            "{} Assets: Th07.dat {}, Thbgm.dat {} — {tracks} BGM tracks, {sfx} SFX loaded",
+            if dat_ok && bgm_ok { "[ OK ]" } else { "[FAIL]" },
+            if dat_ok { "OK" } else { "MISSING" },
+            if bgm_ok { "OK" } else { "MISSING" },
+        );
+        let config_ok =
+            supervisor.config.music_mode != 0 || supervisor.config.play_sounds != 0;
+        println!(
+            "{} Config: {} — music={}, SFX={}, lives={}",
+            if config_ok { "[ OK ]" } else { "[WARN]" },
+            if cfg_present { "Th07.cfg" } else { "defaults" },
+            Supervisor::music_mode_label(supervisor.config.music_mode),
+            if supervisor.config.play_sounds != 0 {
+                "ON"
+            } else {
+                "OFF"
+            },
+            supervisor.config.life_count,
+        );
+        println!("[ OK ] Startup complete — opening title screen");
+        let _ = std::io::stdout().flush();
+    }
+
+fn save_config(&mut self) {
         if let Ok(snd) = global_sound().lock() {
             if !snd.bgm_enabled {
                 self.config.music_mode = 0;
@@ -1428,6 +1524,7 @@ pub fn run_game_loop() -> Result<(), String> {
     )?;
     let mut supervisor = Supervisor::new();
     supervisor.init();
+    Supervisor::print_startup_status(&supervisor);
     // Harness-only direct start state for long-progression screens that need
     // real assets/scripts without replaying the full game beforehand. Normal
     // runs leave `TH07_VERIFY_START` unset.

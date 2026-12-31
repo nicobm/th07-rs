@@ -856,6 +856,13 @@ pub fn ensure_monitor_started() {
     });
 }
 
+/// Number of verified gamepads currently opened by the hotplug monitor.
+#[must_use]
+pub fn connected_device_count() -> usize {
+    ensure_monitor_started();
+    hub().lock().map_or(0, |guard| guard.devices.len())
+}
+
 /// Polls all connected Linux gamepads and returns the combined `TH_BUTTON_*`
 /// bitmask using `mapping` and the configured axis deadzones.
 #[must_use]

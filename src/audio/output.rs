@@ -22,6 +22,13 @@ const MIXER_SAMPLE_RATE: u32 = 44_100;
 const CHUNK_FRAMES: usize = 512;
 const STREAM_BUFFER_SECS: f32 = 0.08;
 
+/// Prints audio-backend diagnostics to `stderr` when `TH07_AUDIO_DEBUG=1`.
+pub(crate) fn audio_debug(args: std::fmt::Arguments<'_>) {
+    if std::env::var_os("TH07_AUDIO_DEBUG").is_some() {
+        eprintln!("[audio] {args}");
+    }
+}
+
 /// Opens a PulseAudio/PipeWire output stream using the pure-Rust
 /// `oxisound-pulse` native-protocol backend directly (no `oxisound` facade /
 /// `cpal`/`alsa`/`libpulse` path can ever be pulled in).
@@ -579,21 +586,62 @@ struct AudioEngine {
 }
 
 static ENGINE: OnceLock<AudioEngine> = OnceLock::new();
+static AUDIO_STATUS: OnceLock<Result<String, String>> = OnceLock::new();
+
+/// Returns the result of opening the real-time audio stream, for startup
+/// diagnostics and local troubleshooting.
+pub fn audio_status() -> Result<String, String> {
+    match AUDIO_STATUS.get() {
+        Some(Ok(description)) => Ok(description.clone()),
+        Some(Err(err)) => Err(err.clone()),
+        None => Err("audio backend not initialized".to_owned()),
+    }
+}
+
+/// Number of decoded sound-effect buffers currently resident in the mixer.
+#[must_use]
+pub fn sfx_clip_count() -> usize {
+    ENGINE
+        .get()
+        .and_then(|engine| engine.mixer.lock().ok())
+        .map_or(0, |mixer| {
+            mixer.sfx_clips.iter().filter(|clip| clip.is_some()).count()
+        })
+}
 
 fn start_audio_thread(mixer: Arc<Mutex<MixerState>>) {
-    if cfg!(test) || std::env::var_os("TH07_NO_AUDIO").is_some() {
+    if cfg!(test) {
+        audio_debug(format_args!("audio thread skipped in test build"));
         return;
     }
+    if std::env::var_os("TH07_NO_AUDIO").is_some() {
+        let _ = AUDIO_STATUS.set(Err("disabled by TH07_NO_AUDIO".to_owned()));
+        audio_debug(format_args!("audio disabled by TH07_NO_AUDIO"));
+        return;
+    }
+    let runtime_dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "<unset>".to_owned());
+    audio_debug(format_args!(
+        "opening default Pulse/PipeWire sink (XDG_RUNTIME_DIR={runtime_dir})"
+    ));
     let config = StreamConfig::builder()
         .sample_rate(MIXER_SAMPLE_RATE)
         .channels(2)
         .buffer_size(CHUNK_FRAMES as u32)
         .buffer_capacity_secs(STREAM_BUFFER_SECS)
         .build();
-    let Ok(mut stream) = pulse_output(config) else {
-        return;
+    let mut stream = match pulse_output(config) {
+        Ok(stream) => {
+            audio_debug(format_args!("Pulse/PipeWire output stream opened"));
+            stream
+        }
+        Err(err) => {
+            let message = format!("Pulse/PipeWire open failed: {err}");
+            let _ = AUDIO_STATUS.set(Err(message.clone()));
+            audio_debug(format_args!("{message}"));
+            return;
+        }
     };
-    let _ = std::thread::Builder::new()
+    let spawn_result = std::thread::Builder::new()
         .name("th07-audio".to_owned())
         .spawn(move || {
             let mut buf = [0.0f32; CHUNK_FRAMES * 2];
@@ -617,11 +665,26 @@ fn start_audio_thread(mixer: Arc<Mutex<MixerState>>) {
                         Err(OxiSoundError::Overrun(_)) => {
                             std::thread::sleep(Duration::from_millis(4));
                         }
-                        Err(_) => return,
+                        Err(err) => {
+                            audio_debug(format_args!(
+                                "audio stream write failed; thread exiting: {err}"
+                            ));
+                            return;
+                        }
                     }
                 }
             }
         });
+    if let Err(err) = spawn_result {
+        let message = format!("failed to spawn audio thread: {err}");
+        let _ = AUDIO_STATUS.set(Err(message.clone()));
+        audio_debug(format_args!("{message}"));
+        return;
+    }
+    let _ = AUDIO_STATUS.set(Ok(
+        "PipeWire/PulseAudio via oxisound-pulse (44.1 kHz stereo)".to_owned(),
+    ));
+    audio_debug(format_args!("audio thread started"));
 }
 
 fn engine() -> &'static AudioEngine {
@@ -721,9 +784,16 @@ pub fn load_bgm_pcm(
     loop_end: usize,
 ) -> bool {
     let Some((frames, samples)) = decode_pcm16_stereo(pcm, channels) else {
+        audio_debug(format_args!(
+            "load_bgm_pcm: decode failed ({} bytes, rate={sample_rate}, channels={channels})",
+            pcm.len()
+        ));
         return false;
     };
     let (loop_start, loop_end) = normalize_loop_bounds(frames, loop_start, loop_end);
+    audio_debug(format_args!(
+        "load_bgm_pcm: staged {frames} frames rate={sample_rate}ch={channels} loop={loop_start}..{loop_end}"
+    ));
     let clip = StereoClip {
         samples: samples.into(),
         frames,
@@ -745,15 +815,19 @@ pub fn load_bgm_pcm(
 
 /// Begins playing the staged BGM track from the start.
 pub fn play_bgm(is_looping: bool) {
-    if let Ok(mut guard) = engine().mixer.lock()
-        && guard.bgm.clip.is_some() {
+    if let Ok(mut guard) = engine().mixer.lock() {
+        if guard.bgm.clip.is_some() {
             guard.bgm.playing = true;
             guard.bgm.paused = false;
             guard.bgm.looping = is_looping;
             guard.bgm.cursor = 0.0;
             guard.bgm.gain = 1.0;
             guard.bgm.fade_step_per_sample = 0.0;
+            audio_debug(format_args!("play_bgm: playback started looping={is_looping}"));
+        } else {
+            audio_debug(format_args!("play_bgm: ignored (no staged BGM clip)"));
         }
+    }
 }
 
 /// Stops BGM playback immediately.
@@ -798,6 +872,10 @@ pub fn store_sfx_wav(file_idx: usize, wav_bytes: &[u8]) {
         return;
     }
     let Some(clip) = StereoClip::from_wav_bytes(wav_bytes) else {
+        audio_debug(format_args!(
+            "store_sfx_wav({file_idx}): WAV decode failed ({} bytes)",
+            wav_bytes.len()
+        ));
         return;
     };
     if let Ok(mut guard) = engine().mixer.lock() {

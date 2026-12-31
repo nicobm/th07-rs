@@ -1021,6 +1021,10 @@ fn fs_textured(input: VertexOutput) -> @location(0) vec4f {
                         let (instance, surface, adapter) =
                             chosen.ok_or_else(|| errors.join("; "))?;
                         let info = adapter.get_info();
+                        let _ = VIDEO_ADAPTER_INFO.set(format!(
+                            "{} ({:?}, driver: {})",
+                            info.name, info.backend, info.driver
+                        ));
                         crate::debug_print!(
                             "GPU adapter: {} ({:?}, driver={})\n",
                             info.name,
@@ -1931,6 +1935,25 @@ fn fs_textured(input: VertexOutput) -> @location(0) vec4f {
 }
 
 static BACKEND: OnceLock<Mutex<Option<VulkanBackend>>> = OnceLock::new();
+static VIDEO_ADAPTER_INFO: OnceLock<String> = OnceLock::new();
+
+/// Human-readable graphics backend selected at compile time.
+#[cfg(all(feature = "vulkan", not(feature = "gl")))]
+pub const VIDEO_BACKEND_NAME: &str = "Vulkan (wgpu)";
+
+/// Human-readable graphics backend selected at compile time.
+#[cfg(all(feature = "gl", not(feature = "vulkan")))]
+pub const VIDEO_BACKEND_NAME: &str = "OpenGL/EGL (wgpu)";
+
+/// Human-readable graphics backend selected at compile time.
+#[cfg(not(any(feature = "vulkan", feature = "gl")))]
+pub const VIDEO_BACKEND_NAME: &str = "none";
+
+/// Adapter details reported by wgpu after [`init`] succeeds.
+#[must_use]
+pub fn video_adapter_info() -> Option<&'static str> {
+    VIDEO_ADAPTER_INFO.get().map(String::as_str)
+}
 
 fn backend() -> Option<MutexGuard<'static, Option<VulkanBackend>>> {
     BACKEND.get_or_init(|| Mutex::new(None)).lock().ok()

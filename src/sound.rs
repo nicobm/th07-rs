@@ -330,31 +330,70 @@ impl SoundPlayer {
     /// Initializes the pure-Rust `oxisound-pulse` mixer, parses `thbgm.fmt`,
     /// and preloads sound effects from `Th07.dat`.
     pub fn init(&mut self) {
+        crate::audio::output::audio_debug(format_args!(
+            "SoundPlayer::init music_mode={} bgm_enabled={} sfx_enabled={}",
+            self.music_mode, self.bgm_enabled, self.sfx_enabled
+        ));
         crate::audio::output::init_mixer();
         self.midi_last_tick = Some(Instant::now());
         // `Supervisor::AddedCallback`: preload `bgm/init.mid` in slot 30.
         let _ = self.midi_output.read_file_data(30, "bgm/init.mid");
 
-        if let Ok(fmt_bytes) = crate::assets::read_game_file("thbgm.fmt") {
-            self.tracks = ThBgmFormat::parse_table(&fmt_bytes);
+        match crate::assets::read_game_file("thbgm.fmt") {
+            Ok(fmt_bytes) => {
+                self.tracks = ThBgmFormat::parse_table(&fmt_bytes);
+                crate::audio::output::audio_debug(format_args!(
+                    "loaded thbgm.fmt: {} tracks",
+                    self.tracks.len()
+                ));
+            }
+            Err(err) => {
+                crate::audio::output::audio_debug(format_args!(
+                    "failed to read thbgm.fmt: {err}"
+                ));
+            }
         }
 
+        let mut loaded_sfx = 0usize;
         for idx in 0..SOUND_BUFFER_IDX_VOL.len() {
-            if let Some(filename) = sfx_filename(idx)
-                && let Ok(wav_bytes) = crate::assets::read_game_file(filename) {
-                    crate::audio::output::store_sfx_wav(idx, &wav_bytes);
+            if let Some(filename) = sfx_filename(idx) {
+                match crate::assets::read_game_file(filename) {
+                    Ok(wav_bytes) => {
+                        crate::audio::output::store_sfx_wav(idx, &wav_bytes);
+                        loaded_sfx += 1;
+                    }
+                    Err(err) => {
+                        crate::audio::output::audio_debug(format_args!(
+                            "failed to read SFX {idx} ({filename}): {err}"
+                        ));
+                    }
                 }
+            }
         }
+        crate::audio::output::audio_debug(format_args!(
+            "loaded {loaded_sfx} SFX entries"
+        ));
     }
 
     /// Plays (or restarts from the beginning) a BGM track by name.
     pub fn play_bgm_by_name(&mut self, name: &str) {
+        crate::audio::output::audio_debug(format_args!(
+            "play_bgm_by_name({name}) music_mode={} bgm_enabled={}",
+            self.music_mode, self.bgm_enabled
+        ));
         if !self.bgm_enabled {
+            crate::audio::output::audio_debug(format_args!(
+                "play_bgm_by_name: skipped because bgm_enabled=false"
+            ));
             return;
         }
         if self.music_mode == 2 {
             let midi_path = Self::midi_path_for(name);
-            if self.midi_output.play_path(&midi_path).is_success() {
+            let ok = self.midi_output.play_path(&midi_path).is_success();
+            crate::audio::output::audio_debug(format_args!(
+                "play_bgm_by_name: MIDI path {midi_path} started={ok}"
+            ));
+            if ok {
                 self.current_track = Some(name.to_owned());
             }
             return;
@@ -365,29 +404,54 @@ impl SoundPlayer {
             .find(|t| t.name.eq_ignore_ascii_case(name))
             .cloned()
         else {
+            crate::audio::output::audio_debug(format_args!(
+                "play_bgm_by_name: track {name} not found in {} loaded tracks",
+                self.tracks.len()
+            ));
             return;
         };
         // `PlayLoadedAudio`/`PlayAudio` reopen and restart the track even when
         // it is already the current one; reusing the staged PCM avoids a
         // redundant disk read while still seeking back to frame 0.
         if self.current_track.as_deref() == Some(track.name.as_str()) {
+            crate::audio::output::audio_debug(format_args!(
+                "play_bgm_by_name: restarting current track {}",
+                track.name
+            ));
             crate::audio::output::play_bgm(true);
             return;
         }
         let Some(thbgm_path) = crate::assets::bgm_archive_path() else {
+            crate::audio::output::audio_debug(format_args!(
+                "play_bgm_by_name: Thbgm.dat path is unavailable"
+            ));
             return;
         };
-        if let Ok(pcm) = track.read_pcm(&thbgm_path) {
-            let loaded = crate::audio::output::load_bgm_pcm(
-                &pcm,
-                track.sample_rate,
-                track.channels,
-                track.loop_start_frame(),
-                track.total_frames(),
-            );
-            if loaded {
-                crate::audio::output::play_bgm(true);
-                self.current_track = Some(track.name);
+        match track.read_pcm(&thbgm_path) {
+            Ok(pcm) => {
+                let loaded = crate::audio::output::load_bgm_pcm(
+                    &pcm,
+                    track.sample_rate,
+                    track.channels,
+                    track.loop_start_frame(),
+                    track.total_frames(),
+                );
+                if loaded {
+                    crate::audio::output::play_bgm(true);
+                    self.current_track = Some(track.name);
+                } else {
+                    crate::audio::output::audio_debug(format_args!(
+                        "play_bgm_by_name: failed to stage {}",
+                        track.name
+                    ));
+                }
+            }
+            Err(err) => {
+                crate::audio::output::audio_debug(format_args!(
+                    "play_bgm_by_name: read_pcm failed for {} from {}: {err}",
+                    track.name,
+                    thbgm_path.display()
+                ));
             }
         }
     }
