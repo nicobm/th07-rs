@@ -303,9 +303,6 @@ impl EclVarsView {
             10057 => (self.move_interp[0] - PLAYFIELD_X) as i32,
             10058 => (self.move_interp[1] - PLAYFIELD_Y) as i32,
             10059 => self.move_interp[2] as i32,
-            10060 => {
-                (rng.get_random_f32() * std::f32::consts::TAU - std::f32::consts::PI) as i32
-            }
             10061 => self.last_damage as i32,
             10062 => self.boss_id,
             10063 => self.delta_pos[0] as i32,
@@ -1962,8 +1959,10 @@ impl CombatWorld {
                         }
                     }
                     11 => {
-                        // `EnemyManager.cpp:345-347`: SetPower(arg0).
+                        // `EnemyManager.cpp:345-347`: SetPower(arg0) then
+                        // `RerollChecksumKeys()`.
                         state.power = i32::from(ins.arg0);
+                        GameState::reroll_checksum_keys_rng(&mut self.rng);
                     }
                     12 => {
                         // `EnemyManager.cpp`: hold timeline while bosses[arg0] is active.
@@ -2382,9 +2381,6 @@ impl CombatWorld {
             10057 => (e.move_interp[0] - PLAYFIELD_X) as i32,
             10058 => (e.move_interp[1] - PLAYFIELD_Y) as i32,
             10059 => e.move_interp[2] as i32,
-            10060 => {
-                (rng.get_random_f32() * std::f32::consts::TAU - std::f32::consts::PI) as i32
-            }
             10061 => e.last_damage as i32,
             10062 => e.boss_id,
             10063 => e.delta_pos[0] as i32,
@@ -4658,8 +4654,8 @@ impl CombatWorld {
                     let a = resolve_f(e, 0, rng);
                     let b = resolve_f(e, 1, rng);
                     let cond = match ins.id {
-                        29 => (a - b).abs() < 1e-5,
-                        31 => (a - b).abs() >= 1e-5,
+                        29 => a == b,
+                        31 => a != b,
                         33 => a < b,
                         35 => a <= b,
                         37 => a > b,
@@ -9625,6 +9621,39 @@ mod tests {
             e.vars_f[2]
         );
         assert_eq!(e.vars_i[0], 7, "int read truncates float variable");
+    }
+
+    #[test]
+    fn int_var_10060_falls_through_as_a_literal_without_drawing_rng() {
+        let e = enemy_running(0);
+        let state = GameState::default();
+        let mut rng = Rng::new(0x1234);
+        let before = rng.get_generated();
+        let value = CombatWorld::ecl_int_var(&e, 10060, &state, &mut rng, 0.0, 0.0, 0.49);
+        assert_eq!(value, 10060);
+        assert_eq!(rng.get_generated(), before);
+    }
+
+    #[test]
+    fn float_conditional_jumps_compare_exactly() {
+        let f = |v: f32| v.to_bits() as i32;
+        let mut cases = [
+            (29i16, 1.0f32, 1.0f32, 2),
+            (29, 1.0, 1.0 + 1e-6, 1),
+            (31, 1.0, 1.0, 1),
+            (31, 1.0, 1.0 + 1e-6, 2),
+        ];
+        for (op, a, b, expected) in &mut cases {
+            let world = world_with_sub(vec![
+                ins(*op, 0, 0, &[f(*a), f(*b), 0, 36]),
+                ins(4, 0, 12, &[10000, 1]),
+                ins(2, 0, 24, &[0, 24]),
+                ins(4, 0, 36, &[10000, 2]),
+            ]);
+            let mut e = enemy_running(0);
+            step_enemy(&mut e, &world);
+            assert_eq!(e.vars_i[0], *expected, "opcode {op} with {a} vs {b}");
+        }
     }
 
     #[test]
