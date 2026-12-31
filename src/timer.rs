@@ -41,8 +41,7 @@ pub fn set_tick_timer(f: fn(&mut i32, &mut f32)) {
 }
 
 fn default_tick_timer(current: &mut i32, sub_frame: &mut f32) {
-    *current += 1;
-    *sub_frame = 0.0;
+    tick_timer(current, sub_frame, game_speed());
 }
 
 /// `App::TickTimer`: advances the frame count by one, or by a fraction of a

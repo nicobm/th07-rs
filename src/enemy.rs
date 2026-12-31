@@ -300,8 +300,8 @@ impl EclVarsView {
                 let range = self.vars_i3[0].max(0) as u32;
                 rng.get_random_u32_in_range(range) as i32 + self.vars_i3[1]
             }
-            10057 => (self.move_interp[0] - PLAYFIELD_X) as i32,
-            10058 => (self.move_interp[1] - PLAYFIELD_Y) as i32,
+            10057 => self.move_interp[0] as i32,
+            10058 => self.move_interp[1] as i32,
             10059 => self.move_interp[2] as i32,
             10061 => self.last_damage as i32,
             10062 => self.boss_id,
@@ -360,8 +360,8 @@ impl EclVarsView {
             10052 => self.move_interp_start_pos[2],
             10053 => self.orbit_angle,
             10054 => self.orbit_angle_vel,
-            10057 => self.move_interp[0] - PLAYFIELD_X,
-            10058 => self.move_interp[1] - PLAYFIELD_Y,
+            10057 => self.move_interp[0],
+            10058 => self.move_interp[1],
             10059 => self.move_interp[2],
             10063 => self.delta_pos[0],
             10064 => self.delta_pos[1],
@@ -683,6 +683,13 @@ pub struct CombatWorld {
     pub bullets: Vec<EnemyBullet>,
     /// `BulletManager::bulletsStart` cursor for next-fit slot allocation.
     pub bullet_cursor: usize,
+    /// Persistent `Bullet::outOfBoundsFrames` per fixed `bullets[0..0x400]`
+    /// pool slot (`bullet.cpp:875-895, 1375`): `FreeBullet` and `SpawnBullet`
+    /// leave `outOfBoundsFrames` untouched, so a slot previously vacated by an
+    /// OOB `0xdc0` bullet retains its counter until zeroed by an in-bounds
+    /// frame or a `memset`-based clear (`Reset` / `ClearAll` /
+    /// `ConvertBulletsToItems`).
+    pub bullet_slot_oob_frames: [i32; MAX_BULLETS],
     /// `BulletManager::bulletCount` from the most recent bullet update tick
     /// (`bullet.cpp:554, 814`): `FirePattern` exits early when `>= 0x400`.
     pub prev_bullet_count: usize,
@@ -1060,6 +1067,7 @@ impl CombatWorld {
             enemies: Vec::with_capacity(64),
             bullets: Vec::with_capacity(1024),
             bullet_cursor: 0,
+            bullet_slot_oob_frames: [0; MAX_BULLETS],
             prev_bullet_count: 0,
             lasers: Vec::with_capacity(32),
             items: Vec::with_capacity(256),
@@ -1115,6 +1123,7 @@ impl CombatWorld {
             }
             occupied[slot] = true;
             b.slot = slot as u16;
+            b.out_of_bounds_time = self.bullet_slot_oob_frames[slot];
             self.bullets.push(b);
             self.bullet_cursor = (slot + 1) % MAX_BULLETS;
         }
@@ -1538,6 +1547,9 @@ impl CombatWorld {
             // `BulletManager::RemoveAllBullets` (`BulletManager.cpp:477`):
             // item-spawning clears `memset` the bullet inactive immediately
             // instead of starting its donut despawn animation.
+            if (b.slot as usize) < MAX_BULLETS {
+                self.bullet_slot_oob_frames[b.slot as usize] = 0;
+            }
             b.active = false;
         }
         self.bullets.retain(|b| b.active);
@@ -2378,8 +2390,8 @@ impl CombatWorld {
                 let range = e.vars_i3[0].max(0) as u32;
                 rng.get_random_u32_in_range(range) as i32 + e.vars_i3[1]
             }
-            10057 => (e.move_interp[0] - PLAYFIELD_X) as i32,
-            10058 => (e.move_interp[1] - PLAYFIELD_Y) as i32,
+            10057 => e.move_interp[0] as i32,
+            10058 => e.move_interp[1] as i32,
             10059 => e.move_interp[2] as i32,
             10061 => e.last_damage as i32,
             10062 => e.boss_id,
@@ -2451,8 +2463,8 @@ impl CombatWorld {
                 let range = e.vars_f3[0];
                 rng.get_random_f32_in_range(range) + e.vars_f3[1]
             }
-            10057 => e.move_interp[0] - PLAYFIELD_X,
-            10058 => e.move_interp[1] - PLAYFIELD_Y,
+            10057 => e.move_interp[0],
+            10058 => e.move_interp[1],
             10059 => e.move_interp[2],
             10060 => rng.get_random_f32() * std::f32::consts::TAU - std::f32::consts::PI,
             10061 => e.last_damage,
@@ -2831,8 +2843,8 @@ impl CombatWorld {
             10052 => e.move_interp_start_pos[2] = val,
             10053 => e.orbit_angle = val,
             10054 => e.orbit_angle_vel = val,
-            10057 => e.move_interp[0] = PLAYFIELD_X + val,
-            10058 => e.move_interp[1] = PLAYFIELD_Y + val,
+            10057 => e.move_interp[0] = val,
+            10058 => e.move_interp[1] = val,
             10059 => e.move_interp[2] = val,
             10041..=10044 => {
                 if let Ok(mut g) = e.ecl_globals.lock() {
@@ -3486,7 +3498,7 @@ impl CombatWorld {
         let mut vm = AnmVm::with_script("etama.anm", normal);
         vm.z_write_disable = true;
         if let Some(mgr) = mgr {
-            vm.tick(mgr);
+            vm.tick_at_normal_speed(mgr);
         }
         b.vm = vm;
         if b.spawn_vm.is_some() {
@@ -3625,6 +3637,9 @@ impl CombatWorld {
         let denom = divisor.max(1) as f32;
         self.effective_framerate_multiplier = 1.0 / denom;
         crate::timer::set_game_speed(self.effective_framerate_multiplier);
+        if let Ok(mut fx) = crate::effect::global_effects().lock() {
+            fx.framerate_multiplier = self.effective_framerate_multiplier;
+        }
         crate::stage::set_spellcard_vm_interrupts(2);
         let mul = self.effective_framerate_multiplier;
         for b in &mut self.bullets {
@@ -3656,6 +3671,9 @@ impl CombatWorld {
         }
         self.effective_framerate_multiplier = 1.0;
         crate::timer::set_game_speed(1.0);
+        if let Ok(mut fx) = crate::effect::global_effects().lock() {
+            fx.framerate_multiplier = 1.0;
+        }
         crate::stage::set_spellcard_vm_interrupts(1);
     }
 
@@ -6115,7 +6133,11 @@ impl CombatWorld {
                     apply_enemy_damage_feedback(e, false);
                     Self::update_enemy_effects(e);
                     if e.invuln_timer > 0 {
-                        e.invuln_timer -= 1;
+                        crate::timer::sub_timer_one(
+                            &mut e.invuln_timer,
+                            &mut e.invuln_timer_sub,
+                            self.effective_framerate_multiplier,
+                        );
                     }
                     Self::refresh_boss_view(&mut boss_views, e);
                     enemy_idx += 1;
@@ -7040,11 +7062,15 @@ impl CombatWorld {
         for (cx, cy, radius) in out.remove_bullet_radius {
             let r2 = radius * radius;
             let mut cleared = Vec::new();
+            let oob_frames = &mut self.bullet_slot_oob_frames;
             self.bullets.retain(|b| {
                 if b.active
                     && b.spawn_state != BulletSpawnState::Despawn
                     && (b.x - cx) * (b.x - cx) + (b.y - cy) * (b.y - cy) <= r2
                 {
+                    if (b.slot as usize) < MAX_BULLETS {
+                        oob_frames[b.slot as usize] = 0;
+                    }
                     cleared.push((b.x, b.y));
                     false
                 } else {
@@ -7559,6 +7585,7 @@ impl CombatWorld {
         {
             let Self {
                 bullets,
+                bullet_slot_oob_frames,
                 items,
                 item_cursor,
                 rng,
@@ -7723,9 +7750,13 @@ impl CombatWorld {
                         || lx - bw / 2.0 > PLAYFIELD_W
                         || bh / 2.0 + ly < 0.0
                         || ly - bh / 2.0 > PLAYFIELD_H);
+                    let slot_idx = b.slot as usize;
                     if !in_bounds {
                         if b.ex_flags & 0xdc0 != 0 {
                             b.out_of_bounds_time += 1;
+                            if slot_idx < MAX_BULLETS {
+                                bullet_slot_oob_frames[slot_idx] = b.out_of_bounds_time;
+                            }
                             if b.out_of_bounds_time >= 128 {
                                 b.active = false;
                                 continue;
@@ -7735,9 +7766,15 @@ impl CombatWorld {
                             continue;
                         } else {
                             b.out_of_bounds_time -= 1;
+                            if slot_idx < MAX_BULLETS {
+                                bullet_slot_oob_frames[slot_idx] = b.out_of_bounds_time;
+                            }
                         }
                     } else {
                         b.out_of_bounds_time = 0;
+                        if slot_idx < MAX_BULLETS {
+                            bullet_slot_oob_frames[slot_idx] = 0;
+                        }
                     }
                 }
                 // `grazeSize` is the full box size (`4x4`, `6x6`, ...), not a
@@ -14318,5 +14355,72 @@ mod tests {
         world.update(&mut player, &mut state, false, false);
         assert_eq!(state.rank, rank_before + 1, "+100 subrank carries into rank");
         assert_eq!(world.timeline_time, 0, "timeline stayed frozen during boss");
+    }
+
+    #[test]
+    fn bullet_slot_oob_frames_persist_across_respawns_in_same_slot() {
+        // `bullet.cpp:870-895`: `Bullet::outOfBoundsFrames` lives on each
+        // fixed `bullets[0..0x400]` pool slot and is not cleared on
+        // `FreeBullet()` or `SpawnBullets`, so a newly spawned bullet reusing
+        // a slot inherits the previous slot's counter until it enters bounds
+        // or is wiped by `ClearAll(mode != 0)` / radius cancel.
+        let mut world = world_with_sub(vec![]);
+        let mut player = Player::new(ShotType::ReimuA);
+        let mut state = GameState::default();
+
+        // Spawn an off-screen bullet with ex_flags 0x40 so OOB counter climbs.
+        let mut b1 = make_test_bullet(1, 0, PLAYFIELD_X - 50.0, PLAYFIELD_Y + 100.0, 0.0, 0.0);
+        b1.ex_flags = 0x40;
+        b1.cmd_states[3].duration = 10;
+        b1.cmd_states[3].max_times = 1;
+        b1.slot = 0;
+        world.insert_spawned_bullets(vec![b1]);
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(world.bullet_slot_oob_frames[0], 1);
+
+        // Despawn slot 0 without clearing the slot's OOB counter, then reuse
+        // slot 0 for a plain off-screen bullet: it should survive 1 OOB frame
+        // by decrementing the inherited counter from 1 -> 0 instead of dying
+        // immediately.
+        world.bullets.clear();
+        world.bullet_cursor = 0;
+        let b2 = make_test_bullet(1, 0, PLAYFIELD_X - 50.0, PLAYFIELD_Y + 100.0, 0.0, 0.0);
+        world.insert_spawned_bullets(vec![b2]);
+        assert_eq!(world.bullets[0].slot, 0);
+        assert_eq!(world.bullets[0].out_of_bounds_time, 1);
+        world.update(&mut player, &mut state, false, false);
+        assert_eq!(world.bullets.len(), 1, "inherited OOB counter keeps bullet alive 1 frame");
+        assert_eq!(world.bullet_slot_oob_frames[0], 0);
+        world.update(&mut player, &mut state, false, false);
+        assert!(world.bullets.is_empty(), "bullet despawns once OOB counter reaches 0");
+    }
+
+    #[test]
+    fn ecl_move_delta_vars_10057_10058_have_no_playfield_offset() {
+        // `enemyscript.cpp:434-439, 548-553`: vars 10057/10058 map directly to
+        // `enemy->moveDelta.x`/`.y` (a displacement vector, not a playfield pos).
+        let mut e = enemy_running(0);
+        let mut rng = Rng::new(1);
+        let state = GameState::default();
+        CombatWorld::set_float_var(&mut e, 10057, 12.5);
+        CombatWorld::set_float_var(&mut e, 10058, -7.25);
+        assert!((e.move_interp[0] - 12.5).abs() < 1e-6);
+        assert!((e.move_interp[1] + 7.25).abs() < 1e-6);
+        assert!(
+            (CombatWorld::ecl_float_var(&e, 10057, &state, 0.0, 0.0, 0.0, &mut rng) - 12.5).abs()
+                < 1e-6
+        );
+        assert!(
+            (CombatWorld::ecl_float_var(&e, 10058, &state, 0.0, 0.0, 0.0, &mut rng) + 7.25).abs()
+                < 1e-6
+        );
+        assert_eq!(
+            CombatWorld::ecl_int_var(&e, 10057, &state, &mut rng, 0.0, 0.0, 0.0),
+            12
+        );
+        assert_eq!(
+            CombatWorld::ecl_int_var(&e, 10058, &state, &mut rng, 0.0, 0.0, 0.0),
+            -7
+        );
     }
 }

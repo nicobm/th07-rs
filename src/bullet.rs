@@ -920,7 +920,7 @@ pub(crate) fn make_bullet_effect_vm(
         let mut vm = AnmVm::with_script("etama.anm", script_id);
         vm.z_write_disable = true;
         if let Some(mgr) = mgr {
-            vm.tick(mgr);
+            vm.tick_at_normal_speed(mgr);
         }
         if vm.active_sprite_id >= 0 {
             vm.active_sprite_id += bullet_effect_sprite_offset(mgr, props);
@@ -1079,7 +1079,7 @@ pub(crate) fn enter_bullet_despawn(b: &mut EnemyBullet, mgr: Option<&AnmManager>
                 let mut vm = AnmVm::with_script("etama.anm", normal_script);
                 vm.z_write_disable = true;
                 if let Some(mgr) = mgr {
-                    vm.tick(mgr);
+                    vm.tick_at_normal_speed(mgr);
                 }
                 let spawn_script = match spawn_state {
                     BulletSpawnState::SpawningFast => Some(fast_script),

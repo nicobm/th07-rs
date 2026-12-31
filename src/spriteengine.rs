@@ -240,9 +240,27 @@ impl AnmVm {
         crate::core::global::with_rng(|rng| self.tick_with_rng(mgr, rng));
     }
 
+    /// Advances the ANM script VM by one 60 FPS frame at `game_speed = 1.0`,
+    /// matching `BulletManager::AddedCallback` (`bullet.cpp:1194-1198`) where
+    /// bullet sprite templates are initialised at stage load before any
+    /// mid-stage slowdown (`StartSlowdown`) changes `g_App.gameSpeed`.
+    pub fn tick_at_normal_speed(&mut self, mgr: &AnmManager) {
+        crate::core::global::with_rng(|rng| self.tick_with_rng_and_speed(mgr, rng, 1.0));
+    }
+
     /// Advances the ANM script VM by one 60 FPS frame using `rng` for
     /// `ANM_RAND` / `ANM_RAND_FLOAT`, matching the original's shared `g_Rng`.
     pub fn tick_with_rng(&mut self, mgr: &AnmManager, rng: &mut crate::unsorted::Rng) {
+        let spd = crate::timer::game_speed();
+        self.tick_with_rng_and_speed(mgr, rng, spd);
+    }
+
+    fn tick_with_rng_and_speed(
+        &mut self,
+        mgr: &AnmManager,
+        rng: &mut crate::unsorted::Rng,
+        spd: f32,
+    ) {
         if self.finished {
             return;
         }
@@ -636,7 +654,6 @@ impl AnmVm {
                         79 => {
                             // ANM_WAIT: hold the script for N frames (`goto stop`
                             // keeps the clock from advancing while it waits).
-                            let spd = crate::timer::game_speed();
                             if self.wait_timer == 0 {
                                 self.wait_timer = self.anm_int_arg(ins, 0);
                                 self.wait_timer_sub = 0.0;
@@ -667,7 +684,6 @@ impl AnmVm {
             }
         // `stop:` label order from `AnmManager::ExecuteScript`: angular
         // velocity, interpolations, scale growth, UV scroll, then the clock.
-        let spd = crate::timer::game_speed();
         for i in 0..3 {
             if self.angle_vel[i] != 0.0 {
                 self.rotation[i] = crate::core::zun_math::reduce_angle(

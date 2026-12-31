@@ -108,6 +108,7 @@ pub struct Stage {
     pub vm1: Option<AnmVm>,
     pub vm2: Option<AnmVm>,
     pub script_frame: i32,
+    pub script_frame_sub: f32,
     pub script_idx: usize,
     /// `StdRawInstr`-driven script reached `STD_HALT`.
     pub script_halted: bool,
@@ -126,6 +127,7 @@ pub struct Stage {
     pub cam_tan_start: CamState,
     pub cam_tan_end: CamState,
     pub cam_timers: [i32; 4],
+    pub cam_timers_sub: [f32; 4],
     pub cam_timers_max: [i32; 4],
     /// `StageEaseMode` per interpolated channel (pos, look-at, up, fov).
     pub cam_ease: [i32; 4],
@@ -135,6 +137,7 @@ pub struct Stage {
     pub fog_start: (u32, f32, f32),
     pub fog_end: (u32, f32, f32),
     pub fog_timer: i32,
+    pub fog_timer_sub: f32,
     pub fog_duration: i32,
     /// `Stage::color` (`STD_COLOR`, opcode 13): backdrop clear colour.
     pub color: u32,
@@ -545,6 +548,7 @@ impl Stage {
             vm1: None,
             vm2: None,
             script_frame: 0,
+            script_frame_sub: 0.0,
             script_idx: 0,
             script_halted: false,
             camera_teleported: false,
@@ -559,6 +563,7 @@ impl Stage {
             cam_tan_start: CamState::default(),
             cam_tan_end: CamState::default(),
             cam_timers: [0; 4],
+            cam_timers_sub: [0.0; 4],
             cam_timers_max: [0; 4],
             cam_ease: [0; 4],
             fog_color: 0xff00_0000,
@@ -567,6 +572,7 @@ impl Stage {
             fog_start: (0xff00_0000, 200.0, 500.0),
             fog_end: (0xff00_0000, 200.0, 500.0),
             fog_timer: 0,
+            fog_timer_sub: 0.0,
             fog_duration: 0,
             color: 0,
             scroll: 0.0,
@@ -595,6 +601,7 @@ impl Stage {
             {
                 self.script_idx = idx + 1;
                 self.script_frame = sf.script[idx].frame;
+                self.script_frame_sub = 0.0;
                 take_stage_script_wait();
             }
         }
@@ -651,6 +658,7 @@ impl Stage {
                     self.fog_end = (self.fog_color, self.fog_near, self.fog_far);
                     self.fog_duration = ins.arg_i32(0);
                     self.fog_timer = 0;
+                    self.fog_timer_sub = 0.0;
                 }
                 3 => {
                     // STD_HALT (`Stage.cpp:287-293`): if a wait value is armed,
@@ -669,6 +677,7 @@ impl Stage {
                     // `args[1]` the new script time (`Stage.cpp`).
                     let target_idx = ins.arg_i32(0).max(0) as usize;
                     self.script_frame = ins.arg_i32(1);
+                    self.script_frame_sub = 0.0;
                     self.cam_timers_max[0] = 0;
                     self.camera_teleported = true;
                     if target_idx < sf.script.len() {
@@ -706,6 +715,7 @@ impl Stage {
                     // STD_CAM_POS_INTERP: duration, ease mode
                     self.cam_timers_max[0] = ins.arg_i32(0).max(1);
                     self.cam_timers[0] = 0;
+                    self.cam_timers_sub[0] = 0.0;
                     self.cam_ease[0] = ins.arg_i32(1);
                 }
                 7 => {
@@ -720,6 +730,7 @@ impl Stage {
                     // STD_CAM_LOOKAT_INTERP
                     self.cam_timers_max[1] = ins.arg_i32(0).max(1);
                     self.cam_timers[1] = 0;
+                    self.cam_timers_sub[1] = 0.0;
                     self.cam_ease[1] = ins.arg_i32(1);
                 }
                 9 => {
@@ -734,6 +745,7 @@ impl Stage {
                     // STD_CAM_UP_INTERP
                     self.cam_timers_max[2] = ins.arg_i32(0).max(1);
                     self.cam_timers[2] = 0;
+                    self.cam_timers_sub[2] = 0.0;
                     self.cam_ease[2] = ins.arg_i32(1);
                 }
                 11 => {
@@ -748,6 +760,7 @@ impl Stage {
                     // STD_CAM_FOV_INTERP
                     self.cam_timers_max[3] = ins.arg_i32(0).max(1);
                     self.cam_timers[3] = 0;
+                    self.cam_timers_sub[3] = 0.0;
                     self.cam_ease[3] = ins.arg_i32(1);
                 }
                 13 => {
@@ -762,6 +775,7 @@ impl Stage {
                     // STD_CAM_POS_INTERP_BEZIER: arm the cubic camera channel.
                     self.cam_timers_max[0] = ins.arg_i32(0);
                     self.cam_timers[0] = 0;
+                    self.cam_timers_sub[0] = 0.0;
                     self.cam_ease[0] = 7; // STAGE_EASE_CUBIC_INTERP
                 }
                 19 => self.cam_start.look_at = Self::vec3(ins),
@@ -771,6 +785,7 @@ impl Stage {
                 23 => {
                     self.cam_timers_max[1] = ins.arg_i32(0);
                     self.cam_timers[1] = 0;
+                    self.cam_timers_sub[1] = 0.0;
                     self.cam_ease[1] = 7;
                 }
                 24 => self.cam_start.up = Self::vec3(ins),
@@ -780,6 +795,7 @@ impl Stage {
                 28 => {
                     self.cam_timers_max[2] = ins.arg_i32(0);
                     self.cam_timers[2] = 0;
+                    self.cam_timers_sub[2] = 0.0;
                     self.cam_ease[2] = 7;
                 }
                 29 => {
@@ -822,7 +838,11 @@ impl Stage {
             self.script_idx += 1;
         }
         if !halted {
-            self.script_frame += 1;
+            crate::timer::tick_timer(
+                &mut self.script_frame,
+                &mut self.script_frame_sub,
+                crate::timer::game_speed(),
+            );
         }
     }
 
@@ -913,16 +933,22 @@ impl Stage {
 
         // Interpolate every camera channel (`UpdateScriptAndCamera`):
         // 0 = pos, 1 = look-at, 2 = up, 3 = fov, each with its `StageEaseMode`.
+        let game_speed = crate::timer::game_speed();
         for idx in 0..4usize {
             let max = self.cam_timers_max[idx];
             if max == 0 {
                 continue;
             }
             let t = if self.cam_timers[idx] < max {
-                self.cam_timers[idx] += 1;
-                self.cam_timers[idx] as f32 / max as f32
+                crate::timer::tick_timer(
+                    &mut self.cam_timers[idx],
+                    &mut self.cam_timers_sub[idx],
+                    game_speed,
+                );
+                (self.cam_timers[idx] as f32 + self.cam_timers_sub[idx]) / max as f32
             } else {
                 self.cam_timers[idx] = max;
+                self.cam_timers_sub[idx] = 0.0;
                 self.cam_timers_max[idx] = 0;
                 1.0
             };
@@ -976,8 +1002,13 @@ impl Stage {
         // Interpolate fog (`Stage.cpp:445-473`): `skyFog = (fogStart - fogEnd)
         // * t + fogEnd`, with t = timer / duration clamped to 1.
         if self.fog_duration != 0 {
-            self.fog_timer += 1;
-            let t = (self.fog_timer as f32 / self.fog_duration as f32).min(1.0);
+            crate::timer::tick_timer(
+                &mut self.fog_timer,
+                &mut self.fog_timer_sub,
+                game_speed,
+            );
+            let t = ((self.fog_timer as f32 + self.fog_timer_sub) / self.fog_duration as f32)
+                .min(1.0);
             let lerp_ch = |shift: u32| -> u32 {
                 let start = ((self.fog_start.0 >> shift) & 0xff) as f32;
                 let end = ((self.fog_end.0 >> shift) & 0xff) as f32;

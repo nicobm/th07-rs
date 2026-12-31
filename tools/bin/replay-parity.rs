@@ -394,20 +394,27 @@ fn run_single_replay(plan: &ReplayPlan) -> Result<Vec<ObservedStage>, String> {
                     let fx_active = th07::effect::global_effects()
                         .lock()
                         .map_or(0, |fx| fx.active_effects);
-                    let pbullets_desc: String = sup
-                        .player
-                        .bullets
-                        .iter()
-                        .filter(|b| b.bullet_state == 1)
-                        .take(32)
-                        .map(|b| {
-                            format!(
-                                "({:.1},{:.1} hb={:.0}x{:.0} d={})",
-                                b.x, b.y, b.hitbox_size[0], b.hitbox_size[1], b.damage
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                        .join(" ");
+                    let pb_s1 = sup.player.bullets.iter().filter(|b| b.bullet_state == 1).count();
+                    let pb_s2 = sup.player.bullets.iter().filter(|b| b.bullet_state == 2).count();
+                    let pbullets_desc: String = format!(
+                        "{}({}+{}) {}",
+                        sup.player.bullets.len(),
+                        pb_s1,
+                        pb_s2,
+                        sup.player
+                            .bullets
+                            .iter()
+                            .filter(|b| b.bullet_state == 1 || (b.bullet_state == 2 && b.bullet_state2 == 3))
+                            .take(32)
+                            .map(|b| {
+                                format!(
+                                    "(s{} t{} vt{} {:.1},{:.1} hb={:.0}x{:.0} d={})",
+                                    b.bullet_state, b.timer, b.vm.time, b.x, b.y, b.hitbox_size[0], b.hitbox_size[1], b.damage
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    );
                     let items_desc: String = sup
                         .combat
                         .as_ref()
