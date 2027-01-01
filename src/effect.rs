@@ -373,18 +373,6 @@ impl EffectManager {
         }
     }
 
-    /// Finds a free normal slot with the original cyclic scan.
-    fn take_slot(&mut self) -> Option<usize> {
-        for _ in 0..MAX_NORMAL_EFFECTS {
-            let idx = self.next_index;
-            self.next_index = (self.next_index + 1) % MAX_NORMAL_EFFECTS;
-            if !self.effects[idx].in_use {
-                return Some(idx);
-            }
-        }
-        None
-    }
-
     pub fn effect_mut(&mut self, slot: usize) -> Option<&mut Effect> {
         self.effects.get_mut(slot)
     }
@@ -524,16 +512,25 @@ impl EffectManager {
         ctx: &EffectCtx,
         mgr: Option<&AnmManager>,
     ) -> Option<usize> {
-        if id < 0 || id as usize >= EFFECT_MAPPING.len() {
+        if id < 0 || id as usize >= EFFECT_MAPPING.len() || count <= 0 {
             return None;
         }
-        let mut last = None;
-        for _ in 0..count.max(0) {
-            let slot = self.take_slot()?;
+        // `EffectManager::SpawnEffect` (`effect.cpp:469-519`): one cyclic scan
+        // of at most 400 slots total across all `count` spawns.
+        let mut remaining = count;
+        for _ in 0..MAX_NORMAL_EFFECTS {
+            let slot = self.next_index;
+            self.next_index = (self.next_index + 1) % MAX_NORMAL_EFFECTS;
+            if self.effects[slot].in_use {
+                continue;
+            }
             self.prepare(slot, id, pos, [0.0; 3], color, rng, ctx, mgr, true);
-            last = Some(slot);
+            remaining -= 1;
+            if remaining == 0 {
+                return Some(slot);
+            }
         }
-        last
+        None
     }
 
     /// `EffectManager::SpawnEffectWithVelocity`: same as `SpawnEffect` with a
@@ -550,16 +547,25 @@ impl EffectManager {
         ctx: &EffectCtx,
         mgr: Option<&AnmManager>,
     ) -> Option<usize> {
-        if id < 0 || id as usize >= EFFECT_MAPPING.len() {
+        if id < 0 || id as usize >= EFFECT_MAPPING.len() || count <= 0 {
             return None;
         }
-        let mut last = None;
-        for _ in 0..count.max(0) {
-            let slot = self.take_slot()?;
+        // `EffectManager::SpawnEffectWithVelocity` (`effect.cpp:527-576`): one
+        // cyclic scan of at most 400 slots total across all `count` spawns.
+        let mut remaining = count;
+        for _ in 0..MAX_NORMAL_EFFECTS {
+            let slot = self.next_index;
+            self.next_index = (self.next_index + 1) % MAX_NORMAL_EFFECTS;
+            if self.effects[slot].in_use {
+                continue;
+            }
             self.prepare(slot, id, pos, velocity, color, rng, ctx, mgr, false);
-            last = Some(slot);
+            remaining -= 1;
+            if remaining == 0 {
+                return Some(slot);
+            }
         }
-        last
+        None
     }
 
     /// `EffectManager::SpawnReservedEffect`: fixed slot `slot` in the 8-slot

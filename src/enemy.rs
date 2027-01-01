@@ -119,9 +119,11 @@ use crate::bullet::{
     BULLET_SPRITE_OFFSET_16PX, BulletCmdState, BulletCommand, BulletProps, BulletSpawnState,
     EnemyBullet, EnemyLaser, LaserOp, LaserProps, LaserState, bullet_despawn_duration,
     bullet_script_ids, bullet_spawn_duration, bullet_type_layout, laser_beam_sprite, bullet_height_px, bullet_graze_radius, apply_laser_ops,
-    run_bullet_commands, update_bullet_commands, make_bullet_effect_vm, enter_bullet_despawn,
-    emit_bullet_props_at_capped,
+    run_bullet_commands, update_bullet_commands_local, make_bullet_effect_vm, enter_bullet_despawn,
+    emit_bullet_props_at_capped, emit_bullet_props_at_capped_local,
 };
+#[cfg(test)]
+use crate::bullet::update_bullet_commands;
 use crate::screeneffect::{ScreenEffect, ScreenEffectType};
 
 /// Exact port of `IsPointInRotatedRect` (`EnemyEclInstr.cpp`, `0x004185d0`).
@@ -191,8 +193,8 @@ struct EclVarsView {
     vars_f2: [f32; 2],
     vars_i3: [i32; 4],
     vars_f3: [f32; 4],
-    x: f32,
-    y: f32,
+    local_x: f32,
+    local_y: f32,
     z: f32,
     angle: f32,
     angular_vel: f32,
@@ -208,7 +210,7 @@ struct EclVarsView {
     score_value: u64,
     last_damage: f32,
     delta_pos: [f32; 3],
-    move_interp_start_pos: [f32; 3],
+    local_move_interp_start_pos: [f32; 3],
     move_interp: [f32; 3],
     life_cb_thresholds: [i32; 4],
     globals_i: [i32; 4],
@@ -227,8 +229,8 @@ impl EclVarsView {
             vars_f2: e.vars_f2,
             vars_i3: e.vars_i3,
             vars_f3: e.vars_f3,
-            x: e.x,
-            y: e.y,
+            local_x: e.local_x,
+            local_y: e.local_y,
             z: e.z,
             angle: e.angle,
             angular_vel: e.angular_vel,
@@ -244,7 +246,7 @@ impl EclVarsView {
             score_value: e.score_value,
             last_damage: e.last_damage,
             delta_pos: e.delta_pos,
-            move_interp_start_pos: e.move_interp_start_pos,
+            local_move_interp_start_pos: e.local_move_interp_start_pos,
             move_interp: e.move_interp,
             life_cb_thresholds: e.life_cb_thresholds,
             globals_i,
@@ -259,8 +261,8 @@ impl EclVarsView {
         var_id: i32,
         state: &GameState,
         rng: &mut Rng,
-        player_x: f32,
-        player_y: f32,
+        player_lx: f32,
+        player_ly: f32,
         player_z: f32,
     ) -> i32 {
         match var_id {
@@ -274,15 +276,15 @@ impl EclVarsView {
             10041..=10044 => self.globals_f[(var_id - 10041) as usize] as i32,
             10016 => state.difficulty as i32,
             10017 => state.rank,
-            10018 => (self.x - PLAYFIELD_X) as i32,
-            10019 => (self.y - PLAYFIELD_Y) as i32,
+            10018 => self.local_x as i32,
+            10019 => self.local_y as i32,
             10020 => self.z as i32,
-            10021 => (player_x - PLAYFIELD_X) as i32,
-            10022 => (player_y - PLAYFIELD_Y) as i32,
+            10021 => player_lx as i32,
+            10022 => player_ly as i32,
             10023 => player_z as i32,
-            10024 => (player_y - self.y).atan2(player_x - self.x) as i32,
+            10024 => (player_ly - self.local_y).atan2(player_lx - self.local_x) as i32,
             10025 => self.timer,
-            10026 => ((player_x - self.x).powi(2) + (player_y - self.y).powi(2)).sqrt() as i32,
+            10026 => ((player_lx - self.local_x).powi(2) + (player_ly - self.local_y).powi(2)).sqrt() as i32,
             10027 => self.hp,
             10028 => state.shot_type as i32,
             10045 => self.angle as i32,
@@ -290,9 +292,9 @@ impl EclVarsView {
             10047 => self.speed as i32,
             10048 => self.accel as i32,
             10049 => self.orbit_radius as i32,
-            10050 => (self.move_interp_start_pos[0] - PLAYFIELD_X) as i32,
-            10051 => (self.move_interp_start_pos[1] - PLAYFIELD_Y) as i32,
-            10052 => self.move_interp_start_pos[2] as i32,
+            10050 => self.local_move_interp_start_pos[0] as i32,
+            10051 => self.local_move_interp_start_pos[1] as i32,
+            10052 => self.local_move_interp_start_pos[2] as i32,
             10053 => self.orbit_angle as i32,
             10054 => self.orbit_angle_vel as i32,
             10055 => rng.get_random_u32() as i32,
@@ -323,8 +325,8 @@ impl EclVarsView {
         &self,
         var_id: i32,
         state: &GameState,
-        player_x: f32,
-        player_y: f32,
+        player_lx: f32,
+        player_ly: f32,
         player_z: f32,
         rng: &mut Rng,
     ) -> f32 {
@@ -339,15 +341,15 @@ impl EclVarsView {
             10041..=10044 => self.globals_f[(var_id - 10041) as usize],
             10016 => state.difficulty as i32 as f32,
             10017 => state.rank as f32,
-            10018 => self.x - PLAYFIELD_X,
-            10019 => self.y - PLAYFIELD_Y,
+            10018 => self.local_x,
+            10019 => self.local_y,
             10020 => self.z,
-            10021 => player_x - PLAYFIELD_X,
-            10022 => player_y - PLAYFIELD_Y,
+            10021 => player_lx,
+            10022 => player_ly,
             10023 => player_z,
-            10024 => (player_y - self.y).atan2(player_x - self.x),
+            10024 => (player_ly - self.local_y).atan2(player_lx - self.local_x),
             10025 => self.timer as f32,
-            10026 => ((player_x - self.x).powi(2) + (player_y - self.y).powi(2)).sqrt(),
+            10026 => ((player_lx - self.local_x).powi(2) + (player_ly - self.local_y).powi(2)).sqrt(),
             10027 => self.hp as f32,
             10028 => state.shot_type as i32 as f32,
             10045 => self.angle,
@@ -355,9 +357,9 @@ impl EclVarsView {
             10047 => self.speed,
             10048 => self.accel,
             10049 => self.orbit_radius,
-            10050 => self.move_interp_start_pos[0] - PLAYFIELD_X,
-            10051 => self.move_interp_start_pos[1] - PLAYFIELD_Y,
-            10052 => self.move_interp_start_pos[2],
+            10050 => self.local_move_interp_start_pos[0],
+            10051 => self.local_move_interp_start_pos[1],
+            10052 => self.local_move_interp_start_pos[2],
             10053 => self.orbit_angle,
             10054 => self.orbit_angle_vel,
             10057 => self.move_interp[0],
@@ -434,6 +436,9 @@ pub fn lerp_angle(a: f32, b: f32, t: f32) -> f32 {
 pub struct Enemy {
     pub x: f32,
     pub y: f32,
+    /// Playfield-local coordinates matching C++ `Enemy::pos` (`0..384`, `0..448`).
+    pub(crate) local_x: f32,
+    pub(crate) local_y: f32,
     /// `Enemy::pos.z` (playfield-local Z, matching C++ `pos.z`).
     pub z: f32,
     pub vx: f32,
@@ -452,6 +457,7 @@ pub struct Enemy {
     pub orbit_radius: f32,
     pub orbit_radial_vel: f32,
     pub move_interp_start_pos: [f32; 3],
+    pub(crate) local_move_interp_start_pos: [f32; 3],
     pub move_interp_timer: i32,
     pub move_interp_timer_sub: f32,
     pub move_interp_start_time: i32,
@@ -463,6 +469,8 @@ pub struct Enemy {
     pub has_move_bounds: bool,
     pub lower_move_limit: [f32; 2],
     pub upper_move_limit: [f32; 2],
+    pub(crate) local_lower_move_limit: [f32; 2],
+    pub(crate) local_upper_move_limit: [f32; 2],
     /// `Enemy::shootOffset` (`ECL_SET_SHOOT_OFFSET`, 78).
     pub shoot_offset: [f32; 3],
     /// `Enemy::disableBullets` (`ECL_DISABLE_BULLETS` / `ECL_ENABLE_BULLETS`).
@@ -613,6 +621,7 @@ pub struct Enemy {
     /// `Enemy::prevPos` (`enemy.cpp:28-29`), stored in screen coordinates
     /// (initialized to playfield origin `[PLAYFIELD_X, PLAYFIELD_Y, 0.0]`).
     pub prev_pos: [f32; 3],
+    pub(crate) local_prev_pos: [f32; 3],
     /// `Enemy::posDelta` (`ECL_VAR_DELTA_POS_*`, `enemy.cpp:28`).
     pub delta_pos: [f32; 3],
     /// `g_GlobalEclVars`, shared by every enemy of the stage.
@@ -650,13 +659,80 @@ impl Enemy {
         self.active && !self.hidden
     }
 
+    #[inline]
+    pub(crate) fn sync_local_from_screen(&mut self) {
+        if (self.x - (PLAYFIELD_X + self.local_x)).abs() > 1e-3 {
+            self.local_x = self.x - PLAYFIELD_X;
+        }
+        if (self.y - (PLAYFIELD_Y + self.local_y)).abs() > 1e-3 {
+            self.local_y = self.y - PLAYFIELD_Y;
+        }
+        if (self.move_interp_start_pos[0] - (PLAYFIELD_X + self.local_move_interp_start_pos[0]))
+            .abs()
+            > 1e-3
+        {
+            self.local_move_interp_start_pos[0] = self.move_interp_start_pos[0] - PLAYFIELD_X;
+        }
+        if (self.move_interp_start_pos[1] - (PLAYFIELD_Y + self.local_move_interp_start_pos[1]))
+            .abs()
+            > 1e-3
+        {
+            self.local_move_interp_start_pos[1] = self.move_interp_start_pos[1] - PLAYFIELD_Y;
+        }
+        self.local_move_interp_start_pos[2] = self.move_interp_start_pos[2];
+        if (self.lower_move_limit[0] - (PLAYFIELD_X + self.local_lower_move_limit[0])).abs() > 1e-3
+        {
+            self.local_lower_move_limit[0] = self.lower_move_limit[0] - PLAYFIELD_X;
+        }
+        if (self.lower_move_limit[1] - (PLAYFIELD_Y + self.local_lower_move_limit[1])).abs() > 1e-3
+        {
+            self.local_lower_move_limit[1] = self.lower_move_limit[1] - PLAYFIELD_Y;
+        }
+        if (self.upper_move_limit[0] - (PLAYFIELD_X + self.local_upper_move_limit[0])).abs() > 1e-3
+        {
+            self.local_upper_move_limit[0] = self.upper_move_limit[0] - PLAYFIELD_X;
+        }
+        if (self.upper_move_limit[1] - (PLAYFIELD_Y + self.local_upper_move_limit[1])).abs() > 1e-3
+        {
+            self.local_upper_move_limit[1] = self.upper_move_limit[1] - PLAYFIELD_Y;
+        }
+    }
+
+    #[inline]
+    pub(crate) fn set_local_xy(&mut self, lx: f32, ly: f32) {
+        self.local_x = lx;
+        self.local_y = ly;
+        self.x = PLAYFIELD_X + lx;
+        self.y = PLAYFIELD_Y + ly;
+    }
+
+    #[inline]
+    pub(crate) fn set_local_interp_start(&mut self, lx: f32, ly: f32, z: f32) {
+        self.local_move_interp_start_pos = [lx, ly, z];
+        self.move_interp_start_pos = [PLAYFIELD_X + lx, PLAYFIELD_Y + ly, z];
+    }
+
+    #[inline]
+    pub(crate) fn set_local_move_limits(&mut self, low: [f32; 2], high: [f32; 2]) {
+        self.local_lower_move_limit = low;
+        self.local_upper_move_limit = high;
+        self.lower_move_limit = [PLAYFIELD_X + low[0], PLAYFIELD_Y + low[1]];
+        self.upper_move_limit = [PLAYFIELD_X + high[0], PLAYFIELD_Y + high[1]];
+    }
+
     /// `Enemy::ClampPos` (`enemy.cpp`): clamps to movement bounds when armed.
     pub fn clamp_position(&mut self) {
+        self.sync_local_from_screen();
         if !self.has_move_bounds {
             return;
         }
-        self.x = self.x.clamp(self.lower_move_limit[0], self.upper_move_limit[0]);
-        self.y = self.y.clamp(self.lower_move_limit[1], self.upper_move_limit[1]);
+        let lx = self
+            .local_x
+            .clamp(self.local_lower_move_limit[0], self.local_upper_move_limit[0]);
+        let ly = self
+            .local_y
+            .clamp(self.local_lower_move_limit[1], self.local_upper_move_limit[1]);
+        self.set_local_xy(lx, ly);
     }
 }
 
@@ -1226,6 +1302,7 @@ impl CombatWorld {
         )
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     fn make_enemy_with_rng(
         enm_anm: &str,
@@ -1234,6 +1311,31 @@ impl CombatWorld {
         sub_id: usize,
         screen_x: f32,
         screen_y: f32,
+        life: i32,
+        item_drop: i32,
+        score_value: u64,
+    ) -> Enemy {
+        Self::make_enemy_local_with_rng(
+            enm_anm,
+            mgr,
+            rng,
+            sub_id,
+            screen_x - PLAYFIELD_X,
+            screen_y - PLAYFIELD_Y,
+            life,
+            item_drop,
+            score_value,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn make_enemy_local_with_rng(
+        enm_anm: &str,
+        mgr: Option<&AnmManager>,
+        rng: Option<&mut Rng>,
+        sub_id: usize,
+        lx: f32,
+        ly: f32,
         life: i32,
         item_drop: i32,
         score_value: u64,
@@ -1248,9 +1350,13 @@ impl CombatWorld {
                 vm.tick(mgr);
             }
         }
+        let screen_x = PLAYFIELD_X + lx;
+        let screen_y = PLAYFIELD_Y + ly;
         Enemy {
             x: screen_x,
             y: screen_y,
+            local_x: lx,
+            local_y: ly,
             z: 0.0,
             vx: 0.0,
             vy: 0.0,
@@ -1265,6 +1371,7 @@ impl CombatWorld {
             orbit_radius: 0.0,
             orbit_radial_vel: 0.0,
             move_interp_start_pos: [screen_x, screen_y, 0.0],
+            local_move_interp_start_pos: [lx, ly, 0.0],
             move_interp_timer: 0,
             move_interp_timer_sub: 0.0,
             move_interp_start_time: 0,
@@ -1273,6 +1380,8 @@ impl CombatWorld {
             has_move_bounds: false,
             lower_move_limit: [0.0, 0.0],
             upper_move_limit: [0.0, 0.0],
+            local_lower_move_limit: [-PLAYFIELD_X, -PLAYFIELD_Y],
+            local_upper_move_limit: [-PLAYFIELD_X, -PLAYFIELD_Y],
             shoot_offset: [0.0, 0.0, 0.0],
             bullets_disabled: false,
             // `EnemyManager::Initialize` template defaults.
@@ -1368,6 +1477,7 @@ impl CombatWorld {
             last_collision_out: 0,
             boss_id: -1,
             prev_pos: [PLAYFIELD_X, PLAYFIELD_Y, 0.0],
+            local_prev_pos: [0.0, 0.0, 0.0],
             delta_pos: [0.0; 3],
             ecl_globals: std::sync::Arc::default(),
             timer_cb_threshold: -1,
@@ -1402,8 +1512,14 @@ impl CombatWorld {
         let mut item = Item::new(kind, x, y);
         item.state = state;
         if state == ItemState::MoveRandom {
-            item.target_x = PLAYFIELD_X + rng.get_random_f32_in_range(288.0) + 48.0;
-            item.target_y = PLAYFIELD_Y + rng.get_random_f32_in_range(192.0) - 64.0;
+            let ltx = rng.get_random_f32_in_range(288.0) + 48.0;
+            let lty = rng.get_random_f32_in_range(192.0) - 64.0;
+            item.local_target_x = ltx;
+            item.local_target_y = lty;
+            item.local_start_x = item.local_x;
+            item.local_start_y = item.local_y;
+            item.target_x = PLAYFIELD_X + ltx;
+            item.target_y = PLAYFIELD_Y + lty;
             item.vx = x;
             item.vy = y;
         }
@@ -1412,6 +1528,14 @@ impl CombatWorld {
 
     fn make_auto_item(kind: ItemKind, x: f32, y: f32) -> Item {
         let mut item = Item::new(kind, x, y);
+        item.state = ItemState::AutoCollect;
+        item
+    }
+
+    fn make_auto_item_local(kind: ItemKind, lx: f32, ly: f32) -> Item {
+        let mut item = Item::new(kind, PLAYFIELD_X + lx, PLAYFIELD_Y + ly);
+        item.local_x = lx;
+        item.local_y = ly;
         item.state = ItemState::AutoCollect;
         item
     }
@@ -1573,7 +1697,7 @@ impl CombatWorld {
             if !b.active || b.spawn_state == BulletSpawnState::Despawn {
                 continue;
             }
-            spawned.push(Self::make_auto_item(kind, b.x, b.y));
+            spawned.push(Self::make_auto_item_local(kind, b.local_x, b.local_y));
             // `BulletManager::RemoveAllBullets` (`BulletManager.cpp:477`):
             // item-spawning clears `memset` the bullet inactive immediately
             // instead of starting its donut despawn animation.
@@ -1670,7 +1794,7 @@ impl CombatWorld {
             if !b.active {
                 continue;
             }
-            spawned_items.push(Self::make_auto_item(item_kind, b.x, b.y));
+            spawned_items.push(Self::make_auto_item_local(item_kind, b.local_x, b.local_y));
             let color = if score_bonus >= max_score {
                 0xffff_ff00
             } else {
@@ -1734,10 +1858,17 @@ impl CombatWorld {
                 } else {
                     kind
                 };
+                let [plx, ply] = player.local_xy();
                 let mut item = Item::new(kind, player.x, player.y);
+                item.local_x = plx;
+                item.local_y = ply;
                 item.state = ItemState::MoveRandom;
                 item.target_x = target_x;
                 item.target_y = target_y;
+                item.local_target_x = target_x - PLAYFIELD_X;
+                item.local_target_y = target_y - PLAYFIELD_Y;
+                item.local_start_x = plx;
+                item.local_start_y = ply;
                 item.vx = player.x;
                 item.vy = player.y;
                 self.insert_item(item);
@@ -1897,8 +2028,8 @@ impl CombatWorld {
                             framerate_mul,
                             PendingEnemySpawn {
                                 sub_id,
-                                x: PLAYFIELD_X + ex,
-                                y: PLAYFIELD_Y + ey,
+                                x: ex,
+                                y: ey,
                                 z: ez,
                                 life: (life_arg >= 0).then_some(life_arg),
                                 item_drop,
@@ -2159,7 +2290,7 @@ impl CombatWorld {
         spawn: PendingEnemySpawn,
     ) {
         let template_life = spawn.life.unwrap_or(1);
-        let mut enemy = Self::make_enemy_with_rng(
+        let mut enemy = Self::make_enemy_local_with_rng(
             enm_anm,
             mgr,
             Some(rng),
@@ -2329,15 +2460,15 @@ impl CombatWorld {
                 .map_or(0, |g| g.floats[(var_id - 10041) as usize] as i32),
             10016 => state.difficulty as i32,
             10017 => state.rank,
-            10018 => (e.x - PLAYFIELD_X) as i32,
-            10019 => (e.y - PLAYFIELD_Y) as i32,
+            10018 => e.local_x as i32,
+            10019 => e.local_y as i32,
             10020 => e.z as i32,
-            10021 => (player_x - PLAYFIELD_X) as i32,
-            10022 => (player_y - PLAYFIELD_Y) as i32,
+            10021 => player_x as i32,
+            10022 => player_y as i32,
             10023 => player_z as i32,
-            10024 => (player_y - e.y).atan2(player_x - e.x) as i32,
+            10024 => (player_y - e.local_y).atan2(player_x - e.local_x) as i32,
             10025 => e.timer,
-            10026 => ((player_x - e.x).powi(2) + (player_y - e.y).powi(2)).sqrt() as i32,
+            10026 => ((player_x - e.local_x).powi(2) + (player_y - e.local_y).powi(2)).sqrt() as i32,
             10027 => e.hp,
             10028 => state.shot_type as i32,
             10045 => e.angle as i32,
@@ -2345,9 +2476,9 @@ impl CombatWorld {
             10047 => e.speed as i32,
             10048 => e.accel as i32,
             10049 => e.orbit_radius as i32,
-            10050 => (e.move_interp_start_pos[0] - PLAYFIELD_X) as i32,
-            10051 => (e.move_interp_start_pos[1] - PLAYFIELD_Y) as i32,
-            10052 => e.move_interp_start_pos[2] as i32,
+            10050 => e.local_move_interp_start_pos[0] as i32,
+            10051 => e.local_move_interp_start_pos[1] as i32,
+            10052 => e.local_move_interp_start_pos[2] as i32,
             10053 => e.orbit_angle as i32,
             10054 => e.orbit_angle_vel as i32,
             10055 => rng.get_random_u32() as i32,
@@ -2402,15 +2533,15 @@ impl CombatWorld {
                 .map_or(0.0, |g| g.floats[(var_id - 10041) as usize]),
             10016 => state.difficulty as i32 as f32,
             10017 => state.rank as f32,
-            10018 => e.x - PLAYFIELD_X,
-            10019 => e.y - PLAYFIELD_Y,
+            10018 => e.local_x,
+            10019 => e.local_y,
             10020 => e.z,
-            10021 => player_x - PLAYFIELD_X,
-            10022 => player_y - PLAYFIELD_Y,
+            10021 => player_x,
+            10022 => player_y,
             10023 => player_z,
-            10024 => (player_y - e.y).atan2(player_x - e.x),
+            10024 => (player_y - e.local_y).atan2(player_x - e.local_x),
             10025 => e.timer as f32,
-            10026 => ((player_x - e.x).powi(2) + (player_y - e.y).powi(2)).sqrt(),
+            10026 => ((player_x - e.local_x).powi(2) + (player_y - e.local_y).powi(2)).sqrt(),
             10027 => e.hp as f32,
             10028 => state.shot_type as i32 as f32,
             10045 => e.angle,
@@ -2418,9 +2549,9 @@ impl CombatWorld {
             10047 => e.speed,
             10048 => e.accel,
             10049 => e.orbit_radius,
-            10050 => e.move_interp_start_pos[0] - PLAYFIELD_X,
-            10051 => e.move_interp_start_pos[1] - PLAYFIELD_Y,
-            10052 => e.move_interp_start_pos[2],
+            10050 => e.local_move_interp_start_pos[0],
+            10051 => e.local_move_interp_start_pos[1],
+            10052 => e.local_move_interp_start_pos[2],
             10053 => e.orbit_angle,
             10054 => e.orbit_angle_vel,
             10055 => rng.get_random_f32(),
@@ -2648,9 +2779,9 @@ impl CombatWorld {
         e.bullet_props = Some(props);
         if !e.bullets_disabled && !out.bullet_pool_blocked {
             let before = out.new_bullets.len();
-            emit_bullet_props_at_capped(
-                e.x + e.shoot_offset[0],
-                e.y + e.shoot_offset[1],
+            emit_bullet_props_at_capped_local(
+                e.local_x + e.shoot_offset[0],
+                e.local_y + e.shoot_offset[1],
                 &props,
                 player_x,
                 player_y,
@@ -2686,9 +2817,9 @@ impl CombatWorld {
             return;
         }
         let before = out.new_bullets.len();
-        emit_bullet_props_at_capped(
-            e.x + e.shoot_offset[0],
-            e.y + e.shoot_offset[1],
+        emit_bullet_props_at_capped_local(
+            e.local_x + e.shoot_offset[0],
+            e.local_y + e.shoot_offset[1],
             props,
             player_x,
             player_y,
@@ -2727,7 +2858,8 @@ impl CombatWorld {
 
     /// `EclManager::MathLerp` / `MathCubicInterp` for one active `EclInterp`.
     fn update_interps(e: &mut Enemy, framerate_mul: f32) {
-        let old = [e.x, e.y, e.z];
+        e.sync_local_from_screen();
+        let old = [e.local_x, e.local_y, e.z];
         let mut pos_modified = false;
 
         for i in 0..e.interps.len() {
@@ -2772,12 +2904,11 @@ impl CombatWorld {
         // becomes this frame's velocity and `pos` is restored so the normal
         // integration moves the enemy.
         if pos_modified {
-            e.vx = e.x - old[0];
-            e.vy = e.y - old[1];
+            e.vx = e.local_x - old[0];
+            e.vy = e.local_y - old[1];
             e.vz = e.z - old[2];
             e.angle = e.vy.atan2(e.vx);
-            e.x = old[0];
-            e.y = old[1];
+            e.set_local_xy(old[0], old[1]);
             e.z = old[2];
         }
     }
@@ -2795,17 +2926,32 @@ impl CombatWorld {
             10004..=10011 => e.vars_f[(var_id - 10004) as usize] = val,
             10033..=10036 => e.vars_f3[(var_id - 10033) as usize] = val,
             10072..=10073 => e.vars_f2[(var_id - 10072) as usize] = val,
-            10018 => e.x = PLAYFIELD_X + val,
-            10019 => e.y = PLAYFIELD_Y + val,
+            10018 => {
+                e.local_x = val;
+                e.x = PLAYFIELD_X + val;
+            }
+            10019 => {
+                e.local_y = val;
+                e.y = PLAYFIELD_Y + val;
+            }
             10020 => e.z = val,
             10045 => e.angle = val,
             10046 => e.angular_vel = val,
             10047 => e.speed = val,
             10048 => e.accel = val,
             10049 => e.orbit_radius = val,
-            10050 => e.move_interp_start_pos[0] = PLAYFIELD_X + val,
-            10051 => e.move_interp_start_pos[1] = PLAYFIELD_Y + val,
-            10052 => e.move_interp_start_pos[2] = val,
+            10050 => {
+                e.local_move_interp_start_pos[0] = val;
+                e.move_interp_start_pos[0] = PLAYFIELD_X + val;
+            }
+            10051 => {
+                e.local_move_interp_start_pos[1] = val;
+                e.move_interp_start_pos[1] = PLAYFIELD_Y + val;
+            }
+            10052 => {
+                e.local_move_interp_start_pos[2] = val;
+                e.move_interp_start_pos[2] = val;
+            }
             10053 => e.orbit_angle = val,
             10054 => e.orbit_angle_vel = val,
             10057 => e.move_interp[0] = val,
@@ -2845,11 +2991,19 @@ impl CombatWorld {
         player_y: f32,
         state: &GameState,
     ) -> crate::effect::EffectCtx {
+        Self::effect_ctx_local(player_x - PLAYFIELD_X, player_y - PLAYFIELD_Y, state)
+    }
+
+    fn effect_ctx_local(
+        player_lx: f32,
+        player_ly: f32,
+        state: &GameState,
+    ) -> crate::effect::EffectCtx {
         let (cam_pos, cam_look) = crate::stage::global_camera();
         crate::effect::EffectCtx {
             cam_pos,
             cam_look,
-            player_pos: [player_x - PLAYFIELD_X, player_y - PLAYFIELD_Y, 0.0],
+            player_pos: [player_lx, player_ly, 0.0],
             cherry: state.cherry,
             cherry_max: state.cherry_max,
         }
@@ -2923,15 +3077,22 @@ impl CombatWorld {
     ) -> i32 {
         if grazeable && timer % 6 == 0 {
             let graze_size = [size[0] / 0.7, size[1] / 0.7];
-            if player.check_graze(center, graze_size) == 1 {
+            if player.check_graze_local(center, graze_size) == 1 {
                 if std::env::var_os("TH07_TRACE_GRAZE").is_some() {
                     eprintln!("[graze-enemy S{} sf={}]", state.stage, state.stage_frame);
                 }
-                Self::score_graze(player, state, mgr, ecl_globals, center, rng);
+                Self::score_graze(
+                    player,
+                    state,
+                    mgr,
+                    ecl_globals,
+                    [PLAYFIELD_X + center[0], PLAYFIELD_Y + center[1]],
+                    rng,
+                );
             }
         }
         let hit_size = [size[0] / 1.5, size[1] / 1.5];
-        let hit = player.calc_killbox_collision_with_mgr(state, rng, mgr, center, hit_size);
+        let hit = player.calc_killbox_collision_local_with_mgr(state, rng, mgr, center, hit_size);
         if player.pending_spellcard_fail {
             player.pending_spellcard_fail = false;
             if let Ok(mut g) = ecl_globals.lock() {
@@ -3053,13 +3214,13 @@ impl CombatWorld {
                 // ExInsSetPosToBoss: copy the boss position/velocity/angle.
                 let boss_idx = self.nth_boss_index(args[1].max(0) as usize);
                 if let Some(boss_idx) = boss_idx {
-                    let (bx, by, bz, bvx, bvy, bvz, bang) = {
-                        let b = &self.enemies[boss_idx];
-                        (b.x, b.y, b.z, b.vx, b.vy, b.vz, b.angle)
+                    let (blx, bly, bz, bvx, bvy, bvz, bang) = {
+                        let b = &mut self.enemies[boss_idx];
+                        b.sync_local_from_screen();
+                        (b.local_x, b.local_y, b.z, b.vx, b.vy, b.vz, b.angle)
                     };
                     let e = &mut self.enemies[enemy_idx];
-                    e.x = bx;
-                    e.y = by;
+                    e.set_local_xy(blx, bly);
                     e.z = bz;
                     e.vx = bvx;
                     e.vy = bvy;
@@ -3075,12 +3236,13 @@ impl CombatWorld {
             5 => {
                 // ExInsCopyMainBossMovement: adopt the main boss movement.
                 if let Some(boss_idx) = self.nth_boss_index(0) {
-                    let (bx, by, bz, radius, angle_vel) = {
-                        let b = &self.enemies[boss_idx];
-                        (b.x, b.y, b.z, b.orbit_radius, b.orbit_angle_vel)
+                    let (blx, bly, bz, radius, angle_vel) = {
+                        let b = &mut self.enemies[boss_idx];
+                        b.sync_local_from_screen();
+                        (b.local_x, b.local_y, b.z, b.orbit_radius, b.orbit_angle_vel)
                     };
                     let e = &mut self.enemies[enemy_idx];
-                    e.move_interp_start_pos = [bx, by, bz];
+                    e.set_local_interp_start(blx, bly, bz);
                     e.orbit_radius = radius;
                     e.orbit_angle_vel = angle_vel;
                 }
@@ -3222,7 +3384,7 @@ impl CombatWorld {
             2 => 256.0,
             _ => 999.0,
         };
-        let (ex, ey) = (self.enemies[enemy_idx].x, self.enemies[enemy_idx].y);
+        let (elx, ely) = (self.enemies[enemy_idx].local_x, self.enemies[enemy_idx].local_y);
         let mul = self.effective_framerate_multiplier;
         let pool_blocked = self.prev_bullet_count >= MAX_BULLETS;
         let mut budget = MAX_BULLETS.saturating_sub(
@@ -3236,7 +3398,7 @@ impl CombatWorld {
             {
                 continue;
             }
-            let dist = ((ex - b.x).powi(2) + (ey - b.y).powi(2)).sqrt();
+            let dist = ((elx - b.local_x).powi(2) + (ely - b.local_y).powi(2)).sqrt();
             if dist < max_dist {
                 let mut props = Self::ex_bullet_props(
                     mgr,
@@ -3260,12 +3422,12 @@ impl CombatWorld {
                 };
                 if !pool_blocked && budget > 0 {
                     let before = spawned.len();
-                    emit_bullet_props_at_capped(
-                        b.x,
-                        b.y,
+                    emit_bullet_props_at_capped_local(
+                        b.local_x,
+                        b.local_y,
                         &props,
-                        player_x,
-                        player_y,
+                        player_x - PLAYFIELD_X,
+                        player_y - PLAYFIELD_Y,
                         mul,
                         mgr,
                         &mut self.rng,
@@ -3293,19 +3455,19 @@ impl CombatWorld {
             }
             let tall = bullet_height_px(mgr, b.bullet_type, b.anm_entry, b.sprite_id) >= 60.0;
             if tall {
-                saved = Some((b.x, b.y));
+                saved = Some((b.local_x, b.local_y));
                 b.active = false;
                 break;
             }
         }
-        if let Some((x, y)) = saved {
-            self.enemies[enemy_idx].vars_f[0] = x - PLAYFIELD_X;
-            self.enemies[enemy_idx].vars_f[1] = y - PLAYFIELD_Y;
+        if let Some((lx, ly)) = saved {
+            self.enemies[enemy_idx].vars_f[0] = lx;
+            self.enemies[enemy_idx].vars_f[1] = ly;
             let ctx = crate::effect::EffectCtx::default();
             if let Ok(mut fx) = crate::effect::global_effects().lock() {
                 fx.spawn_effect(
                     2,
-                    [x - PLAYFIELD_X, y - PLAYFIELD_Y, 0.0],
+                    [lx, ly, 0.0],
                     1,
                     0xffff_ffff,
                     &mut self.rng,
@@ -3495,9 +3657,11 @@ impl CombatWorld {
                 continue;
             }
             let size = [laser.end_offset - laser.start_offset, laser.width];
+            let lx = laser.x - PLAYFIELD_X;
+            let ly = laser.y - PLAYFIELD_Y;
             let center = [
-                (laser.end_offset - laser.start_offset) * 0.5 + laser.start_offset + laser.x,
-                laser.y,
+                (laser.end_offset - laser.start_offset) * 0.5 + laser.start_offset + lx,
+                ly,
             ];
             let (sine, cosine) = laser.angle.sin_cos();
             for b in &mut self.bullets {
@@ -3505,10 +3669,10 @@ impl CombatWorld {
                     continue;
                 }
                 if !is_point_in_rotated_rect(
-                    [b.x, b.y],
+                    [b.local_x, b.local_y],
                     center,
                     size,
-                    [laser.x, laser.y],
+                    [lx, ly],
                     sine,
                     cosine,
                 ) {
@@ -3555,9 +3719,11 @@ impl CombatWorld {
                 continue;
             }
             let size = [laser.end_offset - laser.start_offset, laser.width * 1.5];
+            let lx = laser.x - PLAYFIELD_X;
+            let ly = laser.y - PLAYFIELD_Y;
             let center = [
-                (laser.end_offset - laser.start_offset) * 0.5 + laser.start_offset + laser.x,
-                laser.y,
+                (laser.end_offset - laser.start_offset) * 0.5 + laser.start_offset + lx,
+                ly,
             ];
             let (sine, cosine) = laser.angle.sin_cos();
             let dir_x = -sine;
@@ -3571,10 +3737,10 @@ impl CombatWorld {
                     continue;
                 }
                 if !is_point_in_rotated_rect(
-                    [b.x, b.y],
+                    [b.local_x, b.local_y],
                     center,
                     size,
-                    [laser.x, laser.y],
+                    [lx, ly],
                     sine,
                     cosine,
                 ) {
@@ -3737,17 +3903,17 @@ impl CombatWorld {
     /// `ExInsYoumuCurveBulletsBelow` (EX 13): curves `state2 == 0` bullets in a
     /// vertical strip directly below the enemy.
     fn ex_youmu_curve_bullets_below(&mut self, enemy_idx: usize) {
-        let (ex, ey) = (self.enemies[enemy_idx].x, self.enemies[enemy_idx].y);
+        let (elx, ely) = (self.enemies[enemy_idx].local_x, self.enemies[enemy_idx].local_y);
         let pi = std::f32::consts::PI;
         for b in &mut self.bullets {
             if !b.active {
                 continue;
             }
             if b.state2 == 0
-                && b.y > ey
-                && (b.y - PLAYFIELD_Y) < 352.0
-                && b.x > ex - 16.0
-                && b.x < ex + 16.0
+                && b.local_y > ely
+                && b.local_y < 352.0
+                && b.local_x > elx - 16.0
+                && b.local_x < elx + 16.0
             {
                 let ang_vel = if (b.slot & 1) != 0 {
                     pi / 60.0
@@ -3773,11 +3939,13 @@ impl CombatWorld {
     /// bullets directly toward the player.
     fn ex_youmu_redirect_bullets_to_player(&mut self, player_x: f32, player_y: f32) {
         self.register_pulse(16, 1, 0x50cf_cfff);
+        let plx = player_x - PLAYFIELD_X;
+        let ply = player_y - PLAYFIELD_Y;
         for b in &mut self.bullets {
             if !b.active || b.state2 != 1 {
                 continue;
             }
-            let ang = (player_y - b.y).atan2(player_x - b.x);
+            let ang = (ply - b.local_y).atan2(plx - b.local_x);
             b.commands[0] = BulletCommand {
                 speed: 2.0 / 75.0,
                 angle: ang,
@@ -3877,8 +4045,8 @@ impl CombatWorld {
                 angle_offset += std::f32::consts::FRAC_PI_4;
                 spawns.push(PendingEnemySpawn {
                     sub_id: next_sub,
-                    x: b.x,
-                    y: b.y,
+                    x: b.local_x,
+                    y: b.local_y,
                     z: 0.1,
                     life: Some(1),
                     item_drop: -2,
@@ -4272,8 +4440,8 @@ impl CombatWorld {
             ecl,
             enm_anm,
             mgr,
-            player_x,
-            player_y,
+            player_x - PLAYFIELD_X,
+            player_y - PLAYFIELD_Y,
             state,
             rng,
             out,
@@ -4305,6 +4473,7 @@ impl CombatWorld {
         player_z: f32,
         resume: bool,
     ) -> bool {
+        e.sync_local_from_screen();
         // `g_GameManager.difficultyMask` is `1 << difficulty` and an instruction
         // is *skipped* when the bit for the current difficulty is set
         // (`skipInstrOnDifficulty & difficultyMask != 0`).
@@ -4687,11 +4856,11 @@ impl CombatWorld {
                 }
                 41 => {
                     // ECL_SUB_CALL. `ECL_SET_NO_STACK_RET` (130) turns this into
-                    // a tail call: no return frame is pushed.
+                    // a tail call: no return frame is pushed. C++ (`enemyscript.cpp:1112-1125`)
+                    // always enters `target_sub` even when `stackDepth == 15` (it merely
+                    // stops incrementing `stackDepth`, overwriting `savedCtx[15]`).
                     let target_sub = resolve_i(e, 0, rng).max(0) as usize;
-                    let can_call =
-                        target_sub < ecl.subs.len() && (e.no_stack_ret || e.call_stack.len() < 15);
-                    if can_call {
+                    if target_sub < ecl.subs.len() {
                         if !e.no_stack_ret {
                             Self::push_ecl_frame(e, sub_id, e.pc + 1, e.ecl_time);
                         }
@@ -4722,8 +4891,9 @@ impl CombatWorld {
                 }
                 46 => {
                     // ECL_SET_POS (+ `ClampPos()`)
-                    e.x = PLAYFIELD_X + resolve_f(e, 0, rng);
-                    e.y = PLAYFIELD_Y + resolve_f(e, 1, rng);
+                    let lx = resolve_f(e, 0, rng);
+                    let ly = resolve_f(e, 1, rng);
+                    e.set_local_xy(lx, ly);
                     e.z = resolve_f(e, 2, rng);
                     Self::clamp_pos(e);
                 }
@@ -4761,7 +4931,8 @@ impl CombatWorld {
                 }
                 53 => {
                     // ECL_MOVE_AT_PLAYER → `ENEMY_MOVE_POLAR`
-                    e.angle = (player_y - e.y).atan2(player_x - e.x) + resolve_f(e, 0, rng);
+                    e.sync_local_from_screen();
+                    e.angle = (player_y - e.local_y).atan2(player_x - e.local_x) + resolve_f(e, 0, rng);
                     e.speed = resolve_f(e, 1, rng);
                     e.vx = e.angle.cos() * e.speed;
                     e.vy = e.angle.sin() * e.speed;
@@ -4787,8 +4958,9 @@ impl CombatWorld {
                     } else {
                         let dx = angle.cos() * speed * dur as f32;
                         let dy = angle.sin() * speed * dur as f32;
+                        e.sync_local_from_screen();
                         e.move_interp = [if e.mirror { -dx } else { dx }, dy, 0.0];
-                        e.move_interp_start_pos = [e.x, e.y, e.z];
+                        e.set_local_interp_start(e.local_x, e.local_y, e.z);
                         e.move_interp_timer = dur;
                         e.move_interp_start_time = dur;
                         e.interp_easing = easing.rem_euclid(8) as u8;
@@ -4800,12 +4972,13 @@ impl CombatWorld {
                     // (args 2,3,4) over args[0] frames with args[1] easing.
                     let dur = resolve_i(e, 0, rng).max(1);
                     let easing = resolve_i(e, 1, rng);
-                    let tx = PLAYFIELD_X + resolve_f(e, 2, rng);
-                    let ty = PLAYFIELD_Y + resolve_f(e, 3, rng);
+                    let ltx = resolve_f(e, 2, rng);
+                    let lty = resolve_f(e, 3, rng);
                     let tz = resolve_f(e, 4, rng);
-                    let dx = tx - e.x;
-                    e.move_interp = [if e.mirror { -dx } else { dx }, ty - e.y, tz - e.z];
-                    e.move_interp_start_pos = [e.x, e.y, e.z];
+                    e.sync_local_from_screen();
+                    let dx = ltx - e.local_x;
+                    e.move_interp = [if e.mirror { -dx } else { dx }, lty - e.local_y, tz - e.z];
+                    e.set_local_interp_start(e.local_x, e.local_y, e.z);
                     e.move_interp_timer = dur;
                     e.move_interp_start_time = dur;
                     e.interp_easing = easing.rem_euclid(8) as u8;
@@ -4856,31 +5029,32 @@ impl CombatWorld {
                     // ECL_GET_EXIT_ANGLE: a random "fly away" angle that points
                     // out of the field, bounced off the movement bounds.
                     use std::f32::consts::PI;
-                    let mut exit_angle = if player_x < e.x {
+                    e.sync_local_from_screen();
+                    let mut exit_angle = if player_x < e.local_x {
                         crate::core::zun_math::reduce_angle(
                             rng.get_random_f32() * (PI / 2.0) + 3.0 * PI / 4.0,
                         )
                     } else {
                         rng.get_random_f32() * (PI / 2.0) - PI / 4.0
                     };
-                    if e.x < e.lower_move_limit[0] + 96.0 {
+                    if e.local_x < e.local_lower_move_limit[0] + 96.0 {
                         if exit_angle > PI / 2.0 {
                             exit_angle = PI - exit_angle;
                         } else if exit_angle < -PI / 2.0 {
                             exit_angle = -PI - exit_angle;
                         }
                     }
-                    if e.upper_move_limit[0] - 96.0 < e.x {
+                    if e.local_upper_move_limit[0] - 96.0 < e.local_x {
                         if (0.0..PI / 2.0).contains(&exit_angle) {
                             exit_angle = PI - e.angle;
                         } else if exit_angle > -PI / 2.0 && exit_angle <= 0.0 {
                             exit_angle = -PI - exit_angle;
                         }
                     }
-                    if e.lower_move_limit[1] + 48.0 > e.y && exit_angle < 0.0 {
+                    if e.local_lower_move_limit[1] + 48.0 > e.local_y && exit_angle < 0.0 {
                         exit_angle = -exit_angle;
                     }
-                    if e.upper_move_limit[1] - 48.0 < e.y && exit_angle > 0.0 {
+                    if e.local_upper_move_limit[1] - 48.0 < e.local_y && exit_angle > 0.0 {
                         exit_angle = -exit_angle;
                     }
                     let var = float_var_id(0);
@@ -4890,11 +5064,10 @@ impl CombatWorld {
                     // ECL_MOVE_ORBIT → `ENEMY_MOVE_ORBIT`
                     e.move_interp_timer = resolve_i(e, 0, rng).max(0);
                     e.move_interp_start_time = e.move_interp_timer;
-                    e.move_interp_start_pos = [
-                        PLAYFIELD_X + resolve_f(e, 1, rng),
-                        PLAYFIELD_Y + resolve_f(e, 2, rng),
-                        resolve_f(e, 3, rng),
-                    ];
+                    let lx = resolve_f(e, 1, rng);
+                    let ly = resolve_f(e, 2, rng);
+                    let lz = resolve_f(e, 3, rng);
+                    e.set_local_interp_start(lx, ly, lz);
                     e.orbit_angle = resolve_f(e, 4, rng);
                     e.orbit_angle_vel = resolve_f(e, 5, rng);
                     e.orbit_radius = resolve_f(e, 6, rng);
@@ -4925,14 +5098,9 @@ impl CombatWorld {
                 }
                 62 => {
                     // ECL_SET_MOVEMENT_BOUNDS (playfield-local → screen space)
-                    e.lower_move_limit = [
-                        PLAYFIELD_X + resolve_f(e, 0, rng),
-                        PLAYFIELD_Y + resolve_f(e, 1, rng),
-                    ];
-                    e.upper_move_limit = [
-                        PLAYFIELD_X + resolve_f(e, 2, rng),
-                        PLAYFIELD_Y + resolve_f(e, 3, rng),
-                    ];
+                    let low = [resolve_f(e, 0, rng), resolve_f(e, 1, rng)];
+                    let high = [resolve_f(e, 2, rng), resolve_f(e, 3, rng)];
+                    e.set_local_move_limits(low, high);
                     e.has_move_bounds = true;
                 }
                 63 => {
@@ -5235,8 +5403,8 @@ impl CombatWorld {
                     out.clear_bullets = Some(true);
                     // `BeginSpellcard` spawns the spell ring (special effect 25)
                     // whose scale interpolates over the timer threshold.
-                    let pos = [e.x - PLAYFIELD_X, e.y - PLAYFIELD_Y, e.z];
-                    let ctx = Self::effect_ctx(player_x, player_y, state);
+                    let pos = [e.local_x, e.local_y, e.z];
+                    let ctx = Self::effect_ctx_local(player_x, player_y, state);
                     let threshold = e.timer_cb_threshold;
                     if let Ok(mut fx) = crate::effect::global_effects().lock()
                         && let Some(slot) =
@@ -5302,9 +5470,9 @@ impl CombatWorld {
                         let cy = resolve_f(e, 2, rng);
                         let cz = resolve_f(e, 3, rng);
                         let (sx, sy, sz) = if ins.id == 92 {
-                            (PLAYFIELD_X + cx, PLAYFIELD_Y + cy, cz)
+                            (cx, cy, cz)
                         } else {
-                            (e.x + cx, e.y + cy, e.z + cz)
+                            (e.local_x + cx, e.local_y + cy, e.z + cz)
                         };
                         let life = resolve_i(e, 4, rng);
                         let drop = (resolve_i(e, 5, rng) as i8) as i32;
@@ -5467,13 +5635,11 @@ impl CombatWorld {
                 }
                 109 => {
                     // ECL_SET_RUN_INTERRUPT: run the stored interrupt now and
-                    // return to the next instruction.
+                    // return to the next instruction. C++ (`enemyscript.cpp:1600-1614`)
+                    // always enters the interrupt sub even when `stackDepth == 15`.
                     let slot = resolve_i(e, 0, rng).clamp(0, 31) as usize;
                     let target = e.interrupts[slot];
-                    let can_call = target >= 0
-                        && (target as usize) < ecl.subs.len()
-                        && (e.no_stack_ret || e.call_stack.len() < 15);
-                    if can_call {
+                    if target >= 0 && (target as usize) < ecl.subs.len() {
                         if !e.no_stack_ret {
                             Self::push_ecl_frame(e, sub_id, e.pc + 1, e.ecl_time);
                         }
@@ -5524,8 +5690,8 @@ impl CombatWorld {
                     let color = crate::bullet::default_bullet_color(
                         resolve_i(e, 0, rng).rem_euclid(28) as usize,
                     );
-                    let ctx = Self::effect_ctx(player_x, player_y, state);
-                    let pos = [e.x - PLAYFIELD_X, e.y - PLAYFIELD_Y, e.z];
+                    let ctx = Self::effect_ctx_local(player_x, player_y, state);
+                    let pos = [e.local_x, e.local_y, e.z];
                     let mut spawned = None;
                     if let Ok(mut fx) = crate::effect::global_effects().lock() {
                         spawned = fx.spawn_effect(13, pos, 1, color, rng, &ctx, mgr);
@@ -5548,8 +5714,8 @@ impl CombatWorld {
                     let id = resolve_i(e, 0, rng);
                     let count = resolve_i(e, 1, rng);
                     let color = resolve_i(e, 2, rng) as u32;
-                    let ctx = Self::effect_ctx(player_x, player_y, state);
-                    let pos = [e.x - PLAYFIELD_X, e.y - PLAYFIELD_Y, e.z];
+                    let ctx = Self::effect_ctx_local(player_x, player_y, state);
+                    let pos = [e.local_x, e.local_y, e.z];
                     if let Ok(mut fx) = crate::effect::global_effects().lock() {
                         fx.spawn_effect(id, pos, count, color, rng, &ctx, mgr);
                     }
@@ -5565,8 +5731,8 @@ impl CombatWorld {
                         resolve_f(e, 4, rng),
                         resolve_f(e, 5, rng),
                     ];
-                    let ctx = Self::effect_ctx(player_x, player_y, state);
-                    let pos = [e.x - PLAYFIELD_X, e.y - PLAYFIELD_Y, e.z];
+                    let ctx = Self::effect_ctx_local(player_x, player_y, state);
+                    let pos = [e.local_x, e.local_y, e.z];
                     if let Ok(mut fx) = crate::effect::global_effects().lock() {
                         fx.spawn_effect_with_velocity(id, pos, custom, count, color, rng, &ctx, mgr);
                     }
@@ -5801,8 +5967,8 @@ impl CombatWorld {
                     // ECL_RAND_EXIT_ANGLE: a random "fly away" angle biased away
                     // from the player near the horizontal edges of the field.
                     use std::f32::consts::PI;
-                    let px = player_x - PLAYFIELD_X;
-                    let ex = e.x - PLAYFIELD_X;
+                    let px = player_x;
+                    let ex = e.local_x;
                     let angle = if (px < ex && ex > 96.0) || ex > 288.0 {
                         crate::core::zun_math::reduce_angle(
                             rng.get_random_f32() * (PI / 2.0) + 3.0 * PI / 4.0,
@@ -5854,14 +6020,15 @@ impl CombatWorld {
                 }
             }
             MoveMode::Orbit => {
+                e.sync_local_from_screen();
                 e.orbit_angle = crate::core::zun_math::reduce_angle(
                     e.orbit_angle + framerate_mul * e.orbit_angle_vel,
                 );
                 e.orbit_radius += framerate_mul * e.orbit_radial_vel;
-                let tx = e.move_interp_start_pos[0] + e.orbit_angle.cos() * e.orbit_radius;
-                let ty = e.move_interp_start_pos[1] + e.orbit_angle.sin() * e.orbit_radius;
-                e.vx = tx - e.x;
-                e.vy = ty - e.y;
+                let tx = e.local_move_interp_start_pos[0] + e.orbit_angle.cos() * e.orbit_radius;
+                let ty = e.local_move_interp_start_pos[1] + e.orbit_angle.sin() * e.orbit_radius;
+                e.vx = tx - e.local_x;
+                e.vy = ty - e.local_y;
                 e.angle = e.vy.atan2(e.vx);
                 if e.move_interp_start_time > 0 {
                     crate::timer::sub_timer_one(
@@ -5875,6 +6042,7 @@ impl CombatWorld {
                 }
             }
             MoveMode::Interp => {
+                e.sync_local_from_screen();
                 crate::timer::sub_timer_one(
                     &mut e.move_interp_timer,
                     &mut e.move_interp_timer_sub,
@@ -5888,11 +6056,11 @@ impl CombatWorld {
                 };
                 t = t.max(0.0);
                 let t = Self::anm_ease(e.interp_easing, t);
-                let tx = e.move_interp_start_pos[0] + e.move_interp[0] * t;
-                let ty = e.move_interp_start_pos[1] + e.move_interp[1] * t;
-                let tz = e.move_interp_start_pos[2] + e.move_interp[2] * t;
-                e.vx = tx - e.x;
-                e.vy = ty - e.y;
+                let tx = e.local_move_interp_start_pos[0] + e.move_interp[0] * t;
+                let ty = e.local_move_interp_start_pos[1] + e.move_interp[1] * t;
+                let tz = e.local_move_interp_start_pos[2] + e.move_interp[2] * t;
+                e.vx = tx - e.local_x;
+                e.vy = ty - e.local_y;
                 e.vz = tz - e.z;
                 if e.mirror {
                     e.vx = -e.vx;
@@ -5900,9 +6068,10 @@ impl CombatWorld {
                 e.angle = e.vy.atan2(e.vx);
                 if e.move_interp_timer <= 0 {
                     e.move_mode = MoveMode::Axis;
-                    e.x = e.move_interp_start_pos[0] + e.move_interp[0];
-                    e.y = e.move_interp_start_pos[1] + e.move_interp[1];
-                    e.z = e.move_interp_start_pos[2] + e.move_interp[2];
+                    let end_x = e.local_move_interp_start_pos[0] + e.move_interp[0];
+                    let end_y = e.local_move_interp_start_pos[1] + e.move_interp[1];
+                    e.set_local_xy(end_x, end_y);
+                    e.z = e.local_move_interp_start_pos[2] + e.move_interp[2];
                     e.vx = 0.0;
                     e.vy = 0.0;
                     e.vz = 0.0;
@@ -6050,12 +6219,13 @@ impl CombatWorld {
             slots
         };
 
+        let [plx, ply] = player.local_xy();
         self.step_ecl_timeline_from(
             msg_wait,
             state,
             mgr,
-            player.x,
-            player.y,
+            plx,
+            ply,
             player.z,
             &mut out,
             &mut boss_views,
@@ -6073,7 +6243,6 @@ impl CombatWorld {
         }
 
         let stage_factor = if state.stage >= 5 { 10 } else { state.stage * 2 };
-        let mut border_activation_requested = false;
         let mut boss_removed = false;
 
         // Single-pass `EnemyManager::OnUpdate` loop (`enemy.cpp:637-1055`):
@@ -6119,14 +6288,15 @@ impl CombatWorld {
                         self.bullets.iter().filter(|b| b.active).count() + out.new_bullets.len(),
                     );
                     out.bullet_pool_blocked = self.prev_bullet_count >= MAX_BULLETS;
+                    let [plx, ply] = player.local_xy();
                     let paused = if let Some(ecl_ref) = self.ecl.as_ref() {
                         let p = Self::run_enemy_ecl_from(
                             &mut enemies[enemy_idx],
                             ecl_ref,
                             self.enm_anm.as_str(),
                             mgr,
-                            player.x,
-                            player.y,
+                            plx,
+                            ply,
                             state,
                             &mut self.rng,
                             &mut out,
@@ -6149,8 +6319,8 @@ impl CombatWorld {
                                     &mut self.rng,
                                     &self.ecl_globals,
                                     state,
-                                    player.x,
-                                    player.y,
+                                    plx,
+                                    ply,
                                     player.z,
                                     &mut out,
                                     &mut boss_views,
@@ -6193,6 +6363,10 @@ impl CombatWorld {
                     if !out.new_items.is_empty() {
                         self.insert_items(std::mem::take(&mut out.new_items));
                     }
+                    if out.border_activate {
+                        out.border_activate = false;
+                        player.try_activate_border_with_rng(state, msg_wait, mgr, &mut self.rng);
+                    }
                     if !out.ex_requests.is_empty() {
                         let requests = std::mem::take(&mut out.ex_requests);
                         self.enemies = std::mem::take(&mut enemies);
@@ -6216,6 +6390,7 @@ impl CombatWorld {
                         }
                         enemies = std::mem::take(&mut self.enemies);
                         if !ex_spawns.is_empty() {
+                            let [plx, ply] = player.local_xy();
                             for child in ex_spawns {
                                 Self::spawn_enemy_now(
                                     &mut enemies,
@@ -6225,8 +6400,8 @@ impl CombatWorld {
                                     &mut self.rng,
                                     &self.ecl_globals,
                                     state,
-                                    player.x,
-                                    player.y,
+                                    plx,
+                                    ply,
                                     player.z,
                                     &mut out,
                                     &mut boss_views,
@@ -6327,18 +6502,20 @@ impl CombatWorld {
                     // this frame's velocity, then update `prevPos` and add
                     // velocity scaled by `effectiveFramerateMultiplier`.
                     e.delta_pos = [
-                        e.x - e.prev_pos[0],
-                        e.y - e.prev_pos[1],
-                        e.z - e.prev_pos[2],
+                        e.local_x - e.local_prev_pos[0],
+                        e.local_y - e.local_prev_pos[1],
+                        e.z - e.local_prev_pos[2],
                     ];
+                    e.local_prev_pos = [e.local_x, e.local_y, e.z];
                     e.prev_pos = [e.x, e.y, e.z];
                     let move_mul = self.effective_framerate_multiplier;
-                    if e.mirror {
-                        e.x -= e.vx * move_mul;
+                    let next_lx = if e.mirror {
+                        e.local_x - e.vx * move_mul
                     } else {
-                        e.x += e.vx * move_mul;
-                    }
-                    e.y += e.vy * move_mul;
+                        e.local_x + e.vx * move_mul
+                    };
+                    let next_ly = e.local_y + e.vy * move_mul;
+                    e.set_local_xy(next_lx, next_ly);
                     e.z += e.vz * move_mul;
                     Self::clamp_pos(e);
                     // `enemy.cpp:662-665`: the spellcard ring follows the
@@ -6362,7 +6539,7 @@ impl CombatWorld {
                         e.enemy_history[j] = e.enemy_history[j - 1];
                     }
                     e.enemy_history[0] = EnemyHistory {
-                        pos: [e.x - PLAYFIELD_X, e.y - PLAYFIELD_Y, e.z],
+                        pos: [e.local_x, e.local_y, e.z],
                         velocity: [e.vx, e.vy, e.vz],
                         angle: e.angle,
                     };
@@ -6434,8 +6611,8 @@ impl CombatWorld {
                     }
                 };
                 let head_in = crate::gamemanager::is_in_bounds(
-                    e.x - PLAYFIELD_X,
-                    e.y - PLAYFIELD_Y,
+                    e.local_x,
+                    e.local_y,
                     sw,
                     sh,
                 );
@@ -6527,7 +6704,7 @@ impl CombatWorld {
                             e.shootable,
                             e.is_boss,
                             e.timer,
-                            [e.x, e.y],
+                            [e.local_x, e.local_y],
                             base_box,
                         );
                         if loss > 0 {
@@ -6558,7 +6735,7 @@ impl CombatWorld {
                                     e.shootable,
                                     e.is_boss,
                                     e.timer,
-                                    [p[0] + PLAYFIELD_X, p[1] + PLAYFIELD_Y],
+                                    [p[0], p[1]],
                                     box_now,
                                 );
                                 if loss > 0 {
@@ -6574,8 +6751,8 @@ impl CombatWorld {
                         let bomb_in_use = player.is_bomb_in_use();
                         let shot_ctx = Self::effect_ctx(player.x, player.y, state);
                         let mut collision_out = 0i32;
-                        let mut raw_damage = player.calc_damage_to_enemy(
-                            [e.x, e.y],
+                        let mut raw_damage = player.calc_damage_to_enemy_local(
+                            [e.local_x, e.local_y],
                             [e.hitbox[0], e.hitbox[1]],
                             bomb_in_use,
                             &mut self.rng,
@@ -6584,8 +6761,8 @@ impl CombatWorld {
                             &mut collision_out,
                         );
                         if e.graze_box[0] > 0.0 {
-                            let graze_damage = player.calc_damage_to_enemy(
-                                [e.x, e.y],
+                            let graze_damage = player.calc_damage_to_enemy_local(
+                                [e.local_x, e.local_y],
                                 [e.graze_box[0], e.graze_box[1]],
                                 bomb_in_use,
                                 &mut self.rng,
@@ -6625,7 +6802,16 @@ impl CombatWorld {
                                     }
                                 }
                                 if cherry_gain != 0 && state.add_cherry_plus(cherry_gain) {
-                                    border_activation_requested = true;
+                                    // `enemy.cpp:784` -> `GameManager::AddBonusPoints` ->
+                                    // `StartBombState` activates Border immediately so later
+                                    // enemies in the same `EnemyManager::OnUpdate` pass (e.g.
+                                    // Ran's `sub=114` grazeable Chen trail) see `BorderState::Active`.
+                                    player.try_activate_border_with_rng(
+                                        state,
+                                        msg_wait,
+                                        mgr,
+                                        &mut self.rng,
+                                    );
                                 }
                             }
                             if damage >= 70 {
@@ -6675,15 +6861,17 @@ impl CombatWorld {
                             crate::gamemanager::ShotType::SakuyaA
                                 | crate::gamemanager::ShotType::SakuyaB
                         );
+                        let [plx, ply] = player.local_xy();
                         if e.is_boss {
-                            let diff_x = player.position_of_last_enemy_hit[0] - player.x;
-                            let enemy_diff_x = e.x - player.x;
+                            let diff_x = player.local_pos_of_last_enemy_hit[0] - plx;
+                            let enemy_diff_x = e.local_x - plx;
                             if !player.targeting_enemy || diff_x.abs() > enemy_diff_x.abs() {
                                 player.position_of_last_enemy_hit = [e.x, e.y];
+                                player.local_pos_of_last_enemy_hit = [e.local_x, e.local_y];
                             }
                             if sakuya {
-                                let diff_x = player.sakuya_target_position[0] - player.x;
-                                let angle = (e.y - player.y).atan2(e.x - player.x);
+                                let diff_x = player.local_sakuya_target_position[0] - plx;
+                                let angle = (e.local_y - ply).atan2(e.local_x - plx);
                                 if (-std::f32::consts::TAU / 3.0
                                     ..=-std::f32::consts::PI / 3.0)
                                     .contains(&angle)
@@ -6691,6 +6879,7 @@ impl CombatWorld {
                                         || diff_x.abs() > enemy_diff_x.abs())
                                 {
                                     player.sakuya_target_position = [e.x, e.y];
+                                    player.local_sakuya_target_position = [e.local_x, e.local_y];
                                     player.targeting_enemy = true;
                                 }
                             } else {
@@ -6698,16 +6887,18 @@ impl CombatWorld {
                             }
                         }
                         if !player.targeting_enemy {
-                            if player.position_of_last_enemy_hit[1] < e.y {
+                            if player.local_pos_of_last_enemy_hit[1] < e.local_y {
                                 player.position_of_last_enemy_hit = [e.x, e.y];
+                                player.local_pos_of_last_enemy_hit = [e.local_x, e.local_y];
                             }
-                            if sakuya && player.sakuya_target_position[1] < -900.0 {
-                                let angle = (e.y - player.y).atan2(e.x - player.x);
+                            if sakuya && player.local_sakuya_target_position[1] < -900.0 {
+                                let angle = (e.local_y - ply).atan2(e.local_x - plx);
                                 if (-std::f32::consts::TAU / 3.0
                                     ..=-std::f32::consts::PI / 3.0)
                                     .contains(&angle)
                                 {
                                     player.sakuya_target_position = [e.x, e.y];
+                                    player.local_sakuya_target_position = [e.local_x, e.local_y];
                                 }
                             }
                         }
@@ -6973,10 +7164,14 @@ impl CombatWorld {
         }
 
         if let Some(begin) = out.spellcard_begin.take() {
-            if std::env::var_os("TH07_TRACE_SPELLS").is_some() && state.stage == 2 {
+            if std::env::var("TH07_TRACE_SPELLS")
+                .ok()
+                .and_then(|v| v.parse::<i32>().ok())
+                .is_some_and(|s| s == 0 || s == state.stage)
+            {
                 eprintln!(
-                    "  [spell-begin] sf={} idx={} name={:?}",
-                    state.stage_frame, begin.0, begin.2
+                    "  [spell-begin S{}] sf={} idx={} name={:?}",
+                    state.stage, state.stage_frame, begin.0, begin.2
                 );
             }
             self.pending_spellcard_begin = Some(begin);
@@ -7100,9 +7295,6 @@ impl CombatWorld {
         if boss_removed {
             self.boss_spawned = false;
         }
-        if border_activation_requested {
-            player.try_activate_border_with_rng(state, msg_wait, mgr, &mut self.rng);
-        }
 
         self.apply_player_events(player, state, mgr);
 
@@ -7141,7 +7333,7 @@ impl CombatWorld {
         let poc_y = PLAYFIELD_Y + poc_local_y;
         let collect_speed = header.map_or(8.0, |h| h.item_collect_speed);
         let item_collect_radius = header.map_or(20.0, |h| h.item_collect_radius);
-        let player_local_y = player.y - PLAYFIELD_Y;
+        let player_local_y = player.local_xy()[1];
         let is_extra_or_phantasm = matches!(
             state.difficulty,
             crate::gamemanager::Difficulty::Extra | crate::gamemanager::Difficulty::Phantasm
@@ -7173,11 +7365,31 @@ impl CombatWorld {
             let mut check_collision = false;
             let mut move_random_finished = false;
 
+            if (item.x - (PLAYFIELD_X + item.local_x)).abs() > 1e-3 {
+                item.local_x = item.x - PLAYFIELD_X;
+            }
+            if (item.y - (PLAYFIELD_Y + item.local_y)).abs() > 1e-3 {
+                item.local_y = item.y - PLAYFIELD_Y;
+            }
             if item.state == ItemState::MoveRandom {
+                if (item.target_x - (PLAYFIELD_X + item.local_target_x)).abs() > 1e-3 {
+                    item.local_target_x = item.target_x - PLAYFIELD_X;
+                }
+                if (item.target_y - (PLAYFIELD_Y + item.local_target_y)).abs() > 1e-3 {
+                    item.local_target_y = item.target_y - PLAYFIELD_Y;
+                }
+                if (item.vx - (PLAYFIELD_X + item.local_start_x)).abs() > 1e-3 {
+                    item.local_start_x = item.vx - PLAYFIELD_X;
+                }
+                if (item.vy - (PLAYFIELD_Y + item.local_start_y)).abs() > 1e-3 {
+                    item.local_start_y = item.vy - PLAYFIELD_Y;
+                }
                 if item.timer < 60 {
                     let t = (item.timer as f32 + item.timer_sub) / 60.0;
-                    item.x = item.target_x * t + item.vx * (1.0 - t);
-                    item.y = item.target_y * t + item.vy * (1.0 - t);
+                    item.local_x = item.local_target_x * t + item.local_start_x * (1.0 - t);
+                    item.local_y = item.local_target_y * t + item.local_start_y * (1.0 - t);
+                    item.x = PLAYFIELD_X + item.local_x;
+                    item.y = PLAYFIELD_Y + item.local_y;
                     check_collision = true;
                 } else if item.timer == 60 {
                     item.vx = 0.0;
@@ -7200,7 +7412,7 @@ impl CombatWorld {
                         (state.power >= 128 || is_extra_or_phantasm) && player_local_y < poc_local_y;
                     if item.state == ItemState::AutoCollect || at_poc || border_active {
                         if !player_spawning {
-                            let angle = player.angle_from([item.x, item.y]);
+                            let angle = player.angle_from_local([item.local_x, item.local_y]);
                             item.vx = angle.cos() * collect_speed;
                             item.vy = angle.sin() * collect_speed;
                             item.state = ItemState::AutoCollect;
@@ -7218,9 +7430,11 @@ impl CombatWorld {
                         }
                     }
                 }
-                item.x += item.vx * item_framerate_mul;
-                item.y += item.vy * item_framerate_mul;
-                if item.y >= PLAYFIELD_Y + PLAYFIELD_H + 16.0 {
+                item.local_x += item.vx * item_framerate_mul;
+                item.local_y += item.vy * item_framerate_mul;
+                item.x = PLAYFIELD_X + item.local_x;
+                item.y = PLAYFIELD_Y + item.local_y;
+                if item.local_y >= PLAYFIELD_H + 16.0 {
                     state.sub_sub_rank(3);
                     pool[idx].active = false;
                     idx += 1;
@@ -7236,8 +7450,8 @@ impl CombatWorld {
             // `Player::CalcItemBoxCollision`: only alive/invulnerable/border
             // states collect; the grab box is ±12 px and the item box is
             // ±itemCollectRadius / 2.
-            let collided = player.calc_item_box_collision(
-                [item.x, item.y],
+            let collided = player.calc_item_box_collision_local(
+                [item.local_x, item.local_y],
                 [item_collect_radius, item_collect_radius],
             ) == 1;
             if std::env::var_os("TH07_TRACE_ITEMS").is_some()
@@ -7585,6 +7799,12 @@ impl CombatWorld {
                 // through to the normal update on the completion frame, as in
                 // `BulletManager::OnUpdate`.
                 let mut spawn_done = true;
+                if (b.x - (PLAYFIELD_X + b.local_x)).abs() > 1e-3 {
+                    b.local_x = b.x - PLAYFIELD_X;
+                }
+                if (b.y - (PLAYFIELD_Y + b.local_y)).abs() > 1e-3 {
+                    b.local_y = b.y - PLAYFIELD_Y;
+                }
                 match b.spawn_state {
                     BulletSpawnState::SpawningFast
                     | BulletSpawnState::SpawningNormal
@@ -7600,8 +7820,10 @@ impl CombatWorld {
                             &mut b.timer2_sub,
                             bullet_framerate_mul,
                         );
-                        b.x += b.vx / divisor;
-                        b.y += b.vy / divisor;
+                        b.local_x += b.vx / divisor;
+                        b.local_y += b.vy / divisor;
+                        b.x = PLAYFIELD_X + b.local_x;
+                        b.y = PLAYFIELD_Y + b.local_y;
                         crate::timer::tick_timer(
                             &mut b.spawn_timer,
                             &mut b.spawn_timer_sub,
@@ -7635,8 +7857,10 @@ impl CombatWorld {
                         }
                     }
                     BulletSpawnState::Despawn => {
-                        b.x += b.vx / 2.0;
-                        b.y += b.vy / 2.0;
+                        b.local_x += b.vx / 2.0;
+                        b.local_y += b.vy / 2.0;
+                        b.x = PLAYFIELD_X + b.local_x;
+                        b.y = PLAYFIELD_Y + b.local_y;
                         crate::timer::tick_timer(
                             &mut b.spawn_timer,
                             &mut b.spawn_timer_sub,
@@ -7685,18 +7909,21 @@ impl CombatWorld {
                 // Per-bullet commands (`ECL_INIT_BULLET_CMD`): activate the next
                 // pending command, then run whichever handlers are active.
                 run_bullet_commands(b, bullet_framerate_mul);
-                update_bullet_commands(
+                let [plx, ply] = player.local_xy();
+                update_bullet_commands_local(
                     b,
-                    player.x,
-                    player.y,
+                    plx,
+                    ply,
                     bullet_framerate_mul,
                     mgr,
                 );
                 if b.spawn_delay != 0 {
                     b.spawn_delay -= 1;
                 }
-                b.x += b.vx;
-                b.y += b.vy;
+                b.local_x += b.vx;
+                b.local_y += b.vy;
+                b.x = PLAYFIELD_X + b.local_x;
+                b.y = PLAYFIELD_Y + b.local_y;
                 // C++ (`BulletManager.cpp:996-1025`) only gates the bounds
                 // check on `spawnDelay`; graze/killbox still run while the
                 // delay is active.
@@ -7712,8 +7939,8 @@ impl CombatWorld {
                         .map_or((16.0, bullet_type_layout(b.bullet_type).2), |sp| {
                             (sp.width, sp.height)
                         });
-                    let lx = b.x - PLAYFIELD_X;
-                    let ly = b.y - PLAYFIELD_Y;
+                    let lx = b.local_x;
+                    let ly = b.local_y;
                     let in_bounds = !(bw / 2.0 + lx < 0.0
                         || lx - bw / 2.0 > PLAYFIELD_W
                         || bh / 2.0 + ly < 0.0
@@ -7752,7 +7979,7 @@ impl CombatWorld {
                 let mut remove = false;
                 let mut spawn_item = false;
                 if !b.grazed && b.timer2 >= 16 {
-                    let res = player.check_graze([b.x, b.y], bullet_size);
+                    let res = player.check_graze_local([b.local_x, b.local_y], bullet_size);
                     if res == 1 {
                         b.grazed = true;
                         if std::env::var_os("TH07_TRACE_GRAZE").is_some() {
@@ -7770,11 +7997,11 @@ impl CombatWorld {
                     }
                 }
                 if run_killbox && !remove {
-                    let res = player.calc_killbox_collision_with_mgr(
+                    let res = player.calc_killbox_collision_local_with_mgr(
                         state,
                         rng,
                         mgr,
-                        [b.x, b.y],
+                        [b.local_x, b.local_y],
                         bullet_size,
                     );
                     if player.pending_spellcard_fail {
@@ -7816,7 +8043,7 @@ impl CombatWorld {
                         alloc_item_slot(
                             items,
                             item_cursor,
-                            Self::make_auto_item(kind, b.x, b.y),
+                            Self::make_auto_item_local(kind, b.local_x, b.local_y),
                         );
                     }
                     enter_bullet_despawn(b, mgr);
@@ -9369,6 +9596,8 @@ mod tests {
         world.bullets.push(EnemyBullet {
             x: PLAYFIELD_X + 120.0,
             y: PLAYFIELD_Y + 100.0,
+            local_x: 120.0,
+            local_y: 100.0,
             vx: 2.0,
             vy: 0.0,
             angle: 0.0,
@@ -11973,6 +12202,8 @@ mod tests {
         EnemyBullet {
             x,
             y,
+            local_x: x - PLAYFIELD_X,
+            local_y: y - PLAYFIELD_Y,
             vx: angle.cos() * speed,
             vy: angle.sin() * speed,
             angle,
@@ -14422,5 +14653,72 @@ mod tests {
             CombatWorld::ecl_int_var(&e, 10058, &state, &mut rng, 0.0, 0.0, 0.0),
             -7
         );
+    }
+
+    #[test]
+    fn ecl_sub_call_and_interrupt_still_enter_when_call_stack_is_full() {
+        // `enemyscript.cpp:1112-1125, 1600-1614`: `SUB_CALL` (41) and
+        // `RUN_INTERRUPT` (109) still jump into the target subroutine when
+        // `stackDepth == 15` (capping `stackDepth` at 15 rather than skipping
+        // the call), as Stage 4 Lunasa's violin relies on after 8 `SUB 59`
+        // interrupts.
+        let sub0 = vec![ins(41, 0, 0, &[1])];
+        let mut set_v0 = ins(4, 0, 0, &[10000, 42]);
+        set_v0.param_mask = 1;
+        let sub1 = vec![
+            set_v0,
+            ins(108, 0, 12, &[2, 0]),
+            ins(109, 0, 24, &[0]),
+        ];
+        let mut set_v1 = ins(4, 0, 0, &[10001, 99]);
+        set_v1.param_mask = 1;
+        let sub2 = vec![set_v1, ins(0, 10, 12, &[])];
+        let ecl = EclFile {
+            sub_count: 3,
+            timeline_count: 0,
+            subs: vec![sub0, sub1, sub2],
+            timelines: vec![],
+        };
+        let mut e = enemy_running(0);
+        for _ in 0..15 {
+            e.call_stack.push(EclCallFrame {
+                sub_id: 0,
+                pc: 0,
+                time: 0,
+                time_sub: 0.0,
+                wait_timer: 0,
+                wait_timer_sub: 0.0,
+                args: EclArgsSnapshot::default(),
+                interps: [EclInterp::default(); 8],
+                persistent_ex: None,
+                laser_not_in_use: false,
+                is_periodic_sub: false,
+            });
+        }
+        assert_eq!(e.call_stack.len(), 15);
+        let mut state = GameState::default();
+        let mut rng = Rng::new(1);
+        let mut out = EclStepOutputs::default();
+        CombatWorld::run_enemy_ecl(
+            &mut e,
+            &ecl,
+            "stg4enm.anm",
+            None,
+            PLAYFIELD_X + 192.0,
+            PLAYFIELD_Y + 384.0,
+            &mut state,
+            &mut rng,
+            &mut out,
+            &[],
+            false,
+            1.0,
+            0.0,
+        );
+        assert_eq!(e.vars_i[0], 42, "SUB_CALL at depth 15 must still enter callee");
+        assert_eq!(
+            e.vars_i[1], 99,
+            "RUN_INTERRUPT at depth 15 must still enter interrupt sub"
+        );
+        assert_eq!(e.call_stack.len(), 15, "call stack depth remains capped at 15");
     }
 }

@@ -282,15 +282,16 @@ impl ActiveBombState {
 }
 
 fn player_local(player: &Player) -> [f32; 2] {
-    [player.x - PLAYFIELD_X, player.y - PLAYFIELD_Y]
+    player.local_xy()
 }
 
 fn effect_ctx(player: &Player, state: &GameState) -> EffectCtx {
     let (cam_pos, cam_look) = crate::stage::global_camera();
+    let [plx, ply] = player.local_xy();
     EffectCtx {
         cam_pos,
         cam_look,
-        player_pos: [player.x - PLAYFIELD_X, player.y - PLAYFIELD_Y, 0.0],
+        player_pos: [plx, ply, 0.0],
         cherry: state.cherry,
         cherry_max: state.cherry_max,
     }
@@ -349,14 +350,7 @@ fn set_cancel_circle(
     lifetime: i32,
     item_type: i32,
 ) -> usize {
-    player.spawn_cancel_region_circle(
-        PLAYFIELD_X + pos[0],
-        PLAYFIELD_Y + pos[1],
-        radius,
-        growth,
-        lifetime,
-        item_type,
-    )
+    player.spawn_cancel_region_circle_local(pos[0], pos[1], radius, growth, lifetime, item_type)
 }
 
 fn set_cancel_rect(
@@ -366,13 +360,7 @@ fn set_cancel_rect(
     size_y: f32,
     item_type: i32,
 ) -> usize {
-    player.spawn_cancel_region_rect(
-        PLAYFIELD_X + pos[0],
-        PLAYFIELD_Y + pos[1],
-        size_x,
-        size_y,
-        item_type,
-    )
+    player.spawn_cancel_region_rect_local(pos[0], pos[1], size_x, size_y, item_type)
 }
 
 fn set_damage_region(
@@ -384,6 +372,7 @@ fn set_damage_region(
     lifetime: i32,
 ) {
     if let Some(region) = player.bomb_damage_regions.get_mut(idx) {
+        region.local_pos = pos;
         region.pos = [PLAYFIELD_X + pos[0], PLAYFIELD_Y + pos[1]];
         region.size = [size_x, size_y];
         region.lifetime = lifetime;
@@ -786,6 +775,7 @@ fn bomb_reimu_b_calc(
                 let pos = [proj.pos[0] + vx, proj.pos[1] + vy];
                 let region = regions[i];
                 if let Some(cancel) = player.bomb_cancel_regions.get_mut(region) {
+                    cancel.local_pos = pos;
                     cancel.pos = [PLAYFIELD_X + pos[0], PLAYFIELD_Y + pos[1]];
                 }
                 let sx = player
@@ -1358,6 +1348,7 @@ fn bomb_sakuya_b_focus_calc(
         let px = PLAYFIELD_X + 192.0;
         let py = PLAYFIELD_Y + 224.0;
         if let Some(region) = player.bomb_cancel_regions.get_mut(0) {
+            region.local_pos = [192.0, 224.0];
             region.pos = [px, py];
             region.size = [448.0, 512.0];
         }

@@ -224,6 +224,9 @@ pub const fn bullet_despawn_duration(bullet_type: i32) -> i32 {
 pub struct EnemyBullet {
     pub x: f32,
     pub y: f32,
+    /// Playfield-local coordinates matching C++ `Bullet::pos` (`0..384`, `0..448`).
+    pub(crate) local_x: f32,
+    pub(crate) local_y: f32,
     pub vx: f32,
     pub vy: f32,
     pub angle: f32,
@@ -591,10 +594,27 @@ pub(crate) fn run_bullet_commands(b: &mut EnemyBullet, framerate_mul: f32) {
 
     /// Per-frame command handlers from `BulletManager.cpp` (`725-910`),
     /// including the `effectiveFramerateMultiplier` scaling and loop sounds.
+#[cfg(test)]
 pub(crate) fn update_bullet_commands(
         b: &mut EnemyBullet,
         player_x: f32,
         player_y: f32,
+        framerate_mul: f32,
+        mgr: Option<&AnmManager>,
+    ) {
+        update_bullet_commands_local(
+            b,
+            player_x - PLAYFIELD_X,
+            player_y - PLAYFIELD_Y,
+            framerate_mul,
+            mgr,
+        );
+    }
+
+pub(crate) fn update_bullet_commands_local(
+        b: &mut EnemyBullet,
+        player_lx: f32,
+        player_ly: f32,
         framerate_mul: f32,
         mgr: Option<&AnmManager>,
     ) {
@@ -672,8 +692,8 @@ pub(crate) fn update_bullet_commands(
                     0 => b.angle + b.cmd_states[3].angle,
                     1 => b.cmd_states[3].angle,
                     _ => {
-                        let dx = player_x - b.x;
-                        let dy = player_y - b.y;
+                        let dx = player_lx - b.local_x;
+                        let dy = player_ly - b.local_y;
                         let aim = if dx == 0.0 && dy == 0.0 {
                             std::f32::consts::FRAC_PI_2
                         } else {
@@ -718,8 +738,14 @@ pub(crate) fn update_bullet_bounce(
             .map_or((16.0, bullet_type_layout(b.bullet_type).2), |sp| {
                 (sp.width, sp.height)
             });
-        let x = b.x - PLAYFIELD_X;
-        let y = b.y - PLAYFIELD_Y;
+        if (b.x - (PLAYFIELD_X + b.local_x)).abs() > 1e-3 {
+            b.local_x = b.x - PLAYFIELD_X;
+        }
+        if (b.y - (PLAYFIELD_Y + b.local_y)).abs() > 1e-3 {
+            b.local_y = b.y - PLAYFIELD_Y;
+        }
+        let x = b.local_x;
+        let y = b.local_y;
         let in_bounds = bw / 2.0 + x >= 0.0
             && x - bw / 2.0 <= PLAYFIELD_W
             && bh / 2.0 + y >= 0.0
@@ -968,7 +994,36 @@ pub(crate) fn enter_bullet_despawn(b: &mut EnemyBullet, mgr: Option<&AnmManager>
         dest: &mut Vec<EnemyBullet>,
         max_new: usize,
     ) {
-        let angle_to_player = (player_y - origin_y).atan2(player_x - origin_x);
+        emit_bullet_props_at_capped_local(
+            origin_x - PLAYFIELD_X,
+            origin_y - PLAYFIELD_Y,
+            props,
+            player_x - PLAYFIELD_X,
+            player_y - PLAYFIELD_Y,
+            framerate_mul,
+            mgr,
+            rng,
+            dest,
+            max_new,
+        );
+    }
+
+    /// Playfield-local `BulletManager::FirePattern` matching C++ `Enemy::pos`
+    /// and `Bullet::pos` without `+PLAYFIELD_X/+PLAYFIELD_Y` binade drift.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn emit_bullet_props_at_capped_local(
+        origin_lx: f32,
+        origin_ly: f32,
+        props: &BulletProps,
+        player_lx: f32,
+        player_ly: f32,
+        framerate_mul: f32,
+        mgr: Option<&AnmManager>,
+        rng: &mut Rng,
+        dest: &mut Vec<EnemyBullet>,
+        max_new: usize,
+    ) {
+        let angle_to_player = (player_ly - origin_ly).atan2(player_lx - origin_lx);
         let two_pi = std::f32::consts::TAU;
         let count1_f = props.count1.max(1) as f32;
         let mut emitted = 0usize;
@@ -1047,27 +1102,29 @@ pub(crate) fn enter_bullet_despawn(b: &mut EnemyBullet, mgr: Option<&AnmManager>
                 let vy = angle.sin() * speed * framerate_mul;
                 // `BulletManager::SpawnSingleBullet`: flags 2 / 4 / 8 select
                 // fast / normal / slow spawn animations and pull back by `4 * vel`.
-                let (spawn_state, x, y) = if props.flags & 2 != 0 {
+                let (spawn_state, local_x, local_y) = if props.flags & 2 != 0 {
                     (
                         BulletSpawnState::SpawningFast,
-                        origin_x - vx * 4.0,
-                        origin_y - vy * 4.0,
+                        origin_lx - vx * 4.0,
+                        origin_ly - vy * 4.0,
                     )
                 } else if props.flags & 4 != 0 {
                     (
                         BulletSpawnState::SpawningNormal,
-                        origin_x - vx * 4.0,
-                        origin_y - vy * 4.0,
+                        origin_lx - vx * 4.0,
+                        origin_ly - vy * 4.0,
                     )
                 } else if props.flags & 8 != 0 {
                     (
                         BulletSpawnState::SpawningSlow,
-                        origin_x - vx * 4.0,
-                        origin_y - vy * 4.0,
+                        origin_lx - vx * 4.0,
+                        origin_ly - vy * 4.0,
                     )
                 } else {
-                    (BulletSpawnState::Normal, origin_x, origin_y)
+                    (BulletSpawnState::Normal, origin_lx, origin_ly)
                 };
+                let x = PLAYFIELD_X + local_x;
+                let y = PLAYFIELD_Y + local_y;
 
                 let (
                     normal_script,
@@ -1094,6 +1151,8 @@ pub(crate) fn enter_bullet_despawn(b: &mut EnemyBullet, mgr: Option<&AnmManager>
                 let mut bullet = EnemyBullet {
                     x,
                     y,
+                    local_x,
+                    local_y,
                     vx,
                     vy,
                     angle: crate::core::zun_math::reduce_angle(angle),

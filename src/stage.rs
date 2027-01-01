@@ -712,8 +712,8 @@ impl Stage {
                     }
                 }
                 6 => {
-                    // STD_CAM_POS_INTERP: duration, ease mode
-                    self.cam_timers_max[0] = ins.arg_i32(0).max(1);
+                    // STD_CAM_POS_INTERP: duration, ease mode (`stage.cpp:190`)
+                    self.cam_timers_max[0] = ins.arg_i32(0).max(0);
                     self.cam_timers[0] = 0;
                     self.cam_timers_sub[0] = 0.0;
                     self.cam_ease[0] = ins.arg_i32(1);
@@ -727,8 +727,8 @@ impl Stage {
                     }
                 }
                 8 => {
-                    // STD_CAM_LOOKAT_INTERP
-                    self.cam_timers_max[1] = ins.arg_i32(0).max(1);
+                    // STD_CAM_LOOKAT_INTERP (`stage.cpp:203`)
+                    self.cam_timers_max[1] = ins.arg_i32(0).max(0);
                     self.cam_timers[1] = 0;
                     self.cam_timers_sub[1] = 0.0;
                     self.cam_ease[1] = ins.arg_i32(1);
@@ -742,8 +742,8 @@ impl Stage {
                     }
                 }
                 10 => {
-                    // STD_CAM_UP_INTERP
-                    self.cam_timers_max[2] = ins.arg_i32(0).max(1);
+                    // STD_CAM_UP_INTERP (`stage.cpp:215`)
+                    self.cam_timers_max[2] = ins.arg_i32(0).max(0);
                     self.cam_timers[2] = 0;
                     self.cam_timers_sub[2] = 0.0;
                     self.cam_ease[2] = ins.arg_i32(1);
@@ -757,8 +757,8 @@ impl Stage {
                     }
                 }
                 12 => {
-                    // STD_CAM_FOV_INTERP
-                    self.cam_timers_max[3] = ins.arg_i32(0).max(1);
+                    // STD_CAM_FOV_INTERP (`stage.cpp:228`)
+                    self.cam_timers_max[3] = ins.arg_i32(0).max(0);
                     self.cam_timers[3] = 0;
                     self.cam_timers_sub[3] = 0.0;
                     self.cam_ease[3] = ins.arg_i32(1);

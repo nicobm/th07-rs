@@ -10,7 +10,7 @@ use crate::unsorted::Rng;
 use crate::core::zun_math::{reduce_angle_add, ZUN_PI};
 use crate::gamemanager::{GameState, ShotType};
 use crate::sound::global_sound;
-use crate::gui::{PLAYFIELD_H, PLAYFIELD_W, PLAYFIELD_X, PLAYFIELD_Y};
+use crate::gui::{PLAYFIELD_X, PLAYFIELD_Y};
 
 use super::sht_parser::{
     ShtDrawFunc, ShtEntry, ShtFireFunc, ShtHitFunc, ShtUpdateFunc,
@@ -56,6 +56,7 @@ pub struct PlayerBulletTimer {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct BombDamageRegion {
     pub pos: [f32; 2],
+    pub(crate) local_pos: [f32; 2],
     pub size: [f32; 2],
     pub lifetime: i32,
     pub damage: i32,
@@ -65,6 +66,7 @@ pub struct BombDamageRegion {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct BombCancelRegion {
     pub pos: [f32; 2],
+    pub(crate) local_pos: [f32; 2],
     pub size: [f32; 2],
     pub radius: f32,
     pub radius_growth: f32,
@@ -79,6 +81,9 @@ pub struct BombCancelRegion {
 pub struct PlayerBullet {
     pub x: f32,
     pub y: f32,
+    /// Playfield-local bullet coordinates matching C++ `PlayerBullet::pos`.
+    pub(crate) local_x: f32,
+    pub(crate) local_y: f32,
     pub vx: f32,
     pub vy: f32,
     pub damage: i32,
@@ -115,6 +120,8 @@ impl Default for PlayerBullet {
         Self {
             x: 0.0,
             y: 0.0,
+            local_x: 0.0,
+            local_y: 0.0,
             vx: 0.0,
             vy: 0.0,
             damage: 0,
@@ -153,6 +160,8 @@ impl PlayerBullet {
         Self {
             x,
             y,
+            local_x: x - PLAYFIELD_X,
+            local_y: y - PLAYFIELD_Y,
             vx,
             vy,
             damage,
@@ -230,6 +239,9 @@ impl PlayerBullet {
 
 impl Player {
     pub(crate) fn init_shot_state(&mut self) {
+        self.local_x = self.x - PLAYFIELD_X;
+        self.local_y = self.y - PLAYFIELD_Y;
+        self.local_options_position = [[self.local_x, self.local_y], [self.local_x, self.local_y]];
         self.options_position = [[self.x, self.y], [self.x, self.y]];
     }
 
@@ -239,16 +251,24 @@ impl Player {
         entry: &ShtEntry,
         mgr: Option<&AnmManager>,
     ) {
-        let base = if entry.option == 0 {
-            [self.x, self.y]
+        let base_local = if entry.option == 0 {
+            if (self.x - (PLAYFIELD_X + self.local_x)).abs() > 1e-3 {
+                self.local_x = self.x - PLAYFIELD_X;
+            }
+            if (self.y - (PLAYFIELD_Y + self.local_y)).abs() > 1e-3 {
+                self.local_y = self.y - PLAYFIELD_Y;
+            }
+            [self.local_x, self.local_y]
         } else {
-            self.options_position
+            self.local_options_position
                 .get((entry.option.clamp(1, 2) - 1) as usize)
                 .copied()
-                .unwrap_or([self.x, self.y])
+                .unwrap_or([self.local_x, self.local_y])
         };
-        bullet.x = base[0] + entry.offset[0];
-        bullet.y = base[1] + entry.offset[1];
+        bullet.local_x = base_local[0] + entry.offset[0];
+        bullet.local_y = base_local[1] + entry.offset[1];
+        bullet.x = PLAYFIELD_X + bullet.local_x;
+        bullet.y = PLAYFIELD_Y + bullet.local_y;
         bullet.hitbox_size = entry.hitbox_size;
         bullet.angle = entry.angle;
         bullet.speed = entry.speed;
@@ -352,6 +372,7 @@ impl Player {
             p[0] = -999.0;
         }
         bullet.x = -999.0;
+        bullet.local_x = -999.0;
         self.timers[fire_offset].entry_key = Some(key);
         true
     }
@@ -369,16 +390,35 @@ impl Player {
         }
         if fire_time.rem_euclid(interval) == i32::from(entry.fire_offset) {
             self.default_fire_bullet_callback(bullet, entry, mgr);
-            if self.sakuya_target_position[0] > -100.0 {
-                let angle = reduce_angle_add(
-                    (self.sakuya_target_position[1] - bullet.y)
-                        .atan2(self.sakuya_target_position[0] - bullet.x),
-                    entry.angle + ZUN_PI / 2.0,
-                );
-                let speed = entry.speed * 1.5;
-                bullet.vx = angle.cos() * speed;
-                bullet.vy = angle.sin() * speed;
-                bullet.angle = angle;
+            if self.sakuya_target_position[0] > -900.0 {
+                let tx = if (self.sakuya_target_position[0]
+                    - (PLAYFIELD_X + self.local_sakuya_target_position[0]))
+                    .abs()
+                    > 1e-3
+                {
+                    self.sakuya_target_position[0] - PLAYFIELD_X
+                } else {
+                    self.local_sakuya_target_position[0]
+                };
+                if tx > -100.0 {
+                    let ty = if (self.sakuya_target_position[1]
+                        - (PLAYFIELD_Y + self.local_sakuya_target_position[1]))
+                        .abs()
+                        > 1e-3
+                    {
+                        self.sakuya_target_position[1] - PLAYFIELD_Y
+                    } else {
+                        self.local_sakuya_target_position[1]
+                    };
+                    let angle = reduce_angle_add(
+                        (ty - bullet.local_y).atan2(tx - bullet.local_x),
+                        entry.angle + ZUN_PI / 2.0,
+                    );
+                    let speed = entry.speed * 1.5;
+                    bullet.vx = angle.cos() * speed;
+                    bullet.vy = angle.sin() * speed;
+                    bullet.angle = angle;
+                }
             }
             true
         } else {
@@ -580,8 +620,32 @@ impl Player {
         if bullet.bullet_state == 1 {
             let target = self.position_of_last_enemy_hit;
             if target[0] > -100.0 && bullet.timer < 40 && bullet.timer_has_ticked() {
-                let mut x = target[0] - bullet.x;
-                let mut y = target[1] - bullet.y;
+                let tx = if (target[0] - (PLAYFIELD_X + self.local_pos_of_last_enemy_hit[0])).abs()
+                    > 1e-3
+                {
+                    target[0] - PLAYFIELD_X
+                } else {
+                    self.local_pos_of_last_enemy_hit[0]
+                };
+                let ty = if (target[1] - (PLAYFIELD_Y + self.local_pos_of_last_enemy_hit[1])).abs()
+                    > 1e-3
+                {
+                    target[1] - PLAYFIELD_Y
+                } else {
+                    self.local_pos_of_last_enemy_hit[1]
+                };
+                let bx = if (bullet.x - (PLAYFIELD_X + bullet.local_x)).abs() > 1e-3 {
+                    bullet.x - PLAYFIELD_X
+                } else {
+                    bullet.local_x
+                };
+                let by = if (bullet.y - (PLAYFIELD_Y + bullet.local_y)).abs() > 1e-3 {
+                    bullet.y - PLAYFIELD_Y
+                } else {
+                    bullet.local_y
+                };
+                let mut x = tx - bx;
+                let mut y = ty - by;
                 let speed_quarter = bullet.speed / 4.0;
                 if speed_quarter <= 0.0 {
                     return false;
@@ -639,15 +703,18 @@ impl Player {
         // `velocity.z` / `offset[0]`); if the player is dead, exit before
         // applying scale/hitbox updates.
         let oi = (bullet.option_id - 1).clamp(0, 1) as usize;
-        bullet.x = self.options_position[oi][0] + bullet.offset[0];
-        bullet.y = self.options_position[oi][1];
+        bullet.local_x = self.local_options_position[oi][0] + bullet.offset[0];
+        bullet.local_y = self.local_options_position[oi][1];
+        bullet.x = PLAYFIELD_X + bullet.local_x;
+        bullet.y = PLAYFIELD_Y + bullet.local_y;
         if self.player_state == PlayerState::Dead {
             return true;
         }
-        let local_y = bullet.y - PLAYFIELD_Y;
+        let local_y = bullet.local_y;
         bullet.vm.scale[1] = local_y / 14.0;
         bullet.hitbox_size[1] = local_y;
-        bullet.y = PLAYFIELD_Y + local_y / 2.0;
+        bullet.local_y = local_y / 2.0;
+        bullet.y = PLAYFIELD_Y + bullet.local_y;
         false
     }
 
@@ -673,7 +740,10 @@ impl Player {
         for i in 0..trail_len {
             if bullet.pos_history[i][0] >= -900.0
                 && let Some(region) = self.bomb_damage_regions.get_mut(i + 96) {
+                    let lx = bullet.pos_history[i][0] - PLAYFIELD_X;
+                    let ly = bullet.pos_history[i][1] - PLAYFIELD_Y;
                     region.pos = [bullet.pos_history[i][0], bullet.pos_history[i][1]];
+                    region.local_pos = [lx, ly];
                     region.lifetime = 1;
                     region.size = bullet.hitbox_size;
                 }
@@ -686,11 +756,13 @@ impl Player {
             return true;
         }
 
-        let local_y = self.y - PLAYFIELD_Y;
-        bullet.x = self.x + bullet.offset[0];
+        let local_y = self.local_y;
+        bullet.local_x = self.local_x + bullet.offset[0];
         bullet.vm.scale[1] = (local_y + 64.0) / 14.0;
         bullet.hitbox_size[1] = local_y + 64.0;
-        bullet.y = PLAYFIELD_Y + local_y / 2.0 - 32.0;
+        bullet.local_y = local_y / 2.0 - 32.0;
+        bullet.x = PLAYFIELD_X + bullet.local_x;
+        bullet.y = PLAYFIELD_Y + bullet.local_y;
         false
     }
 
@@ -797,13 +869,21 @@ impl Player {
                 continue;
             }
             let mul = self.effective_framerate_multiplier;
-            bullet.x += bullet.vx * mul;
-            bullet.y += bullet.vy * mul;
+            if (bullet.x - (PLAYFIELD_X + bullet.local_x)).abs() > 1e-3 && bullet.x > -900.0 {
+                bullet.local_x = bullet.x - PLAYFIELD_X;
+            }
+            if (bullet.y - (PLAYFIELD_Y + bullet.local_y)).abs() > 1e-3 && bullet.x > -900.0 {
+                bullet.local_y = bullet.y - PLAYFIELD_Y;
+            }
+            bullet.local_x += bullet.vx * mul;
+            bullet.local_y += bullet.vy * mul;
+            bullet.x = PLAYFIELD_X + bullet.local_x;
+            bullet.y = PLAYFIELD_Y + bullet.local_y;
             if bullet.bullet_state2 != 4 && bullet.bullet_state2 != 5 {
                 let (w, h) = mgr
                     .and_then(|m| m.get_sprite(&bullet.vm.anm_key, bullet.vm.active_sprite_id))
                     .map_or((0.0, 0.0), |sp| (sp.width, sp.height));
-                if !is_in_bounds(bullet.x, bullet.y, w, h) {
+                if !crate::gamemanager::is_in_bounds(bullet.local_x, bullet.local_y, w, h) {
                     bullet.bullet_state = 0;
                     bullet.active = false;
                     continue;
@@ -975,14 +1055,41 @@ impl Player {
         mgr: Option<&AnmManager>,
         enemy_hit_by_bomb: &mut i32,
     ) -> i32 {
+        self.calc_damage_to_enemy_local(
+            [center[0] - PLAYFIELD_X, center[1] - PLAYFIELD_Y],
+            size,
+            bomb_in_use,
+            rng,
+            ctx,
+            mgr,
+            enemy_hit_by_bomb,
+        )
+    }
+
+    /// Playfield-local `Player::CalcDamageToEnemy` matching C++ `Enemy::pos`
+    /// and `PlayerBullet::pos` directly in local `f32` coordinates.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn calc_damage_to_enemy_local(
+        &mut self,
+        enemy_local: [f32; 2],
+        size: [f32; 2],
+        bomb_in_use: bool,
+        rng: &mut Rng,
+        ctx: Option<&crate::effect::EffectCtx>,
+        mgr: Option<&AnmManager>,
+        enemy_hit_by_bomb: &mut i32,
+    ) -> i32 {
+        let center = [PLAYFIELD_X + enemy_local[0], PLAYFIELD_Y + enemy_local[1]];
         *enemy_hit_by_bomb = 0;
         if !self.state_timer_has_ticked() {
             return 0;
         }
-        let enemy_left = center[0] - size[0] * 0.5;
-        let enemy_right = center[0] + size[0] * 0.5;
-        let enemy_top = center[1] - size[1] * 0.5;
-        let enemy_bottom = center[1] + size[1] * 0.5;
+        let enemy_local_x = enemy_local[0];
+        let enemy_local_y = enemy_local[1];
+        let enemy_left = enemy_local_x - size[0] * 0.5;
+        let enemy_right = enemy_local_x + size[0] * 0.5;
+        let enemy_top = enemy_local_y - size[1] * 0.5;
+        let enemy_bottom = enemy_local_y + size[1] * 0.5;
         let mut damage = 0i32;
 
         let mut bullets = std::mem::take(&mut self.bullets);
@@ -992,10 +1099,20 @@ impl Player {
             {
                 continue;
             }
-            let left = bullet.x - bullet.hitbox_size[0] * 0.5;
-            let right = bullet.x + bullet.hitbox_size[0] * 0.5;
-            let top = bullet.y - bullet.hitbox_size[1] * 0.5;
-            let bottom = bullet.y + bullet.hitbox_size[1] * 0.5;
+            let bx = if (bullet.x - (PLAYFIELD_X + bullet.local_x)).abs() > 1e-3 {
+                bullet.x - PLAYFIELD_X
+            } else {
+                bullet.local_x
+            };
+            let by = if (bullet.y - (PLAYFIELD_Y + bullet.local_y)).abs() > 1e-3 {
+                bullet.y - PLAYFIELD_Y
+            } else {
+                bullet.local_y
+            };
+            let left = bx - bullet.hitbox_size[0] * 0.5;
+            let right = bx + bullet.hitbox_size[0] * 0.5;
+            let top = by - bullet.hitbox_size[1] * 0.5;
+            let bottom = by + bullet.hitbox_size[1] * 0.5;
             if top > enemy_bottom
                 || left > enemy_right
                 || bottom < enemy_top
@@ -1060,11 +1177,25 @@ impl Player {
             if region.size[0] <= 0.0 {
                 continue;
             }
-            let left = region.pos[0] - region.size[0] * 0.5;
-            let right = region.pos[0] + region.size[0] * 0.5;
-            let top = region.pos[1] - region.size[1] * 0.5;
-            let bottom = region.pos[1] + region.size[1] * 0.5;
-            if left > enemy_right || right < enemy_left || top > enemy_bottom || bottom < enemy_top {
+            let rlx = if (region.pos[0] - (PLAYFIELD_X + region.local_pos[0])).abs() > 1e-3 {
+                region.pos[0] - PLAYFIELD_X
+            } else {
+                region.local_pos[0]
+            };
+            let rly = if (region.pos[1] - (PLAYFIELD_Y + region.local_pos[1])).abs() > 1e-3 {
+                region.pos[1] - PLAYFIELD_Y
+            } else {
+                region.local_pos[1]
+            };
+            let left = rlx - region.size[0] * 0.5;
+            let right = rlx + region.size[0] * 0.5;
+            let top = rly - region.size[1] * 0.5;
+            let bottom = rly + region.size[1] * 0.5;
+            if left > enemy_right
+                || right < enemy_left
+                || top > enemy_bottom
+                || bottom < enemy_top
+            {
                 continue;
             }
             damage += region.lifetime;
@@ -1074,7 +1205,7 @@ impl Player {
                 let effect_id = if i < 96 { 3 } else { 5 };
                 Self::spawn_hit_effect(
                     effect_id,
-                    [center[0] - PLAYFIELD_X, center[1] - PLAYFIELD_Y, 0.0],
+                    [enemy_local_x, enemy_local_y, 0.0],
                     rng,
                     ctx,
                     mgr,
@@ -1105,6 +1236,34 @@ impl Player {
             .unwrap_or(len.saturating_sub(1));
         self.bomb_cancel_regions[idx] = BombCancelRegion {
             pos: [center_x, center_y],
+            local_pos: [center_x - PLAYFIELD_X, center_y - PLAYFIELD_Y],
+            size: [size_x, size_y],
+            radius: 0.0,
+            radius_growth: 0.0,
+            lifetime: 0,
+            item_type,
+        };
+        idx
+    }
+
+    pub(crate) fn spawn_cancel_region_rect_local(
+        &mut self,
+        lx: f32,
+        ly: f32,
+        size_x: f32,
+        size_y: f32,
+        item_type: i32,
+    ) -> usize {
+        let len = self.bomb_cancel_regions.len();
+        let idx = self
+            .bomb_cancel_regions
+            .iter()
+            .take(len.saturating_sub(1))
+            .position(|region| region.size[0] == 0.0 && region.radius == 0.0)
+            .unwrap_or(len.saturating_sub(1));
+        self.bomb_cancel_regions[idx] = BombCancelRegion {
+            pos: [PLAYFIELD_X + lx, PLAYFIELD_Y + ly],
+            local_pos: [lx, ly],
             size: [size_x, size_y],
             radius: 0.0,
             radius_growth: 0.0,
@@ -1134,6 +1293,7 @@ impl Player {
             .unwrap_or(len.saturating_sub(1));
         self.bomb_cancel_regions[idx] = BombCancelRegion {
             pos: [x, y],
+            local_pos: [x - PLAYFIELD_X, y - PLAYFIELD_Y],
             size: [0.0, 0.0],
             radius,
             radius_growth,
@@ -1141,6 +1301,82 @@ impl Player {
             item_type,
         };
         idx
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn spawn_cancel_region_circle_local(
+        &mut self,
+        lx: f32,
+        ly: f32,
+        radius: f32,
+        radius_growth: f32,
+        lifetime: i32,
+        item_type: i32,
+    ) -> usize {
+        let len = self.bomb_cancel_regions.len();
+        let idx = self
+            .bomb_cancel_regions
+            .iter()
+            .take(len.saturating_sub(1))
+            .position(|region| region.size[0] == 0.0 && region.radius == 0.0)
+            .unwrap_or(len.saturating_sub(1));
+        self.bomb_cancel_regions[idx] = BombCancelRegion {
+            pos: [PLAYFIELD_X + lx, PLAYFIELD_Y + ly],
+            local_pos: [lx, ly],
+            size: [0.0, 0.0],
+            radius,
+            radius_growth,
+            lifetime,
+            item_type,
+        };
+        idx
+    }
+
+    pub(crate) fn calc_bomb_collision_local(&mut self, local_center: [f32; 2], size: [f32; 2]) -> i32 {
+        let left = local_center[0] - size[0] / 2.0;
+        let right = local_center[0] + size[0] / 2.0;
+        let top = local_center[1] - size[1] / 2.0;
+        let bottom = local_center[1] + size[1] / 2.0;
+        for region in &self.bomb_cancel_regions {
+            if region.size[0] != 0.0 {
+                let rlx = if (region.pos[0] - (PLAYFIELD_X + region.local_pos[0])).abs() > 1e-3 {
+                    region.pos[0] - PLAYFIELD_X
+                } else {
+                    region.local_pos[0]
+                };
+                let rly = if (region.pos[1] - (PLAYFIELD_Y + region.local_pos[1])).abs() > 1e-3 {
+                    region.pos[1] - PLAYFIELD_Y
+                } else {
+                    region.local_pos[1]
+                };
+                let r_left = rlx - region.size[0] / 2.0;
+                let r_right = rlx + region.size[0] / 2.0;
+                let r_top = rly - region.size[1] / 2.0;
+                let r_bottom = rly + region.size[1] / 2.0;
+                if !(r_left > right || r_right < left || r_top > bottom || r_bottom < top) {
+                    self.item_type = region.item_type;
+                    return 2;
+                }
+            } else if region.radius != 0.0 {
+                let rlx = if (region.pos[0] - (PLAYFIELD_X + region.local_pos[0])).abs() > 1e-3 {
+                    region.pos[0] - PLAYFIELD_X
+                } else {
+                    region.local_pos[0]
+                };
+                let rly = if (region.pos[1] - (PLAYFIELD_Y + region.local_pos[1])).abs() > 1e-3 {
+                    region.pos[1] - PLAYFIELD_Y
+                } else {
+                    region.local_pos[1]
+                };
+                let dx = local_center[0] - rlx;
+                let dy = local_center[1] - rly;
+                if dx * dx + dy * dy < region.radius * region.radius {
+                    self.item_type = region.item_type;
+                    return 2;
+                }
+            }
+        }
+        0
     }
 
     /// `Player::CalcBombCollision` (`Player.cpp:940-992`). Returns `2` on
@@ -1292,6 +1528,116 @@ impl Player {
         1
     }
 
+    /// Playfield-local variant of `calc_killbox_collision_with_mgr` matching
+    /// C++ `Player::CheckHit` in local `f32` coordinates.
+    pub(crate) fn calc_killbox_collision_local_with_mgr(
+        &mut self,
+        state: &mut GameState,
+        rng: &mut Rng,
+        mgr: Option<&AnmManager>,
+        local_center: [f32; 2],
+        size: [f32; 2],
+    ) -> i32 {
+        if std::env::var_os("TH07_FORCE_INVULN").is_some() {
+            return 0;
+        }
+        self.item_type = 6; // ITEM_POINT_BULLET
+        let screen_center = [PLAYFIELD_X + local_center[0], PLAYFIELD_Y + local_center[1]];
+        if self.calc_bomb_collision_local(local_center, size) != 0 {
+            return 2;
+        }
+        let half = self.hitbox_half_size();
+        let [px, py] = if self.player_state == PlayerState::Spawning {
+            self.local_respawn_hitbox_center
+        } else {
+            self.local_xy()
+        };
+        let left = local_center[0] - size[0] / 2.0;
+        let right = local_center[0] + size[0] / 2.0;
+        let top = local_center[1] - size[1] / 2.0;
+        let bottom = local_center[1] + size[1] / 2.0;
+        if px - half[0] > right
+            || py - half[1] > bottom
+            || px + half[0] < left
+            || py + half[1] < top
+        {
+            return 0;
+        }
+        state.replay_event_flags |= crate::replay::replay_event::PLAYER_HIT;
+        if self.player_state == PlayerState::Border {
+            self.break_border_with_rng(state, false, mgr, rng);
+            return 1;
+        }
+        if self.player_state != PlayerState::Alive {
+            return 1;
+        }
+        if std::env::var_os("TH07_TRACE_REPLAY").is_some() {
+            eprintln!(
+                "[hit] killbox center=({:.2},{:.2}) size=({:.2},{:.2}) player=({:.2},{:.2}) half=({:.2},{:.2})",
+                screen_center[0],
+                screen_center[1],
+                size[0],
+                size[1],
+                PLAYFIELD_X + px,
+                PLAYFIELD_Y + py,
+                half[0],
+                half[1]
+            );
+        }
+        reroll_rng(rng);
+        self.die_with_rng_and_mgr(state, mgr, rng);
+        1
+    }
+
+    /// Playfield-local variant of `check_graze` matching C++ `Player::CheckGraze`.
+    pub(crate) fn check_graze_local(&mut self, local_center: [f32; 2], size: [f32; 2]) -> i32 {
+        self.item_type = 6; // ITEM_POINT_BULLET
+        if self.calc_bomb_collision_local(local_center, size) != 0 {
+            return 2;
+        }
+        let half = self.graze_half_size();
+        let left = local_center[0] - size[0] / 2.0 - 20.0;
+        let top = local_center[1] - size[1] / 2.0 - 20.0;
+        let right = local_center[0] + size[0] / 2.0 + 20.0;
+        let bottom = local_center[1] + size[1] / 2.0 + 20.0;
+        if matches!(self.player_state, PlayerState::Dead | PlayerState::Spawning) {
+            return 0;
+        }
+        let [px, py] = self.local_xy();
+        if px - half[0] > right
+            || px + half[0] < left
+            || py - half[1] > bottom
+            || py + half[1] < top
+        {
+            return 0;
+        }
+        1
+    }
+
+    /// Playfield-local variant of `calc_item_box_collision`.
+    pub(crate) fn calc_item_box_collision_local(&self, local_center: [f32; 2], size: [f32; 2]) -> i32 {
+        if !matches!(
+            self.player_state,
+            PlayerState::Alive | PlayerState::Invulnerable | PlayerState::Border
+        ) {
+            return 0;
+        }
+        let left = local_center[0] - size[0] / 2.0;
+        let right = local_center[0] + size[0] / 2.0;
+        let top = local_center[1] - size[1] / 2.0;
+        let bottom = local_center[1] + size[1] / 2.0;
+        let half = Self::GRAB_ITEM_HALF_SIZE;
+        let [px, py] = self.local_xy();
+        if px - half > right
+            || px + half < left
+            || py - half > bottom
+            || py + half < top
+        {
+            return 0;
+        }
+        1
+    }
+
     /// `Player::CalcItemBoxCollision` (`Player.cpp:1072-1097`).
     pub fn calc_item_box_collision(&self, center: [f32; 2], size: [f32; 2]) -> i32 {
         if !matches!(
@@ -1431,23 +1777,4 @@ fn reroll_rng(rng: &mut Rng) {
     for _ in 0..3 {
         let _ = rng.get_random_f32_in_range(100_000.0) + 6543.0;
     }
-}
-
-/// `GameManager::IsInBounds` (`GameManager.cpp:40-63`) in screen coordinates.
-fn is_in_bounds(x: f32, y: f32, width_px: f32, height_px: f32) -> bool {
-    let local_x = x - PLAYFIELD_X;
-    let local_y = y - PLAYFIELD_Y;
-    if width_px / 2.0 + local_x < 0.0 {
-        return false;
-    }
-    if local_x - width_px / 2.0 > PLAYFIELD_W {
-        return false;
-    }
-    if height_px / 2.0 + local_y < 0.0 {
-        return false;
-    }
-    if local_y - height_px / 2.0 > PLAYFIELD_H {
-        return false;
-    }
-    true
 }

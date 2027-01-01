@@ -45,11 +45,17 @@ pub enum BorderState {
 pub struct Player {
     pub x: f32,
     pub y: f32,
+    /// Playfield-local player coordinates matching C++ `Player::position`
+    /// (`0..384`, `0..448`), kept in sync with screen-space `(x, y)` so
+    /// movement and shot spawning preserve exact local-space IEEE-754 rounding.
+    pub(crate) local_x: f32,
+    pub(crate) local_y: f32,
     /// Cached player collision box centre (`hitboxMin/Max`, `grazeTestMin/Max`)
     /// used while `playerState == Spawning`: C++ only refreshes these boxes in
     /// `HandleInput`, which is skipped for Dead/Spawning, so they stay at the
     /// old death position until the respawn invulnerability ends.
     pub respawn_hitbox_center: [f32; 2],
+    pub(crate) local_respawn_hitbox_center: [f32; 2],
     /// `Player::pos.z` (0.49 normally, 0.2 after the death respawn reset).
     pub z: f32,
     pub focused: bool,
@@ -113,6 +119,7 @@ pub struct Player {
     pub focus_movement_timer: i32,
     pub focus_movement_timer_sub: f32,
     pub options_position: [[f32; 2]; 2],
+    pub(crate) local_options_position: [[f32; 2]; 2],
     pub focus_effect: Option<usize>,
     pub timers: [PlayerBulletTimer; 3],
     pub fire_bullet_timer: i32,
@@ -120,6 +127,8 @@ pub struct Player {
     pub fire_bullet_prev: i32,
     pub position_of_last_enemy_hit: [f32; 2],
     pub sakuya_target_position: [f32; 2],
+    pub(crate) local_pos_of_last_enemy_hit: [f32; 2],
+    pub(crate) local_sakuya_target_position: [f32; 2],
     pub targeting_enemy: bool,
     pub bomb_damage_regions: [BombDamageRegion; 112],
     pub bomb_cancel_regions: [BombCancelRegion; 96],
@@ -175,6 +184,32 @@ impl Player {
     }
 
     #[must_use]
+    pub(crate) fn local_xy(&self) -> [f32; 2] {
+        let lx = if (self.x - (PLAYFIELD_X + self.local_x)).abs() > 1e-3 {
+            self.x - PLAYFIELD_X
+        } else {
+            self.local_x
+        };
+        let ly = if (self.y - (PLAYFIELD_Y + self.local_y)).abs() > 1e-3 {
+            self.y - PLAYFIELD_Y
+        } else {
+            self.local_y
+        };
+        [lx, ly]
+    }
+
+    #[must_use]
+    pub(crate) fn angle_from_local(&self, local_pos: [f32; 2]) -> f32 {
+        let [px, py] = self.local_xy();
+        let x = px - local_pos[0];
+        let y = py - local_pos[1];
+        if x == 0.0 && y == 0.0 {
+            return 1.570_796_4;
+        }
+        y.atan2(x)
+    }
+
+    #[must_use]
     pub fn new(shot_type: ShotType) -> Self {
         let anm_key = match shot_type {
             ShotType::ReimuA | ShotType::ReimuB => "player00.anm",
@@ -198,8 +233,10 @@ impl Player {
         .and_then(|bytes| ShtFile::parse(&bytes).ok());
         let sht_header = sht.as_ref().map(|file| file.header.clone());
         let respawn_timer = sht_header.as_ref().map_or(15, |h| h.initial_respawn_timer);
-        let x = PLAYFIELD_X + PLAYFIELD_W * 0.5;
-        let y = PLAYFIELD_Y + PLAYFIELD_H - 64.0;
+        let local_x = PLAYFIELD_W * 0.5;
+        let local_y = PLAYFIELD_H - 64.0;
+        let x = PLAYFIELD_X + local_x;
+        let y = PLAYFIELD_Y + local_y;
         let (player_vm, option_vms) = {
             let guard = global_anm().lock().ok();
             let mgr = guard.as_deref();
@@ -215,7 +252,10 @@ impl Player {
         Self {
             x,
             y,
+            local_x,
+            local_y,
             respawn_hitbox_center: [x, y],
+            local_respawn_hitbox_center: [local_x, local_y],
             z: 0.49,
             focused: false,
             move_dir: 0,
@@ -263,6 +303,7 @@ impl Player {
             focus_movement_timer: 0,
             focus_movement_timer_sub: 0.0,
             options_position: [[x, y], [x, y]],
+            local_options_position: [[local_x, local_y], [local_x, local_y]],
             focus_effect: None,
             timers: [
                 PlayerBulletTimer::default(),
@@ -274,6 +315,8 @@ impl Player {
             fire_bullet_prev: -999,
             position_of_last_enemy_hit: [-999.0, -999.0],
             sakuya_target_position: [-999.0, -999.0],
+            local_pos_of_last_enemy_hit: [-999.0, -999.0],
+            local_sakuya_target_position: [-999.0, -999.0],
             targeting_enemy: false,
             bomb_damage_regions: [BombDamageRegion::default(); 112],
             bomb_cancel_regions: [BombCancelRegion::default(); 96],
@@ -288,9 +331,13 @@ impl Player {
     pub fn reset_stage_shots(&mut self) {
         // `Player::RegisterChain` memsets the player and `Player::AddedCallback`
         // re-centers it at `(384/2, 448-64)` in playfield-local coordinates.
-        self.x = PLAYFIELD_X + PLAYFIELD_W * 0.5;
-        self.y = PLAYFIELD_Y + PLAYFIELD_H - 64.0;
+        self.local_x = PLAYFIELD_W * 0.5;
+        self.local_y = PLAYFIELD_H - 64.0;
+        self.x = PLAYFIELD_X + self.local_x;
+        self.y = PLAYFIELD_Y + self.local_y;
+        self.local_options_position = [[self.local_x, self.local_y], [self.local_x, self.local_y]];
         self.respawn_hitbox_center = [self.x, self.y];
+        self.local_respawn_hitbox_center = [self.local_x, self.local_y];
         self.z = 0.49;
         self.focused = false;
         self.move_dir = 0;
@@ -319,6 +366,8 @@ impl Player {
         self.options_position = [[self.x, self.y], [self.x, self.y]];
         self.position_of_last_enemy_hit = [-999.0, -999.0];
         self.sakuya_target_position = [-999.0, -999.0];
+        self.local_pos_of_last_enemy_hit = [-999.0, -999.0];
+        self.local_sakuya_target_position = [-999.0, -999.0];
         self.targeting_enemy = false;
         self.bomb_particle_time = 0;
         self.player_state = PlayerState::Spawning;
@@ -539,7 +588,8 @@ impl Player {
         state.cherry_plus = 0;
         self.pending_spellcard_fail = true;
         // `SpawnCancelRegionCircle(&this->pos, 32.0f, 16.0f, 50, 8)`
-        self.spawn_cancel_region_circle(self.x, self.y, 32.0, 16.0, 50, 8);
+        let [plx, ply] = self.local_xy();
+        self.spawn_cancel_region_circle_local(plx, ply, 32.0, 16.0, 50, 8);
         if let Ok(snd) = global_sound().lock() {
             snd.play_sfx(sfx::BOMB_MARISA_A_FOCUS);
             snd.play_sfx(sfx::BORDER_BREAK);
@@ -876,11 +926,18 @@ impl Player {
             * mul;
 
         // `Player.cpp:1389-1405`: `playerMovementAreaTopLeftPos (8,16)` size
-        // `(368,416)` in playfield-local coordinates.
-        self.x = (self.x + velocity_x)
-            .clamp(PLAYFIELD_X + 8.0, PLAYFIELD_X + 8.0 + 368.0);
-        self.y = (self.y + velocity_y)
-            .clamp(PLAYFIELD_Y + 16.0, PLAYFIELD_Y + 16.0 + 416.0);
+        // `(368,416)` in playfield-local coordinates. Integrate in local `f32`
+        // matching C++ `player->position`, resyncing if a caller mutated `(x, y)`.
+        if (self.x - (PLAYFIELD_X + self.local_x)).abs() > 1e-3 {
+            self.local_x = self.x - PLAYFIELD_X;
+        }
+        if (self.y - (PLAYFIELD_Y + self.local_y)).abs() > 1e-3 {
+            self.local_y = self.y - PLAYFIELD_Y;
+        }
+        self.local_x = (self.local_x + velocity_x).clamp(8.0, 8.0 + 368.0);
+        self.local_y = (self.local_y + velocity_y).clamp(16.0, 16.0 + 416.0);
+        self.x = PLAYFIELD_X + self.local_x;
+        self.y = PLAYFIELD_Y + self.local_y;
 
         // `HandlePlayerInputs`: directional sprite script transitions
         // (`ANM_SCRIPT_PLAYER_MOVING/STOPPING_LEFT/RIGHT`).
@@ -906,7 +963,7 @@ impl Player {
             (input & button::TH_BUTTON_SHOOT) != 0 && !msg_active;
         if shoot_held && !self.focused {
             let pi = std::f32::consts::PI;
-            if horizontal_velocity != 0.0 {
+            if velocity_x != 0.0 {
                 let angle_step = -(velocity_x / 4.0) * pi / 5.0 / 10.0;
                 self.option_angle -= angle_step;
                 if self.option_angle < -(7.0 * pi / 10.0) {
@@ -1005,9 +1062,12 @@ impl Player {
                 // `grazeTestMin/Max` at the last `HandleInput` position until
                 // Spawning ends and `HandleInput` runs again.
                 self.respawn_hitbox_center = [self.x, self.y];
+                self.local_respawn_hitbox_center = self.local_xy();
                 self.player_state = PlayerState::Spawning;
-                self.x = PLAYFIELD_X + PLAYFIELD_W * 0.5;
-                self.y = PLAYFIELD_Y + PLAYFIELD_H - 64.0;
+                self.local_x = PLAYFIELD_W * 0.5;
+                self.local_y = PLAYFIELD_H - 64.0;
+                self.x = PLAYFIELD_X + self.local_x;
+                self.y = PLAYFIELD_Y + self.local_y;
                 self.z = 0.2;
                 self.set_invuln_timer(0);
                 self.player_vm.scale = [3.0, 3.0];
@@ -1237,8 +1297,8 @@ impl Player {
     /// `Player::HandlePlayerInputs` option-position/state block
     /// (`Player.cpp:1413-1610`), including Sakuya B's rotating option spread.
     fn update_options(&mut self, state: &GameState) {
-        self.options_position[0] = [self.x, self.y];
-        self.options_position[1] = [self.x, self.y];
+        self.local_options_position[0] = [self.local_x, self.local_y];
+        self.local_options_position[1] = [self.local_x, self.local_y];
         let focused = self.focused;
         let pi = std::f32::consts::PI;
 
@@ -1330,10 +1390,10 @@ impl Player {
                     break;
                 }
             }
-            self.options_position[0][0] -= offset_x;
-            self.options_position[1][0] += offset_x;
-            self.options_position[0][1] += offset_y;
-            self.options_position[1][1] += offset_y;
+            self.local_options_position[0][0] -= offset_x;
+            self.local_options_position[1][0] += offset_x;
+            self.local_options_position[0][1] += offset_y;
+            self.local_options_position[1][1] += offset_y;
         } else {
             let mut phase = self.option_state;
             for _ in 0..4 {
@@ -1354,10 +1414,10 @@ impl Player {
                             phase = OptionState::Focusing;
                             fallthrough = true;
                         } else {
-                            self.options_position[0][0] -= ox;
-                            self.options_position[1][0] += ox;
-                            self.options_position[0][1] -= oy;
-                            self.options_position[1][1] += oy;
+                            self.local_options_position[0][0] -= ox;
+                            self.local_options_position[1][0] += ox;
+                            self.local_options_position[0][1] -= oy;
+                            self.local_options_position[1][1] += oy;
                         }
                     }
                     OptionState::Focusing => {
@@ -1383,8 +1443,8 @@ impl Player {
                             let mut ty = (self.option_angle + pi / 14.0).sin() * 24.0;
                             tx = (tx - ox) * t + ox;
                             ty = (ty - oy) * t + oy;
-                            self.options_position[1][0] += tx;
-                            self.options_position[1][1] += ty;
+                            self.local_options_position[1][0] += tx;
+                            self.local_options_position[1][1] += ty;
                             tx = (self.option_angle - pi / 14.0).cos() * 24.0;
                             ty = (self.option_angle - pi / 14.0).sin() * 24.0;
                             tx = (tx + ox) * t - ox;
@@ -1392,8 +1452,8 @@ impl Player {
                             if self.focus_movement_timer >= 8 {
                                 self.option_state = OptionState::Focused;
                             }
-                            self.options_position[0][0] += tx;
-                            self.options_position[0][1] += ty;
+                            self.local_options_position[0][0] += tx;
+                            self.local_options_position[0][1] += ty;
                         }
                     }
                     OptionState::Focused => {
@@ -1407,12 +1467,12 @@ impl Player {
                         } else {
                             let tx = (self.option_angle + pi / 14.0).cos() * 24.0;
                             let ty = (self.option_angle + pi / 14.0).sin() * 24.0;
-                            self.options_position[1][0] += tx;
-                            self.options_position[1][1] += ty;
+                            self.local_options_position[1][0] += tx;
+                            self.local_options_position[1][1] += ty;
                             let tx = (self.option_angle - pi / 14.0).cos() * 24.0;
                             let ty = (self.option_angle - pi / 14.0).sin() * 24.0;
-                            self.options_position[0][0] += tx;
-                            self.options_position[0][1] += ty;
+                            self.local_options_position[0][0] += tx;
+                            self.local_options_position[0][1] += ty;
                         }
                     }
                     OptionState::Unfocusing => {
@@ -1439,8 +1499,8 @@ impl Player {
                             let mut ty = (self.option_angle + pi / 14.0).sin() * 24.0;
                             tx = (tx - ox) * t + ox;
                             ty = (ty - oy) * t + oy;
-                            self.options_position[1][0] += tx;
-                            self.options_position[1][1] += ty;
+                            self.local_options_position[1][0] += tx;
+                            self.local_options_position[1][1] += ty;
                             tx = (self.option_angle - pi / 14.0).cos() * 24.0;
                             ty = (self.option_angle - pi / 14.0).sin() * 24.0;
                             tx = (tx + ox) * t - ox;
@@ -1448,8 +1508,8 @@ impl Player {
                             if self.focus_movement_timer >= 8 {
                                 self.option_state = OptionState::Unfocused;
                             }
-                            self.options_position[0][0] += tx;
-                            self.options_position[0][1] += ty;
+                            self.local_options_position[0][0] += tx;
+                            self.local_options_position[0][1] += ty;
                         }
                     }
                 }
@@ -1458,6 +1518,16 @@ impl Player {
                 }
             }
         }
+        self.options_position = [
+            [
+                PLAYFIELD_X + self.local_options_position[0][0],
+                PLAYFIELD_Y + self.local_options_position[0][1],
+            ],
+            [
+                PLAYFIELD_X + self.local_options_position[1][0],
+                PLAYFIELD_Y + self.local_options_position[1][1],
+            ],
+        ];
     }
 
     /// `Player::UpdateUI` resets the homing target positions every frame
@@ -1466,6 +1536,8 @@ impl Player {
     fn update_ui(&mut self) {
         self.position_of_last_enemy_hit = [-999.0, -999.0];
         self.sakuya_target_position = [-999.0, -999.0];
+        self.local_pos_of_last_enemy_hit = [-999.0, -999.0];
+        self.local_sakuya_target_position = [-999.0, -999.0];
         self.targeting_enemy = false;
     }
 
