@@ -1,6 +1,6 @@
 //! `Cirno-Labs/th07/src/app.h` / `unsorted437903.cpp`: Touhou 07 `App` /
 //! `Supervisor` state machine, timing/config/audio orchestration and the
-//! 60 FPS Wayland + pure Vulkan or OpenGL/EGL main loop.
+//! 60 FPS Wayland + Vulkan main loop.
 
 pub mod controller;
 
@@ -1722,7 +1722,7 @@ fn save_config(&mut self) {
     }
 }
 
-/// Runs the native Wayland + pure Vulkan or OpenGL/EGL 60 FPS game loop.
+/// Runs the native Wayland + Vulkan 60 FPS game loop.
 #[cfg(feature = "platform")]
 pub fn run_game_loop() -> Result<(), String> {
     crate::platform::init(

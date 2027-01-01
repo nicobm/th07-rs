@@ -6,22 +6,15 @@ Rust translation of the th07 (東方妖々夢　～ Perfect Cherry Blossom.) dec
 
 ## Install
 
-Dependencies: the Rust toolchain, a Wayland session with runtime-loaded `libwayland-client` and `libxkbcommon`, Vulkan or OpenGL/EGL (Mesa Zink), PipeWire/PulseAudio, and optional Japanese fonts for in-game text. Application code, tests, tools, and this repository's build script are 100% safe Rust: no crate build script compiles C/C++, this repository invokes no external commands (`git`, `ldconfig`, `fc-list`, `fc-match`, `gsettings`, `dbus-send`), and no such commands are invoked at runtime. (The upstream `wgpu` build script does one best-effort `git rev-parse` for documentation URLs and falls back to packaged metadata when unavailable; see [docs/NATIVE_DEPENDENCIES.md](docs/NATIVE_DEPENDENCIES.md).) The build is either pure Vulkan or pure OpenGL/EGL, never both:
+Dependencies: the Rust toolchain, a Wayland session with runtime-loaded `libwayland-client` and `libxkbcommon`, Vulkan, PipeWire/PulseAudio, and optional Japanese fonts for in-game text. Application code, tests, tools, and this repository's build script are 100% safe Rust: no crate build script compiles C/C++, this repository invokes no external commands (`git`, `ldconfig`, `fc-list`, `fc-match`, `gsettings`, `dbus-send`), and no such commands are invoked at runtime. (The upstream `wgpu` build script does one best-effort `git rev-parse` for documentation URLs and falls back to packaged metadata when unavailable; see [docs/NATIVE_DEPENDENCIES.md](docs/NATIVE_DEPENDENCIES.md).) This port uses Vulkan only:
 
 ```bash
-# Pure Vulkan (default):
 cargo build --release
-
-# Pure OpenGL/EGL without Vulkan:
-cargo build --release --no-default-features --features gl
-
 cargo run --release -- install "/path/to/touhou7_archive.zip"
 th07
 ```
 
-The two Cargo features `vulkan` and `gl` are mutually exclusive; enabling both fails at compile time, so `cargo build --release --features gl` (which would keep `vulkan` active through the default features) is rejected. The default `vulkan` build does not compile `glow` or `khronos-egl`, and the `gl` build does not compile the `wgpu` Vulkan backend (`ash`).
-
-At build time `build.rs` reads git metadata through pure-Rust `gix` (no `git` subprocess) and scans system library/ICD directories with `std::fs` (no `ldconfig` subprocess) to check for a Vulkan loader and ICD JSON on the host, warning with the exact pure-GL command when the default Vulkan-only build is requested on a machine without Vulkan. Cargo resolves features before `build.rs` runs, so `build.rs` cannot switch automatically from `vulkan` to `gl`; it only detects and warns. That is why the two build commands above are explicit. `--release` is recommended for playable performance.
+At build time `build.rs` reads git metadata through pure-Rust `gix` (no `git` subprocess) and scans system library/ICD directories with `std::fs` (no `ldconfig` subprocess) to check for a Vulkan loader and ICD JSON on the host, warning when Vulkan is missing; Vulkan is required to run the game. `--release` is recommended for playable performance.
 
 System C libraries are still loaded dynamically at runtime for Wayland, XKB, and GPU presentation; see [docs/NATIVE_DEPENDENCIES.md](docs/NATIVE_DEPENDENCIES.md) for the audited list and the high-effort plan to remove them.
 
@@ -33,7 +26,7 @@ th07 --assets "/path/to/touhou7_folder"
 th07 --version    # th07 (commit <short-hash>)
 ```
 
-Use `TH07_NO_AUDIO=1` to disable audio. The graphics backend is fixed at build time (pure Vulkan or pure OpenGL/EGL). Controls: `WASD` move, `J` shoot/confirm, `K` bomb/cancel, `L` focus, `I` skip dialogue, `Enter` accept, `Esc` pause/back, `F11`/`Alt+Enter` fullscreen; classic arrows/`Z`/`X`/`Shift` also work. USB/Bluetooth gamepads use the Xbox layout with plug-and-play hotplug (`A` shoot/confirm, `B` bomb/cancel, `RB` focus, `X` skip, `Start` pause/menu).
+Use `TH07_NO_AUDIO=1` to disable audio. The graphics backend is Vulkan. Controls: `WASD` move, `J` shoot/confirm, `K` bomb/cancel, `L` focus, `I` skip dialogue, `Enter` accept, `Esc` pause/back, `F11`/`Alt+Enter` fullscreen; classic arrows/`Z`/`X`/`Shift` also work. USB/Bluetooth gamepads use the Xbox layout with plug-and-play hotplug (`A` shoot/confirm, `B` bomb/cancel, `RB` focus, `X` skip, `Start` pause/menu).
 
 ## Required Game Files
 
@@ -50,7 +43,7 @@ No game data is included. Supply your own Japanese v1.00b copy:
 
 - 100% Rust: application code, tests, tools, generators and validators are all written in Rust; no Python, shell-script or other-language tooling.
 - Rust 2024, `#![forbid(unsafe_code)]`, no `unwrap`/`panic` lint violations.
-- `winit` (Wayland-only, `wayland-dlopen`, without the `sctk-adwaita`/fontconfig CSD feature); `wgpu` (pure Vulkan default via `wgpu/vulkan`, or pure OpenGL/EGL via `--no-default-features --features gl` with `wgpu/gles`; the two features are mutually exclusive).
+- `winit` (Wayland-only, `wayland-dlopen`, without the `sctk-adwaita`/fontconfig CSD feature); `wgpu` with the Vulkan backend (`wgpu/vulkan`).
 - Pure-Rust `oxisound-pulse` audio streaming 20 PCM tracks from `Thbgm.dat` (native Pulse/PipeWire protocol; no `libpulse` or `libasound`).
 - `ab_glyph`, `flate2` pure-Rust backend, `png`, `jpeg-decoder`; no SDL or X11. Build identity uses pure-Rust `gix`.
 
@@ -88,8 +81,8 @@ cargo run --release --bin replay-parity -- --assets "/path/to/touhou7_folder"
 | :--- | ---: | ---: | ---: |
 | Golden format / pipeline checks | 23 | 23 | 100.00% |
 | Headless scenarios | 16 | 16 | 100.00% |
-| Live-asset scenarios | 20 | 20 | 100.00% |
-| All required scenarios | 36 | 36 | 100.00% |
+| Live-asset scenarios | 19 | 19 | 100.00% |
+| All required scenarios | 35 | 35 | 100.00% |
 | World-record replay parity (1:1) | 20 | 36 | 55.56% |
 | World-record replay stages exact | 97 | 156 | 62.18% |
 | Engineering guardrails | 3 | 3 | 100.00% |

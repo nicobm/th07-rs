@@ -25,7 +25,7 @@
   `THIRD_PARTY_NOTICES.md` when incorporating work from any reference.
 - This repository is a pure-Rust port of Touhou 07 (`東方妖々夢　～ Perfect Cherry Blossom.`).
   Preserve `#![forbid(unsafe_code)]`, `#![deny(clippy::unwrap_used, clippy::panic)]`,
-  and the existing Wayland/Vulkan/GL + pure-Rust audio architecture.
+  and the existing Wayland/Vulkan + pure-Rust audio architecture.
 - Compare behavior directly against the references; prefer Cirno-Labs for
   module/function names and use the secondary references to resolve behavior
   differences. Do not invent or “improve” game behavior. Match existing

@@ -7,7 +7,7 @@
   "project": "th07-rs",
   "status": "in-progress",
   "targets": ["Linux"],
-  "approach": "Faithful Rust translation of Cirno-Labs/th07's matching C++ decompilation (GPL-3.0-only). Native 64-bit Linux, 100% safe Rust application/build tooling (Wayland window + pure Vulkan or pure OpenGL/EGL render backend, pure-Rust oxisound-pulse audio), no SDL/X11/C build code; system Wayland/XKB/GPU libraries are loaded dynamically at runtime.",
+  "approach": "Faithful Rust translation of Cirno-Labs/th07's matching C++ decompilation (GPL-3.0-only). Native 64-bit Linux, 100% safe Rust application/build tooling (Wayland window + Vulkan render backend, pure-Rust oxisound-pulse audio), no SDL/X11/C build code; system Wayland/XKB/GPU libraries are loaded dynamically at runtime.",
   "original": {
     "region": "Japan",
     "revision": "1.00b"
@@ -19,5 +19,5 @@
     { "label": "GitHub", "url": "https://github.com/nicobm/th07-rs" }
   ],
   "tags": ["rust", "touhou", "linux", "wayland", "vulkan", "source-port"],
-  "notes": "100% safe pure-Rust (`#![forbid(unsafe_code)]`) application, build tooling and translation of the Touhou 07 v1.00b decompilation (original Japanese edition). Runs natively on Linux x86_64 with Wayland, pure Vulkan or pure OpenGL/EGL (compile-time feature), pure-Rust oxisound-pulse audio, plug-and-play Linux gamepads, full 24-entry EX instruction table, and wired T7RP replay recording/playback. System libwayland-client, libxkbcommon and Vulkan/EGL libraries are loaded dynamically at runtime; see docs/NATIVE_DEPENDENCIES.md. Users must supply their own game files; the repo includes no assets."
+  "notes": "100% safe pure-Rust (`#![forbid(unsafe_code)]`) application, build tooling and translation of the Touhou 07 v1.00b decompilation (original Japanese edition). Runs natively on Linux x86_64 with Wayland, Vulkan, pure-Rust oxisound-pulse audio, plug-and-play Linux gamepads, full 24-entry EX instruction table, and wired T7RP replay recording/playback. System libwayland-client, libxkbcommon and Vulkan libraries are loaded dynamically at runtime; see docs/NATIVE_DEPENDENCIES.md. Users must supply their own game files; the repo includes no assets."
 }

@@ -18,7 +18,7 @@ against [`some100/th07`](https://github.com/some100/th07) and
   `THIRD_PARTY_NOTICES.md`.
 - Preserve the pure-Rust architecture: `#![forbid(unsafe_code)]`,
   `#![deny(clippy::unwrap_used, clippy::panic)]`, Rust 2024, Linux-only
-  Wayland/winit + compile-time pure Vulkan or pure OpenGL/EGL, pure-Rust `oxisound` audio and no non-Rust
+  Wayland/winit + pure Vulkan, pure-Rust `oxisound` audio and no non-Rust
   tooling (system Wayland/XKB/GPU libraries are dynamically loaded at runtime; see
   `docs/NATIVE_DEPENDENCIES.md`).
 - Keep the existing automated verification, ledgers and formats covered.
@@ -65,7 +65,7 @@ against [`some100/th07`](https://github.com/some100/th07) and
 | `src/mainmenu.cpp`, `src/mainmenu.h` | `src/mainmenu.rs` | top-level mainmenu module |
 | `src/ending.cpp`, `src/ending.h` | `src/ending.rs` | `.end` parser, exact `data/end*.end` tables, fade curves, `@F`->`@R` fallthrough and EndingScreen merged into top-level ending module |
 | `src/sound.cpp`, `src/sound.h`, `src/dsutil.cpp`, `src/dsutil.h`, `src/midi.cpp`, `src/midi.h` | `src/sound.rs`, `src/dsutil.rs`, `src/midi.rs`, `src/audio/*` | sound, streaming/BgmFormat and midi top-level with `BgmFormat`/`FindTrackIndex`/`QueueSound`/`PlayQueuedSounds` (queued preload/load/stop/fade/pause/resume commands), `MidiShortMsg`/`MidiChunk`/`SwapBytes16`/`ReadVarLen`/`MidiPlayer`; DSound/MIDI backends reused |
-| `src/app.h`, `src/unsorted437903.cpp` (`App`), `src/input_globals.cpp`, `src/renderer_globals.cpp`, `src/debugprint.cpp`, `src/common.h` | `src/app.rs`, `src/app/controller.rs`, `src/platform/mod.rs`, `src/core/*` | app/supervisor top-level; Linux Wayland/winit + pure Vulkan or pure OpenGL/EGL and oxisound backends reused |
+| `src/app.h`, `src/unsorted437903.cpp` (`App`), `src/input_globals.cpp`, `src/renderer_globals.cpp`, `src/debugprint.cpp`, `src/common.h` | `src/app.rs`, `src/app/controller.rs`, `src/platform/mod.rs`, `src/core/*` | app/supervisor top-level; Linux Wayland/winit + Vulkan and oxisound backends reused |
 
 ## Replay corpus audit
 

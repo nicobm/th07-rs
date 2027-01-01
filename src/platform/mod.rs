@@ -1,7 +1,5 @@
-//! Native platform backend: Wayland window/input via `winit`, with either pure
-//! Vulkan rendering via `wgpu` (default `vulkan` feature) or pure OpenGL/EGL
-//! (Mesa Zink) rendering (`--no-default-features --features gl`). No SDL, no
-//! X11, no native build toolchain.
+//! Native platform backend: Wayland window/input via `winit`, with pure
+//! Vulkan rendering via `wgpu`. No SDL, no X11, no native build toolchain.
 //!
 //! Everything here is feature-gated (`platform`). With `--no-default-features`
 //! the crate stays headless and its tests need no display or GPU.
@@ -444,22 +442,10 @@ fn scripted_capture_code(bits: u16) -> Option<KeyCode> {
     }
 }
 
-/// `GameWindow::InitD3dRendering` backend selection replacement: each binary
-/// compiles exactly one graphics backend selected at build time by the
-/// mutually exclusive `vulkan` / `gl` Cargo features.
-#[cfg(all(feature = "vulkan", not(feature = "gl")))]
+/// `GameWindow::InitD3dRendering` backend selection replacement: this port
+/// renders exclusively through Vulkan.
 fn backend_order() -> [wgpu::Backends; 1] {
     [wgpu::Backends::VULKAN]
-}
-
-#[cfg(all(feature = "gl", not(feature = "vulkan")))]
-fn backend_order() -> [wgpu::Backends; 1] {
-    [wgpu::Backends::GL]
-}
-
-#[cfg(all(feature = "vulkan", feature = "gl"))]
-fn backend_order() -> [wgpu::Backends; 0] {
-    []
 }
 
 fn has_xkbcommon_lib() -> bool {
@@ -1930,17 +1916,8 @@ fn fs_textured(input: VertexOutput) -> @location(0) vec4f {
 static BACKEND: OnceLock<Mutex<Option<VulkanBackend>>> = OnceLock::new();
 static VIDEO_ADAPTER_INFO: OnceLock<String> = OnceLock::new();
 
-/// Human-readable graphics backend selected at compile time.
-#[cfg(all(feature = "vulkan", not(feature = "gl")))]
+/// Human-readable graphics backend.
 pub const VIDEO_BACKEND_NAME: &str = "Vulkan (wgpu)";
-
-/// Human-readable graphics backend selected at compile time.
-#[cfg(all(feature = "gl", not(feature = "vulkan")))]
-pub const VIDEO_BACKEND_NAME: &str = "OpenGL/EGL (wgpu)";
-
-/// Human-readable graphics backend selected at compile time.
-#[cfg(not(any(feature = "vulkan", feature = "gl")))]
-pub const VIDEO_BACKEND_NAME: &str = "none";
 
 /// Adapter details reported by wgpu after [`init`] succeeds.
 #[must_use]
@@ -2255,16 +2232,9 @@ mod tests {
         assert_eq!(last, 0.5);
     }
 
-    #[cfg(all(feature = "vulkan", not(feature = "gl")))]
     #[test]
     fn backend_order_is_vulkan_only() {
         assert_eq!(backend_order(), [wgpu::Backends::VULKAN]);
-    }
-
-    #[cfg(all(feature = "gl", not(feature = "vulkan")))]
-    #[test]
-    fn backend_order_is_gl_only() {
-        assert_eq!(backend_order(), [wgpu::Backends::GL]);
     }
 
     #[test]

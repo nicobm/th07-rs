@@ -111,8 +111,8 @@ For automated `verify_gameplay` runs only, the harness sets
   without fullscreen mapping, so captures do not cover the desktop.
 - `TH07_FAST_FRAMES=1` advances game logic at 60 Hz ticks without wall-clock
   frame sleeping; non-capture frames skip swapchain acquisition/presentation,
-  and the capture frame renders offscreen with the compiled Vulkan or GL
-  backend before dumping the PNG.
+  and the capture frame renders offscreen with the compiled Vulkan backend
+  before dumping the PNG.
 - `TH07_FAST_BOOT=1` is reserved for harness fast startup; `TH07_NO_AUDIO=1`
   disables live audio for deterministic captures.
 - `TH07_SCRIPT_KEYS` feeds menu/gameplay inputs and also supplies the key
@@ -172,13 +172,13 @@ them.
 | :--- | ---: | ---: | ---: |
 | Golden format / pipeline checks | 23 | 23 | 100.00% |
 | Headless scenarios | 16 | 16 | 100.00% |
-| Live-asset scenarios | 20 | 20 | 100.00% |
-| All required scenarios | 36 | 36 | 100.00% |
+| Live-asset scenarios | 19 | 19 | 100.00% |
+| All required scenarios | 35 | 35 | 100.00% |
 | World-record replay parity (1:1) | 20 | 36 | 55.56% |
 | World-record replay stages exact | 97 | 156 | 62.18% |
 | Engineering guardrails | 3 | 3 | 100.00% |
 
-Detected Rust `#[test]` functions: 451.
+Detected Rust `#[test]` functions: 450.
 
 ### Engineering guardrails
 
@@ -240,7 +240,6 @@ Guardrails passing: 3 / 3 (100.00%).
 | service_loop_replay | headless | `test:src/app.rs::supervisor_records_and_replays_player_movement_deterministically` | covered | Supervisor frame loop deterministic replay of player movement |
 | title_vulkan | live-assets | `example:tools/verify_gameplay.rs::title_vulkan` | covered | Boot title frame on Vulkan with real assets |
 | stage1_vulkan | live-assets | `example:tools/verify_gameplay.rs::stage1_vulkan` | covered | Stage 1 gameplay frame differs from title and is non-blank |
-| gl_zink_fallback | live-assets | `example:tools/verify_gameplay.rs::gl_zink_fallback` | covered | Title renders through OpenGL/EGL (Mesa Zink) in the pure gl-feature build |
 | menu_open | live-assets | `example:tools/verify_gameplay.rs::menu_open` | covered | Difficulty Select menu opened with scripted confirm input renders non-blank |
 | stage1_boss_and_spellcard | live-assets | `example:tools/verify_gameplay.rs::stage1_boss_and_spellcard` | covered | 4-life sandbox Stage 1 run captures the Cirno boss spellcard frame with active countdown |
 | pause_menu | live-assets | `example:tools/verify_gameplay.rs::pause_menu` | covered | Pause menu overlay renders over Stage 1 after scripted Escape and differs from unpaused control |

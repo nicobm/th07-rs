@@ -25,7 +25,7 @@ this feature set: no `.c` file is compiled and no `pkg-config` link flags are
 added. Auditing every active `build.rs` locates only the `wgpu` `git` probe and
 standard Rust-toolchain `rustc` version probes; there is no `cmake` or `bindgen`
 in the active graph. `ldd target/release/th07` confirms no link-time dependency
-on libwayland, libxkbcommon, libvulkan, EGL, GLES, or libpulse.
+on libwayland, libxkbcommon, libvulkan, or libpulse.
 
 ## Runtime dynamic libraries (`dlopen`)
 
@@ -33,8 +33,7 @@ on libwayland, libxkbcommon, libvulkan, EGL, GLES, or libpulse.
 | :--- | :--- | :--- | :--- |
 | `libwayland-client.so.0` | `wayland-sys` via `dlib` (`winit/wayland-dlopen`) | `winit` Wayland backend uses the system Wayland client protocol implementation | High effort: `wayland-backend` pure-Rust `rs` backend + `wayland-client` + `wl_shm` presentation and a replacement window loop |
 | `libxkbcommon.so.0` | `xkbcommon-dl` via `dlib` (pulled by `winit`) | Maps Wayland keycodes to keysyms/modifiers through the system XKB library | High effort: raw evdev keycodes or a pure-Rust XKB keymap parser, plus removal of `winit` |
-| `libvulkan.so.1` | `ash` via `libloading` in `wgpu-hal` (default `vulkan` feature) | GPU presentation and rendering through the Vulkan driver | High effort: CPU RGBA framebuffer renderer and a pure-Rust Wayland presentation path |
-| `libEGL.so` / `libGLESv2.so` | `khronos-egl` / `wgpu-hal` via `libloading` (`gl` feature only) | Mesa Zink OpenGL/EGL fallback when Vulkan is unavailable | High effort: same CPU renderer plan as Vulkan |
+| `libvulkan.so.1` | `ash` via `libloading` in `wgpu-hal` | GPU presentation and rendering through the Vulkan driver | High effort: CPU RGBA framebuffer renderer and a pure-Rust Wayland presentation path |
 
 Audio has no C runtime library: `oxisound-pulse` speaks the native PulseAudio
 protocol over a Unix socket in pure Rust and does not link or load `libpulse` or
@@ -72,7 +71,7 @@ Not performed in this change. It would require replacing the window/GPU stack:
    (reuse `decode_argb`, texture sync/upload, and the existing 640x480 logical
    coordinate transform). Keep a software depth/alpha pipeline equivalent to the
    current shader (`modulate`, `add`, fog, alpha discard) and validate frame
-   hashes against current Vulkan/GL captures.
+   hashes against current Vulkan captures.
 2. **Wayland presentation without libwayland**: use `wayland-client` with the
    pure-Rust `rs` backend (`wayland-backend` without `client_system`/`dlopen`),
    `wayland-protocols` for `wl_shm`, `xdg_shell`, and presentation/seat input;
@@ -82,10 +81,10 @@ Not performed in this change. It would require replacing the window/GPU stack:
    raw Wayland keycodes) and map them through the existing key-binding table;
    keep gamepad support through the existing pure-Rust path if available.
 4. **Remove GPU features and crates**: delete `wgpu`, `pollster`, `ash`,
-   `wgpu-hal`, `wgpu-core`, `naga`, `khronos-egl`, `glow`, and the `vulkan`/`gl`
-   Cargo features; retain only pure-Rust image/audio/font crates.
+   `wgpu-hal`, `wgpu-core`, `naga`, and the `vulkan` Cargo feature; retain
+   only pure-Rust image/audio/font crates.
 5. **Verification strategy**: keep `TH07_HEADLESS=1` offscreen capture, compare
-   deterministic framebuffer hashes against baseline Vulkan/GL captures (title,
+   deterministic framebuffer hashes against baseline Vulkan captures (title,
    Stage 1, menu, boss, pause), add unit tests for the software rasterizer and
    shm buffer layout, and run the full `verify_gameplay` scenario matrix under a
    headless Wayland compositor. `ldd` and runtime `dlopen` audits must then show
