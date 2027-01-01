@@ -14,7 +14,7 @@ fn print_usage() {
            th07 [--assets <DIR>]              Launch the game\n\
            th07 install <DIR_OR_ZIP>          Verify & install assets + .desktop to ~/.local\n\
            th07 verify <DIR_OR_ZIP>           Check Th07.dat/Thbgm.dat hashes & BGM tracks\n\
-           th07 --version                     Show version and build commit\n\
+           th07 --version                     Show build commit\n\
            th07 --help                        Show this help message",
         th07::app::WINDOW_TITLE
     );

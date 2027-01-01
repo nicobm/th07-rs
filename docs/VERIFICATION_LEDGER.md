@@ -216,7 +216,7 @@ Guardrails passing: 3 / 3 (100.00%).
 | RNG seed sequence | rng | `test:src/unsorted.rs::known_seed_sequence` | covered | Deterministic TH07 RNG sequence for a known seed |
 | THTX embedded texture formats | anm | `test:src/spriteengine/parser.rs::decode_thtx_formats_match_d3d_pixel_layouts` | covered | A8R8G8B8/A1R5G5B5/R5G6B5/R8G8B8/A4R4G4B4/Gray8 THTX pixel conversion |
 | PNG/JPEG external image decoding | anm | `test:src/spriteengine/parser.rs::decode_png_and_jpeg_images_to_rgba8888` | covered | Synthetic PNG RGBA and baseline JPEG RGB decode to RGBA8888 |
-| CLI version identity | cli | `test:tools/cli.rs::version_reports_package_and_commit_without_assets` | covered | --version/-V/version report package SemVer and embedded git commit without assets |
+| CLI version identity | cli | `test:tools/cli.rs::version_reports_commit_without_assets` | covered | --version/-V/version report embedded git commit without assets |
 
 ### Required scenario coverage
 

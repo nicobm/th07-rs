@@ -11,7 +11,7 @@ fn stderr(output: &std::process::Output) -> String {
 }
 
 #[test]
-fn version_reports_package_and_commit_without_assets() {
+fn version_reports_commit_without_assets() {
     let cwd = std::env::temp_dir().join(format!("th07_cli_version_{}", std::process::id()));
     std::fs::create_dir_all(&cwd).expect("create temp dir");
     for args in [&["--version"][..], &["-V"][..], &["version"][..]] {
@@ -28,7 +28,7 @@ fn version_reports_package_and_commit_without_assets() {
         );
         let text = stdout(&output);
         assert_eq!(text.trim_end(), th07::version::label());
-        assert!(text.contains(th07::version::VERSION));
+        assert!(text.starts_with("th07 (commit "));
         assert!(text.contains(th07::version::GIT_COMMIT));
     }
     let _ = std::fs::remove_dir_all(&cwd);
