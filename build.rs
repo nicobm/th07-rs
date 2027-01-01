@@ -1,18 +1,14 @@
 //! Embeds the git build identity used by `th07 --version` and checks the
 //! build host for the Vulkan runtime required by the default feature set.
+//!
+//! All probes are pure Rust: `gix` reads the git metadata (no `git`
+//! subprocess) and `std::fs` scans the system library/ICD directories (no
+//! `ldconfig` subprocess).
 
-fn git(args: &[&str]) -> Option<String> {
-    let output = std::process::Command::new("git").args(args).output().ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let text = String::from_utf8(output.stdout).ok()?;
-    let trimmed = text.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_owned())
-}
+use std::path::{Path, PathBuf};
 
 fn has_vulkan_loader() -> bool {
-    let mut dirs: Vec<std::path::PathBuf> = vec![
+    let mut dirs: Vec<PathBuf> = vec![
         "/usr/lib".into(),
         "/usr/lib64".into(),
         "/lib".into(),
@@ -23,24 +19,14 @@ fn has_vulkan_loader() -> bool {
     if let Ok(arch) = std::env::var("CARGO_CFG_TARGET_ARCH") {
         dirs.push(format!("/usr/lib/{arch}-linux-gnu").into());
         dirs.push(format!("/usr/lib64/{arch}-linux-gnu").into());
+        dirs.push(format!("/lib/{arch}-linux-gnu").into());
     }
     if let Ok(ld_path) = std::env::var("LD_LIBRARY_PATH") {
         dirs.extend(std::env::split_paths(&ld_path));
     }
-    if dirs.iter().any(|dir| {
+    dirs.iter().any(|dir| {
         dir.join("libvulkan.so.1").exists() || dir.join("libvulkan.so").exists()
-    }) {
-        return true;
-    }
-    std::process::Command::new("ldconfig")
-        .arg("-p")
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .is_some_and(|output| {
-            String::from_utf8_lossy(&output.stdout).contains("libvulkan.so.1")
-                || String::from_utf8_lossy(&output.stdout).contains("libvulkan.so ")
-        })
+    })
 }
 
 fn has_vulkan_icd() -> bool {
@@ -49,12 +35,12 @@ fn has_vulkan_icd() -> bool {
             && value
                 .split(':')
                 .filter(|entry| !entry.is_empty())
-                .any(|entry| std::path::Path::new(entry).is_file())
+                .any(|entry| Path::new(entry).is_file())
         {
             return true;
         }
     }
-    let mut dirs: Vec<std::path::PathBuf> = vec![
+    let mut dirs: Vec<PathBuf> = vec![
         "/usr/share/vulkan/icd.d".into(),
         "/usr/local/share/vulkan/icd.d".into(),
         "/etc/vulkan/icd.d".into(),
@@ -64,7 +50,7 @@ fn has_vulkan_icd() -> bool {
             xdg_data
                 .split(':')
                 .filter(|entry| !entry.is_empty())
-                .map(|entry| std::path::Path::new(entry).join("vulkan/icd.d")),
+                .map(|entry| Path::new(entry).join("vulkan/icd.d")),
         );
     }
     dirs.iter().any(|dir| {
@@ -101,6 +87,24 @@ fn check_vulkan_feature() {
     }
 }
 
+fn git_identity() -> String {
+    let Ok(repo) = gix::discover(".") else {
+        return "unknown".to_owned();
+    };
+    let git_dir = repo.git_dir();
+    for name in ["HEAD", "index", "packed-refs", "refs"] {
+        println!("cargo:rerun-if-changed={}", git_dir.join(name).display());
+    }
+    let Ok(id) = repo.head_id() else {
+        return "unknown".to_owned();
+    };
+    let mut short = id.to_hex_with_len(7).to_string();
+    if repo.is_dirty().unwrap_or(false) {
+        short.push_str("-dirty");
+    }
+    short
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=Cargo.toml");
@@ -110,21 +114,6 @@ fn main() {
     println!("cargo:rerun-if-env-changed=VK_DRIVER_FILES");
     println!("cargo:rerun-if-env-changed=XDG_DATA_DIRS");
     check_vulkan_feature();
-    if let Some(git_dir) = git(&["rev-parse", "--absolute-git-dir"]) {
-        println!("cargo:rerun-if-changed={git_dir}/HEAD");
-        println!("cargo:rerun-if-changed={git_dir}/index");
-        println!("cargo:rerun-if-changed={git_dir}/packed-refs");
-        if let Some(head) = git(&["symbolic-ref", "-q", "HEAD"]) {
-            println!("cargo:rerun-if-changed={git_dir}/{head}");
-        }
-    }
-    let mut commit =
-        git(&["rev-parse", "--short=7", "HEAD"]).unwrap_or_else(|| "unknown".to_owned());
-    if commit != "unknown"
-        && git(&["status", "--porcelain", "--untracked-files=no"])
-            .is_some_and(|status| !status.is_empty())
-    {
-        commit.push_str("-dirty");
-    }
+    let commit = git_identity();
     println!("cargo:rustc-env=TH07_GIT_COMMIT={commit}");
 }

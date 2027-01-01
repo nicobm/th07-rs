@@ -62,8 +62,8 @@ gl = ["platform", "wgpu/gles"]
 [dependencies]
 winit = { version = "0.30.13", default-features = false, features = [
     "wayland",
+    # Runtime dlopen of libwayland-client avoids a build-time pkg-config/C link.
     "wayland-dlopen",
-    "wayland-csd-adwaita",
     "rwh_06",
 ], optional = true }
 wgpu = { version = "31.0.1", optional = true, default-features = false, features = [
@@ -77,6 +77,10 @@ ab_glyph = "0.2.32"
 oxisound-core = "0.2.1"
 oxisound-pulse = "0.2.1"
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
+
+[build-dependencies]
+# Pure-Rust git repository reader for the embedded build identity.
+gix = { version = "0.90.0", default-features = false, features = ["sha1", "status"] }
 
 [lints.rust]
 unsafe_code = "forbid"

@@ -178,7 +178,7 @@ them.
 | World-record replay stages exact | 64 | 156 | 41.03% |
 | Engineering guardrails | 3 | 3 | 100.00% |
 
-Detected Rust `#[test]` functions: 453.
+Detected Rust `#[test]` functions: 450.
 
 ### Engineering guardrails
 

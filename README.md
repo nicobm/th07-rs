@@ -6,7 +6,7 @@ Rust translation of the th07 (東方妖々夢　～ Perfect Cherry Blossom.) dec
 
 ## Install
 
-Dependencies: Rust + `gcc`/`cc`, a Wayland session with `libxkbcommon`, Vulkan or OpenGL/EGL (Mesa Zink), PipeWire/PulseAudio, and optional Japanese fonts. The build is either pure Vulkan or pure OpenGL/EGL, never both:
+Dependencies: the Rust toolchain, a Wayland session with runtime-loaded `libwayland-client` and `libxkbcommon`, Vulkan or OpenGL/EGL (Mesa Zink), PipeWire/PulseAudio, and optional Japanese fonts for in-game text. Application code, tests, tools, and this repository's build script are 100% safe Rust: no crate build script compiles C/C++, this repository invokes no external commands (`git`, `ldconfig`, `fc-list`, `fc-match`, `gsettings`, `dbus-send`), and no such commands are invoked at runtime. (The upstream `wgpu` build script does one best-effort `git rev-parse` for documentation URLs and falls back to packaged metadata when unavailable; see [docs/NATIVE_DEPENDENCIES.md](docs/NATIVE_DEPENDENCIES.md).) The build is either pure Vulkan or pure OpenGL/EGL, never both:
 
 ```bash
 # Pure Vulkan (default):
@@ -21,7 +21,9 @@ th07
 
 The two Cargo features `vulkan` and `gl` are mutually exclusive; enabling both fails at compile time, so `cargo build --release --features gl` (which would keep `vulkan` active through the default features) is rejected. The default `vulkan` build does not compile `glow` or `khronos-egl`, and the `gl` build does not compile the `wgpu` Vulkan backend (`ash`).
 
-At build time `build.rs` checks for a Vulkan loader and ICD JSON on the host and warns with the exact pure-GL command when the default Vulkan-only build is requested on a machine without Vulkan. Cargo resolves features before `build.rs` runs, so `build.rs` cannot switch automatically from `vulkan` to `gl`; it only detects and warns. That is why the two build commands above are explicit. `--release` is recommended for playable performance.
+At build time `build.rs` reads git metadata through pure-Rust `gix` (no `git` subprocess) and scans system library/ICD directories with `std::fs` (no `ldconfig` subprocess) to check for a Vulkan loader and ICD JSON on the host, warning with the exact pure-GL command when the default Vulkan-only build is requested on a machine without Vulkan. Cargo resolves features before `build.rs` runs, so `build.rs` cannot switch automatically from `vulkan` to `gl`; it only detects and warns. That is why the two build commands above are explicit. `--release` is recommended for playable performance.
+
+System C libraries are still loaded dynamically at runtime for Wayland, XKB, and GPU presentation; see [docs/NATIVE_DEPENDENCIES.md](docs/NATIVE_DEPENDENCIES.md) for the audited list and the high-effort plan to remove them.
 
 ## Usage
 
@@ -48,9 +50,9 @@ No game data is included. Supply your own Japanese v1.00b copy:
 
 - 100% Rust: application code, tests, tools, generators and validators are all written in Rust; no Python, shell-script or other-language tooling.
 - Rust 2024, `#![forbid(unsafe_code)]`, no `unwrap`/`panic` lint violations.
-- `winit` (Wayland-only) with CJK Adwaita CSD titles; `wgpu` (pure Vulkan default via `wgpu/vulkan`, or pure OpenGL/EGL via `--no-default-features --features gl` with `wgpu/gles`; the two features are mutually exclusive).
-- Pure-Rust `oxisound-pulse` audio streaming 20 PCM tracks from `Thbgm.dat`.
-- `ab_glyph`, `flate2` pure-Rust backend, `png`, `jpeg-decoder`; no SDL or X11.
+- `winit` (Wayland-only, `wayland-dlopen`, without the `sctk-adwaita`/fontconfig CSD feature); `wgpu` (pure Vulkan default via `wgpu/vulkan`, or pure OpenGL/EGL via `--no-default-features --features gl` with `wgpu/gles`; the two features are mutually exclusive).
+- Pure-Rust `oxisound-pulse` audio streaming 20 PCM tracks from `Thbgm.dat` (native Pulse/PipeWire protocol; no `libpulse` or `libasound`).
+- `ab_glyph`, `flate2` pure-Rust backend, `png`, `jpeg-decoder`; no SDL or X11. Build identity uses pure-Rust `gix`.
 
 ## Translation Ledger
 

@@ -19,7 +19,8 @@ against [`some100/th07`](https://github.com/some100/th07) and
 - Preserve the pure-Rust architecture: `#![forbid(unsafe_code)]`,
   `#![deny(clippy::unwrap_used, clippy::panic)]`, Rust 2024, Linux-only
   Wayland/winit + compile-time pure Vulkan or pure OpenGL/EGL, pure-Rust `oxisound` audio and no non-Rust
-  tooling.
+  tooling (system Wayland/XKB/GPU libraries are dynamically loaded at runtime; see
+  `docs/NATIVE_DEPENDENCIES.md`).
 - Keep the existing automated verification, ledgers and formats covered.
   All development happens directly on `main`; do not keep or create additional
   branches.

@@ -1725,13 +1725,6 @@ fn save_config(&mut self) {
 /// Runs the native Wayland + pure Vulkan or OpenGL/EGL 60 FPS game loop.
 #[cfg(feature = "platform")]
 pub fn run_game_loop() -> Result<(), String> {
-    if let Some(status) = crate::platform::reexec_with_csd_fontconfig(WINDOW_TITLE) {
-        return if status.success() {
-            Ok(())
-        } else {
-            Err(format!("child process exited with {status}"))
-        };
-    }
     crate::platform::init(
         crate::platform::DEFAULT_WINDOW_WIDTH,
         crate::platform::DEFAULT_WINDOW_HEIGHT,
