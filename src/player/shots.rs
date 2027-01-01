@@ -209,6 +209,23 @@ impl PlayerBullet {
         }
         self.vm = vm;
     }
+
+    pub fn set_anm_script_with_rng(
+        &mut self,
+        anm_key: &str,
+        anm_file_idx: i32,
+        mgr: Option<&AnmManager>,
+        rng: &mut Rng,
+    ) {
+        self.anm_file_idx = anm_file_idx;
+        let script_id = (anm_file_idx - ANM_OFFSET_PLAYER).max(0) as u32;
+        let mut vm = AnmVm::with_script(anm_key, script_id);
+        vm.visible = false;
+        if let Some(mgr) = mgr {
+            vm.tick_with_rng(mgr, rng);
+        }
+        self.vm = vm;
+    }
 }
 
 impl Player {
@@ -618,11 +635,12 @@ impl Player {
         if self.timers[idx].timer <= 70 && bullet.vm.stopped {
             bullet.vm.pending_interrupt = 1;
         }
-        // `Player.cpp:387-398`: position first; if the player is dead, exit
-        // before applying scale/hitbox updates.
+        // `Player.cpp:349-358`: copy `optionPos` directly (only X gets
+        // `velocity.z` / `offset[0]`); if the player is dead, exit before
+        // applying scale/hitbox updates.
         let oi = (bullet.option_id - 1).clamp(0, 1) as usize;
         bullet.x = self.options_position[oi][0] + bullet.offset[0];
-        bullet.y = self.options_position[oi][1] + bullet.offset[1];
+        bullet.y = self.options_position[oi][1];
         if self.player_state == PlayerState::Dead {
             return true;
         }
@@ -1019,7 +1037,7 @@ impl Player {
             if bullet.bullet_state2 != 4 && bullet.bullet_state2 != 5 {
                 if bullet.bullet_state == 1 {
                     let next_idx = bullet.anm_file_idx + 32;
-                    bullet.set_anm_script(&self.anm_key, next_idx, mgr);
+                    bullet.set_anm_script_with_rng(&self.anm_key, next_idx, mgr, rng);
                     Self::spawn_hit_effect(
                         5,
                         [bullet.x - PLAYFIELD_X, bullet.y - PLAYFIELD_Y, 0.0],
@@ -1189,6 +1207,19 @@ impl Player {
         center: [f32; 2],
         size: [f32; 2],
     ) -> i32 {
+        self.calc_killbox_collision_with_mgr(state, rng, None, center, size)
+    }
+
+    /// `Player::CalcKillboxCollision` with a borrowed `AnmManager` for combat
+    /// loops that already hold the global ANM mutex.
+    pub fn calc_killbox_collision_with_mgr(
+        &mut self,
+        state: &mut GameState,
+        rng: &mut Rng,
+        mgr: Option<&AnmManager>,
+        center: [f32; 2],
+        size: [f32; 2],
+    ) -> i32 {
         if std::env::var_os("TH07_FORCE_INVULN").is_some() {
             return 0;
         }
@@ -1218,7 +1249,7 @@ impl Player {
         }
         state.replay_event_flags |= crate::replay::replay_event::PLAYER_HIT;
         if self.player_state == PlayerState::Border {
-            self.break_border(state, false);
+            self.break_border_with_rng(state, false, mgr, rng);
             return 1;
         }
         if self.player_state != PlayerState::Alive {
@@ -1231,7 +1262,7 @@ impl Player {
             );
         }
         reroll_rng(rng);
-        self.die_with_rng(rng);
+        self.die_with_rng_and_mgr(state, mgr, rng);
         1
     }
 
@@ -1298,6 +1329,24 @@ impl Player {
         rotation: f32,
         can_graze: bool,
     ) -> i32 {
+        self.calc_laser_hitbox_with_mgr(
+            state, rng, None, center, size, origin, rotation, can_graze,
+        )
+    }
+
+    /// `Player::CalcLaserHitbox` with a borrowed `AnmManager` for combat loops.
+    #[allow(clippy::too_many_arguments)]
+    pub fn calc_laser_hitbox_with_mgr(
+        &mut self,
+        state: &mut GameState,
+        rng: &mut Rng,
+        mgr: Option<&AnmManager>,
+        center: [f32; 2],
+        size: [f32; 2],
+        origin: [f32; 2],
+        rotation: f32,
+        can_graze: bool,
+    ) -> i32 {
         if std::env::var_os("TH07_FORCE_INVULN").is_some() {
             return 0;
         }
@@ -1324,14 +1373,14 @@ impl Player {
         {
             state.replay_event_flags |= crate::replay::replay_event::PLAYER_HIT;
             if self.player_state == PlayerState::Border {
-                self.break_border(state, false);
+                self.break_border_with_rng(state, false, mgr, rng);
                 return 1;
             }
             if self.player_state != PlayerState::Alive {
                 return 0;
             }
             reroll_rng(rng);
-            self.die_with_rng(rng);
+            self.die_with_rng_and_mgr(state, mgr, rng);
             return 1;
         }
         if !can_graze {

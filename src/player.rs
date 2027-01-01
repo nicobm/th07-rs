@@ -92,10 +92,8 @@ pub struct Player {
     pub pending_activate_all_items: bool,
     pub pending_remove_all_items: bool,
     pub pending_clear_bullets: bool,
-    pub pending_break_border: bool,
     /// `CaptureScore = 0; isCapturing = 0` from `BreakBorder` / `UpdateDeath`.
     pub pending_spellcard_fail: bool,
-    pub pending_death_fx: bool,
     pub pending_game_over: bool,
     pub pending_screen_shakes: Vec<(i32, f32, f32)>,
     pub pending_stop_bullet_movement: bool,
@@ -249,9 +247,7 @@ impl Player {
             pending_activate_all_items: false,
             pending_remove_all_items: false,
             pending_clear_bullets: false,
-            pending_break_border: false,
             pending_spellcard_fail: false,
-            pending_death_fx: false,
             pending_game_over: false,
             pending_screen_shakes: Vec::new(),
             pending_stop_bullet_movement: false,
@@ -351,9 +347,7 @@ impl Player {
         self.pending_activate_all_items = false;
         self.pending_remove_all_items = false;
         self.pending_clear_bullets = false;
-        self.pending_break_border = false;
         self.pending_spellcard_fail = false;
-        self.pending_death_fx = false;
         self.pending_game_over = false;
         self.pending_screen_shakes.clear();
         self.pending_stop_bullet_movement = false;
@@ -405,22 +399,136 @@ impl Player {
     }
 
     /// `Player::Die` using the caller's live `Rng` (e.g. `CombatWorld::rng`) so
-    /// checksum-key draws are not clobbered when `CombatWorld` syncs back to
-    /// the global `Rng`.
+    /// checksum-key and death-effect draws happen immediately in `g_Rng` order
+    /// (`player.cpp:1070-1079`).
     pub fn die_with_rng(&mut self, rng: &mut crate::unsorted::Rng) {
+        self.die_with_rng_and_mgr(&GameState::default(), None, rng);
+    }
+
+    /// `Player::Die` (`player.cpp:1070-1079`) with optional borrowed `AnmManager`
+    /// so callers already holding the global ANM lock (combat collision loops)
+    /// spawn reserved Effect 12 + 16x Effect 6 immediately without deferring
+    /// their 32 `g_Rng` draws to later in the frame.
+    pub fn die_with_rng_and_mgr(
+        &mut self,
+        state: &GameState,
+        mgr: Option<&AnmManager>,
+        rng: &mut crate::unsorted::Rng,
+    ) {
         GameState::reroll_checksum_keys_rng(rng);
+        let pos = [self.x - PLAYFIELD_X, self.y - PLAYFIELD_Y, 0.0];
+        let (cam_pos, cam_look) = stage::global_camera();
+        let ctx = crate::effect::EffectCtx {
+            cam_pos,
+            cam_look,
+            player_pos: pos,
+            cherry: state.cherry,
+            cherry_max: state.cherry_max,
+        };
+        let guard = if mgr.is_none() {
+            global_anm().lock().ok()
+        } else {
+            None
+        };
+        let mgr_ref = mgr.or(guard.as_deref());
+        if let Ok(mut fx) = crate::effect::global_effects().lock() {
+            fx.spawn_reserved_effect(12, pos, 3, 1, 0xff40_40ff, rng, &ctx, mgr_ref);
+            fx.spawn_effect(6, pos, 16, 0xffff_ffff, rng, &ctx, mgr_ref);
+        }
         self.player_state = PlayerState::Dead;
         self.set_invuln_timer(0);
         self.player_vm.color = 0xffff_ffff;
-        self.pending_death_fx = true;
+        if let Ok(snd) = global_sound().lock() {
+            snd.play_sfx(sfx::PICHUN);
+        }
     }
 
-    /// `Player::BreakBorder` (`Player.cpp:2130-2185`).
+    /// `Player::StopBombState` / `BreakBorder` (`player.cpp:1923-1970`).
     pub fn break_border(&mut self, state: &mut GameState, manual_bomb: bool) {
+        crate::core::global::with_rng(|rng| {
+            self.break_border_with_rng(state, manual_bomb, None, rng);
+        });
+    }
+
+    /// `Player::StopBombState` (`player.cpp:1923-1970`) using the caller's live
+    /// `Rng` and optional borrowed `AnmManager`, immediately spawning reserved
+    /// Effect 28 and 32x Effect 29 so `g_Rng` advances at the exact C++ call site.
+    pub fn break_border_with_rng(
+        &mut self,
+        state: &mut GameState,
+        manual_bomb: bool,
+        mgr: Option<&AnmManager>,
+        rng: &mut crate::unsorted::Rng,
+    ) {
         if let Some(slot) = self.border_effect.take()
-            && let Ok(mut fx) = crate::effect::global_effects().lock() {
-                fx.clear_effect(slot);
+            && let Ok(mut fx) = crate::effect::global_effects().lock()
+        {
+            fx.clear_effect(slot);
+        }
+        let pos = [self.x - PLAYFIELD_X, self.y - PLAYFIELD_Y, 0.0];
+        let (cam_pos, cam_look) = stage::global_camera();
+        let ctx = crate::effect::EffectCtx {
+            cam_pos,
+            cam_look,
+            player_pos: pos,
+            cherry: state.cherry,
+            cherry_max: state.cherry_max,
+        };
+        let guard = if mgr.is_none() {
+            global_anm().lock().ok()
+        } else {
+            None
+        };
+        let mgr_ref = mgr.or(guard.as_deref());
+        let effect_slot = if let Ok(mut fx) = crate::effect::global_effects().lock() {
+            let slot = fx.spawn_reserved_effect(
+                28,
+                pos,
+                4,
+                1,
+                0xffff_ffff,
+                rng,
+                &ctx,
+                mgr_ref,
+            );
+            if let Some(slot) = slot
+                && let Some(effect) = fx.effect_mut(slot)
+            {
+                let vm = &mut effect.vm;
+                vm.interp_start[4] = 0;
+                vm.interp_end[4] = 30;
+                vm.interp_ease[4] = 0;
+                vm.scale_interp_initial = [1.0 / 16.0, 1.0 / 16.0];
+                vm.scale_interp_final = [1.3, 1.3];
+                vm.interp_start[2] = 0;
+                vm.interp_end[2] = 30;
+                vm.interp_ease[2] = 1;
+                let alpha = (vm.color >> 24) & 0xff;
+                vm.color_interp_initial = (vm.color & 0x00ff_ffff) | (alpha << 24);
+                vm.color_interp_final = vm.color & 0x00ff_ffff;
+                vm.vars_i[0] = 30;
             }
+            for i in 0..32 {
+                let angle = -std::f32::consts::PI
+                    + i as f32 * std::f32::consts::PI / 16.0;
+                if let Some(slot) = fx.spawn_effect(
+                    29,
+                    pos,
+                    1,
+                    0xffff_ffff,
+                    rng,
+                    &ctx,
+                    mgr_ref,
+                ) && let Some(effect) = fx.effect_mut(slot)
+                {
+                    effect.direction = [angle.cos(), angle.sin(), 0.0];
+                }
+            }
+            slot
+        } else {
+            None
+        };
+        self.border_effect = effect_slot;
         self.border_state = BorderState::None;
         self.border_timer = 0;
         self.player_state = PlayerState::Invulnerable;
@@ -429,10 +537,13 @@ impl Player {
         state.replay_event_flags |= crate::replay::replay_event::BORDER_BROKEN;
         state.border_timer = 0;
         state.cherry_plus = 0;
-        self.pending_break_border = true;
         self.pending_spellcard_fail = true;
         // `SpawnCancelRegionCircle(&this->pos, 32.0f, 16.0f, 50, 8)`
         self.spawn_cancel_region_circle(self.x, self.y, 32.0, 16.0, 50, 8);
+        if let Ok(snd) = global_sound().lock() {
+            snd.play_sfx(sfx::BOMB_MARISA_A_FOCUS);
+            snd.play_sfx(sfx::BORDER_BREAK);
+        }
         if manual_bomb {
             self.pending_remove_all_items = true;
         }
@@ -585,7 +696,7 @@ impl Player {
             }
             PlayerState::Dead => {
                 if self.respawn_timer != 0 {
-                    self.break_border(state, false);
+                    self.break_border_with_rng(state, false, mgr, rng);
                 } else {
                     self.border_state = BorderState::Ready;
                 }
@@ -624,6 +735,10 @@ impl Player {
             self.is_bombing = false;
             return false;
         }
+
+        // `player.cpp:1512-1515`: deferred `bombState == 2` (`Ready`) activates
+        // AFTER checking manual Bomb press to break an existing/queued border.
+        self.sync_border_state(state, msg_active);
 
         if self.border_invulnerability_time != 0 {
             self.border_invulnerability_time -= 1;
@@ -1034,7 +1149,6 @@ impl Player {
         self.pending_bomb_banner = None;
         self.pending_end_bomb_banner = false;
         self.anim_tick += 1;
-        self.sync_border_state(state, msg_active);
 
         // `UpdateBombProjectiles` clears all bomb damage-region widths every
         // frame before `UpdateShots` (via PlayerLaser) repopulates them.
@@ -1734,7 +1848,6 @@ mod tests {
         assert_eq!(p.z, 0.49, "AddedCallback starts the player at z=0.49");
         p.die();
         assert_eq!(p.player_state, PlayerState::Dead);
-        assert!(p.pending_death_fx);
 
         // 15-frame respawnTimer countdown, then penalty items/cherry.
         for _ in 0..15 {
@@ -1864,7 +1977,11 @@ mod tests {
         assert_eq!(st.border_timer, 0);
         assert_eq!(p.player_state, PlayerState::Invulnerable);
         assert_eq!(st.cherry, 10_000);
-        assert!(p.pending_break_border);
+        assert!(p.border_effect.is_some());
+        assert_eq!(
+            st.replay_event_flags & crate::replay::replay_event::BORDER_BROKEN,
+            crate::replay::replay_event::BORDER_BROKEN
+        );
     }
 
     #[test]
@@ -1985,7 +2102,7 @@ mod tests {
         assert_eq!(p.border_invulnerability_time, 40);
         assert_eq!(st.border_timer, 0);
         assert_eq!(st.cherry_plus, 0);
-        assert!(p.pending_break_border);
+        assert!(p.border_effect.is_some());
         assert!(p.pending_remove_all_items);
         assert_eq!(
             st.replay_event_flags & crate::replay::replay_event::BORDER_BROKEN,
@@ -2099,6 +2216,11 @@ mod tests {
         // Killbox is the bullet box [4x4] against player box [2x2].
         assert_eq!(p.calc_killbox_collision(&mut st, &mut rng, [95.0, 100.0], [4.0, 4.0]), 0);
         assert_eq!(p.player_state, PlayerState::Alive);
+        if let Ok(mut fx) = crate::effect::global_effects().lock() {
+            for e in &mut fx.effects[..crate::effect::MAX_NORMAL_EFFECTS] {
+                e.in_use = false;
+            }
+        }
         let before_gen = rng.generation_count;
         st.replay_event_flags = 0;
         assert_eq!(p.calc_killbox_collision(&mut st, &mut rng, [102.0, 100.0], [4.0, 4.0]), 1);
@@ -2107,9 +2229,10 @@ mod tests {
             st.replay_event_flags & crate::replay::replay_event::PLAYER_HIT,
             crate::replay::replay_event::PLAYER_HIT
         );
-        // `RerollRng` (5 u32 + 3 f32 = 16 u16 draws) + `Player::Die` death
-        // effect (4 u16 draws) = 20 u16 generations on the caller's RNG.
-        assert_eq!(rng.generation_count, before_gen + 20);
+        // `RerollLifeChecksumKeys` (5 u32 + 3 f32 = 16 u16 draws) +
+        // `Player::Die` (`RerollChecksumKeys` = 4 u16 draws + 16x Effect 6
+        // `EffectInitDrift` * 2 f32 draws * 2 u16 = 64 u16 draws) = 84.
+        assert_eq!(rng.generation_count, before_gen + 84);
 
         // Graze box is grazeHalf(12) + bulletHalf(2) + 20 = 34 from center.
         let mut p = player_with_sht();
@@ -2139,7 +2262,7 @@ mod tests {
         p.y = 100.0;
         assert_eq!(p.calc_killbox_collision(&mut st, &mut rng, [100.0, 100.0], [4.0, 4.0]), 1);
         assert_eq!(p.player_state, PlayerState::Invulnerable);
-        assert!(p.pending_break_border);
+        assert!(p.border_effect.is_some());
 
         // Invulnerable states still consume bullets (HIT) without dying.
         // Move away from the cancel region created by BreakBorder.
@@ -2364,15 +2487,21 @@ mod tests {
 
     #[test]
     fn die_with_rng_and_border_with_rng_advance_passed_rng() {
+        if let Ok(mut fx) = crate::effect::global_effects().lock() {
+            for e in &mut fx.effects[..crate::effect::MAX_NORMAL_EFFECTS] {
+                e.in_use = false;
+            }
+        }
         let mut p = Player::new(ShotType::ReimuA);
         p.player_state = PlayerState::Alive;
         let mut rng = crate::unsorted::Rng::new(0x1234);
         let before_die = rng.generation_count;
         p.die_with_rng(&mut rng);
         assert_eq!(p.player_state, PlayerState::Dead);
+        // 16x Effect 6 (`EffectInitDrift`: 2 draws each = 32) plus checksum reroll.
         assert!(
-            rng.generation_count > before_die,
-            "die_with_rng must draw death effect RNG from the caller's Rng"
+            rng.generation_count - before_die >= 32,
+            "die_with_rng must immediately draw death effect RNG from the caller's Rng"
         );
 
         let mut p2 = Player::new(ShotType::ReimuA);
@@ -2383,6 +2512,17 @@ mod tests {
         assert_eq!(p2.border_state, BorderState::Active);
         assert_eq!(p2.player_state, PlayerState::Border);
         assert!(rng.generation_count >= before_border);
+
+        // `Player::StopBombState` spawns 32x Effect 29 immediately (`EffectInitConverge`:
+        // 1 RNG draw each = 32 draws) from the caller's Rng.
+        let before_break = rng.generation_count;
+        p2.break_border_with_rng(&mut st, false, None, &mut rng);
+        assert_eq!(p2.border_state, BorderState::None);
+        assert_eq!(p2.player_state, PlayerState::Invulnerable);
+        assert!(
+            rng.generation_count - before_break >= 32,
+            "break_border_with_rng must immediately draw 32 Effect 29 RNG calls"
+        );
     }
 
     #[test]

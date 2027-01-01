@@ -273,14 +273,18 @@ impl AnmVm {
                     .unwrap_or(0);
                 // `ExecuteScript` handles a pending interrupt first, even on a
                 // stopped VM (`ANM_STOP` + `ECL_SET_VM_INTERRUPT`).
+                let mut skip_loop = false;
                 if self.pending_interrupt != 0 {
-                    self.handle_interrupt(instrs);
+                    if !self.handle_interrupt(instrs) {
+                        crate::timer::sub_timer_one(&mut self.time, &mut self.time_sub, spd);
+                        skip_loop = true;
+                    }
                     if self.finished {
                         return;
                     }
                 }
                 let mut steps = 0usize;
-                while !self.stopped && self.pc < instrs.len() && steps < 64 {
+                while !skip_loop && !self.stopped && self.pc < instrs.len() && steps < 64 {
                     let ins = &instrs[self.pc];
                     if i32::from(ins.time) > self.time {
                         break;
@@ -307,7 +311,14 @@ impl AnmVm {
                                 self.stopped = true;
                                 break;
                             }
-                            self.handle_interrupt(instrs);
+                            if !self.handle_interrupt(instrs) {
+                                crate::timer::sub_timer_one(
+                                    &mut self.time,
+                                    &mut self.time_sub,
+                                    spd,
+                                );
+                                break;
+                            }
                             if self.stopped || self.finished {
                                 break;
                             }
@@ -867,8 +878,9 @@ impl AnmVm {
 
     /// `AnmManager::ExecuteScript`'s `handle_interrupt` block: jump to the
     /// `ANM_INTERRUPT_LABEL` (21) whose argument matches `pending_interrupt`,
-    /// falling back to the `0xffffffff` default label.
-    fn handle_interrupt(&mut self, instrs: &[AnmInstr]) {
+    /// falling back to the `0xffffffff` default label. Returns `false` when
+    /// neither label exists (`spriteengine.cpp:1564-1567`).
+    fn handle_interrupt(&mut self, instrs: &[AnmInstr]) -> bool {
         let pending = self.pending_interrupt;
         self.pending_interrupt = 0;
         self.stopped = false;
@@ -893,6 +905,9 @@ impl AnmVm {
             self.time = instrs.get(i + 1).map_or(0, |next| i32::from(next.time));
             self.time_sub = 0.0;
             self.visible = true;
+            true
+        } else {
+            false
         }
     }
 }
@@ -1913,10 +1928,19 @@ mod tests {
         let mut vm = AnmVm::with_script("test.anm", 0);
         vm.tick(&mgr);
         assert!(vm.stopped);
+        let stopped_time = vm.time;
 
+        // `spriteengine.cpp:1557-1567`: missing interrupt label clears both
+        // `pendingInterrupt` and `stopped`, decrements `scriptTime` (cancelled
+        // by the trailing tick), and skips the instruction loop for this frame;
+        // on the next frame `ANM_STOP` executes again and re-stops the VM.
         vm.pending_interrupt = 3;
         vm.tick(&mgr);
         assert_eq!(vm.pending_interrupt, 0, "the request is consumed");
+        assert!(!vm.stopped, "missing label clears stopped for the skipped frame");
+        assert_eq!(vm.time, stopped_time, "scriptTime does not advance on missing label");
+
+        vm.tick(&mgr);
         assert!(vm.stopped, "no label -> re-executing ANM_STOP keeps it stopped");
     }
 

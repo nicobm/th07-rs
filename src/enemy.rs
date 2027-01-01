@@ -1201,6 +1201,7 @@ impl CombatWorld {
         }
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     fn make_enemy(
         enm_anm: &str,
@@ -1212,11 +1213,40 @@ impl CombatWorld {
         item_drop: i32,
         score_value: u64,
     ) -> Enemy {
+        Self::make_enemy_with_rng(
+            enm_anm,
+            mgr,
+            None,
+            sub_id,
+            screen_x,
+            screen_y,
+            life,
+            item_drop,
+            score_value,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn make_enemy_with_rng(
+        enm_anm: &str,
+        mgr: Option<&AnmManager>,
+        rng: Option<&mut Rng>,
+        sub_id: usize,
+        screen_x: f32,
+        screen_y: f32,
+        life: i32,
+        item_drop: i32,
+        score_value: u64,
+    ) -> Enemy {
         let mut vm = AnmVm::with_script(enm_anm, 0);
         // Never lock `global_anm()` here: callers already hold the frame's
         // `AnmManager` guard (a std `Mutex` is not re-entrant).
         if let Some(mgr) = mgr {
-            vm.tick(mgr);
+            if let Some(rng) = rng {
+                vm.tick_with_rng(mgr, rng);
+            } else {
+                vm.tick(mgr);
+            }
         }
         Enemy {
             x: screen_x,
@@ -1755,72 +1785,6 @@ impl CombatWorld {
                 b.sprite_id = b.base_sprite_id;
             }
         }
-        let need_fx =
-            player.pending_break_border || player.pending_death_fx;
-        if !need_fx {
-            return;
-        }
-        let ctx = Self::effect_ctx(player.x, player.y, state);
-        let pos = [
-            player.x - PLAYFIELD_X,
-            player.y - PLAYFIELD_Y,
-            0.0,
-        ];
-        if player.pending_break_border {
-            player.pending_break_border = false;
-            let effect_slot = if let Ok(mut fx) = crate::effect::global_effects().lock() {
-                let slot = fx.spawn_reserved_effect(
-                    28, pos, 4, 0, 0xffff_ffff, &mut self.rng, &ctx, mgr,
-                );
-                if let Some(slot) = slot
-                    && let Some(effect) = fx.effect_mut(slot) {
-                        let vm = &mut effect.vm;
-                        vm.interp_start[4] = 0;
-                        vm.interp_end[4] = 30;
-                        vm.interp_ease[4] = 0;
-                        vm.scale_interp_initial = [1.0 / 16.0, 1.0 / 16.0];
-                        vm.scale_interp_final = [1.3, 1.3];
-                        vm.interp_start[2] = 0;
-                        vm.interp_end[2] = 30;
-                        vm.interp_ease[2] = 1;
-                        let alpha = (vm.color >> 24) & 0xff;
-                        vm.color_interp_initial =
-                            (vm.color & 0x00ff_ffff) | (alpha << 24);
-                        vm.color_interp_final = vm.color & 0x00ff_ffff;
-                        vm.vars_i[0] = 30;
-                    }
-                for i in 0..32 {
-                    let angle = -std::f32::consts::PI
-                        + i as f32 * std::f32::consts::PI / 16.0;
-                    if let Some(slot) = fx.spawn_effect(
-                        29, pos, 1, 0xffff_ffff, &mut self.rng, &ctx, mgr,
-                    )
-                        && let Some(effect) = fx.effect_mut(slot) {
-                            effect.direction = [angle.cos(), angle.sin(), 0.0];
-                        }
-                }
-                slot
-            } else {
-                None
-            };
-            player.border_effect = effect_slot;
-            if let Ok(snd) = global_sound().lock() {
-                snd.play_sfx(sfx::BOMB_MARISA_A_FOCUS);
-                snd.play_sfx(sfx::BORDER_BREAK);
-            }
-        }
-        if player.pending_death_fx {
-            player.pending_death_fx = false;
-            if let Ok(mut fx) = crate::effect::global_effects().lock() {
-                fx.spawn_reserved_effect(
-                    12, pos, 3, 0, 0xff4040ff, &mut self.rng, &ctx, mgr,
-                );
-                fx.spawn_effect(6, pos, 16, 0xffff_ffff, &mut self.rng, &ctx, mgr);
-            }
-            if let Ok(snd) = global_sound().lock() {
-                snd.play_sfx(sfx::PICHUN);
-            }
-        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2195,9 +2159,10 @@ impl CombatWorld {
         spawn: PendingEnemySpawn,
     ) {
         let template_life = spawn.life.unwrap_or(1);
-        let mut enemy = Self::make_enemy(
+        let mut enemy = Self::make_enemy_with_rng(
             enm_anm,
             mgr,
+            Some(rng),
             spawn.sub_id,
             spawn.x,
             spawn.y,
@@ -2966,11 +2931,15 @@ impl CombatWorld {
             }
         }
         let hit_size = [size[0] / 1.5, size[1] / 1.5];
-        if player.calc_killbox_collision(state, rng, center, hit_size) == 1
-            && shootable
-            && !is_boss
-            && !grazeable
-        {
+        let hit = player.calc_killbox_collision_with_mgr(state, rng, mgr, center, hit_size);
+        if player.pending_spellcard_fail {
+            player.pending_spellcard_fail = false;
+            if let Ok(mut g) = ecl_globals.lock() {
+                g.spellcard_capture_score = 0;
+                g.spellcard_capturing = false;
+            }
+        }
+        if hit == 1 && shootable && !is_boss && !grazeable {
             10
         } else {
             0
@@ -4965,7 +4934,6 @@ impl CombatWorld {
                         PLAYFIELD_Y + resolve_f(e, 3, rng),
                     ];
                     e.has_move_bounds = true;
-                    Self::clamp_pos(e);
                 }
                 63 => {
                     // ECL_DISABLE_MOVEMENT_BOUNDS
@@ -7207,7 +7175,7 @@ impl CombatWorld {
 
             if item.state == ItemState::MoveRandom {
                 if item.timer < 60 {
-                    let t = item.timer as f32 / 60.0;
+                    let t = (item.timer as f32 + item.timer_sub) / 60.0;
                     item.x = item.target_x * t + item.vx * (1.0 - t);
                     item.y = item.target_y * t + item.vy * (1.0 - t);
                     check_collision = true;
@@ -7802,12 +7770,20 @@ impl CombatWorld {
                     }
                 }
                 if run_killbox && !remove {
-                    let res = player.calc_killbox_collision(
+                    let res = player.calc_killbox_collision_with_mgr(
                         state,
                         rng,
+                        mgr,
                         [b.x, b.y],
                         bullet_size,
                     );
+                    if player.pending_spellcard_fail {
+                        player.pending_spellcard_fail = false;
+                        if let Ok(mut g) = ecl_globals.lock() {
+                            g.spellcard_capture_score = 0;
+                            g.spellcard_capturing = false;
+                        }
+                    }
                     if res == 1 && std::env::var_os("TH07_TRACE_REPLAY").is_some() {
                         eprintln!(
                             "[bullet-hit] type={} color={} pos=({:.2},{:.2}) vel=({:.3},{:.3}) angle={:.3} speed={:.3} radius={:.2} timer2={} flags={:#x} more={:#x} spawn={:?} delay={}",
@@ -7891,15 +7867,23 @@ impl CombatWorld {
                     }
                     if l.timer >= l.hitbox_start_time {
                         let can_graze = l.timer % 12 == 0;
-                        let res = player.calc_laser_hitbox(
+                        let res = player.calc_laser_hitbox_with_mgr(
                             state,
                             rng,
+                            mgr,
                             laser_center,
                             [hitbox_x, hitbox_y],
                             [l.x, l.y],
                             l.angle,
                             can_graze,
                         );
+                        if player.pending_spellcard_fail {
+                            player.pending_spellcard_fail = false;
+                            if let Ok(mut g) = ecl_globals.lock() {
+                                g.spellcard_capture_score = 0;
+                                g.spellcard_capturing = false;
+                            }
+                        }
                         if res == 2 {
                             Self::score_graze(
                                 player,
@@ -7929,15 +7913,23 @@ impl CombatWorld {
                 }
                 if l.state == LaserState::Active {
                     let can_graze = l.timer % 12 == 0;
-                    let res = player.calc_laser_hitbox(
+                    let res = player.calc_laser_hitbox_with_mgr(
                         state,
                         rng,
+                        mgr,
                         laser_center,
                         [hitbox_x, hitbox_y],
                         [l.x, l.y],
                         l.angle,
                         can_graze,
                     );
+                    if player.pending_spellcard_fail {
+                        player.pending_spellcard_fail = false;
+                        if let Ok(mut g) = ecl_globals.lock() {
+                            g.spellcard_capture_score = 0;
+                            g.spellcard_capturing = false;
+                        }
+                    }
                     if res == 2 {
                         Self::score_graze(
                             player,
@@ -7974,15 +7966,23 @@ impl CombatWorld {
                     }
                     if l.timer < l.hitbox_end_time {
                         let can_graze = l.timer % 12 == 0;
-                        let res = player.calc_laser_hitbox(
+                        let res = player.calc_laser_hitbox_with_mgr(
                             state,
                             rng,
+                            mgr,
                             laser_center,
                             [hitbox_x, hitbox_y],
                             [l.x, l.y],
                             l.angle,
                             can_graze,
                         );
+                        if player.pending_spellcard_fail {
+                            player.pending_spellcard_fail = false;
+                            if let Ok(mut g) = ecl_globals.lock() {
+                                g.spellcard_capture_score = 0;
+                                g.spellcard_capturing = false;
+                            }
+                        }
                         if res == 2 {
                             Self::score_graze(
                                 player,
